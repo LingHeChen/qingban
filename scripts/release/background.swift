@@ -27,8 +27,8 @@ for scale in [1, 2] {
         a.draw(at: NSPoint(x: ((rect.width - a.size().width) / 2).rounded(),
                            y: (rect.height - y - a.size().height / 2).rounded()))
     }
-    center("安装轻办 GPUI", y: 37, size: 22, weight: .semibold, ink: 0x123D36)
-    center("将「轻办 GPUI」拖到右侧的应用程序文件夹", y: 68, size: 14, weight: .regular, ink: 0x506461)
+    center("安装轻办", y: 37, size: 22, weight: .semibold, ink: 0x123D36)
+    center("将「轻办」拖到右侧的应用程序文件夹", y: 68, size: 14, weight: .regular, ink: 0x506461)
     let arrow = NSBezierPath()
     arrow.lineCapStyle = .round
     arrow.lineJoinStyle = .round

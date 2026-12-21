@@ -395,7 +395,7 @@ impl Bridge {
                 }
             }
             let hint = if connected == 0 {
-                "请先打开轻办 GPUI，在右上角 MCP 中启用本机连接。"
+                "请先打开轻办，在右上角 MCP 中启用本机连接。"
             } else if books.is_empty() {
                 "请在轻办中打开 XLSX 或 CSV。"
             } else {
@@ -408,7 +408,7 @@ impl Bridge {
             &peers.iter().find(|(key, _)| key == prefix).ok_or(CLOSED)?.1
         } else {
             match peers.as_slice() {
-                [] => return Err("请先在轻办 GPUI 中启用本机 MCP".into()),
+                [] => return Err("请先在轻办中启用本机 MCP".into()),
                 [(_, conn)] => conn,
                 _ => {
                     return Err("有多个轻办窗口，请先调用 list_workbooks 并指定 workbook_id".into());

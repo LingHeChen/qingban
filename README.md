@@ -1,4 +1,4 @@
-# 轻办 GPUI
+# 轻办
 
 [下载轻办](https://fuyaten.online/#work/qingban) · [GitHub Releases 和 SHA-256](https://github.com/LingHeChen/qingban/releases/latest) · [Luau 脚本迁移与实测](docs/Luau.md)
 
@@ -6,7 +6,7 @@
 
 ## 在 Mac 上安装
 
-使用 Apple 芯片和 macOS 13 或更高版本的 Mac 可下载 `Qingban-版本号-macOS-arm64.dmg`。打开映像，将「轻办 GPUI」拖到「应用程序」文件夹，再推出映像。应用内含 Luau 和文档引擎，无需另装脚本运行时。新版和原来的「轻办」使用不同的应用标识及配置目录，可以并存。个人站的 Windows 版仍为原版轻办。
+使用 Apple 芯片和 macOS 13 或更高版本的 Mac 可下载 `Qingban-版本号-macOS-arm64.dmg`。打开映像，将「轻办」拖到「应用程序」文件夹，再推出映像。应用内含 Luau 和文档引擎，无需另装脚本运行时。新旧应用的显示名称相同。需要保留旧版时，请先给旧的「轻办.app」改名或在复制时选择保留两者。设置和最近文件列表仍各自保存。
 
 ## 从源码试用
 

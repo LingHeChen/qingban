@@ -1,4 +1,4 @@
-name: macOS checks
+name: Desktop checks
 
 on:
   pull_request:
@@ -16,6 +16,9 @@ concurrency:
 jobs:
   scripts:
     uses: ./.github/workflows/luau.yml
+
+  windows:
+    uses: ./.github/workflows/windows.yml
 
   test:
     runs-on: macos-15

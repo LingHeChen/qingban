@@ -46,7 +46,7 @@ pub(crate) fn install(cx: &mut App) {
     ]);
     cx.set_menus(vec![
         Menu {
-            name: "轻办 GPUI".into(),
+            name: "轻办".into(),
             items: vec![
                 Item::action("关于轻办与快捷键", Shortcuts),
                 #[cfg(feature = "mcp")]
@@ -54,11 +54,11 @@ pub(crate) fn install(cx: &mut App) {
                 Item::separator(),
                 Item::os_submenu("服务", SystemMenuType::Services),
                 Item::separator(),
-                Item::action("隐藏轻办 GPUI", Hide),
+                Item::action("隐藏轻办", Hide),
                 Item::action("隐藏其他应用", HideOthers),
                 Item::action("全部显示", ShowAll),
                 Item::separator(),
-                Item::action("退出轻办 GPUI", Quit),
+                Item::action("退出轻办", Quit),
             ],
         },
         Menu {

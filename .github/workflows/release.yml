@@ -53,7 +53,7 @@ jobs:
           scripts/bundle.sh --media
           python3 scripts/check_mcp.py offline
           python3 scripts/release/package.py preflight
-          ditto -c -k --keepParent --norsrc "dist/轻办 GPUI.app" dist/application.zip
+          ditto -c -k --keepParent --norsrc "dist/轻办.app" dist/application.zip
       - name: Transfer the exact tested app and FFmpeg sources
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -98,7 +98,7 @@ jobs:
           MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
         run: scripts/release/sign.sh app
       - name: Archive the signed app
-        run: ditto -c -k --keepParent --sequesterRsrc "dist/轻办 GPUI.app" dist/signed-app.zip
+        run: ditto -c -k --keepParent --sequesterRsrc "dist/轻办.app" dist/signed-app.zip
       - name: Transfer app to local Apple profile
         if: vars.MACOS_NOTARY_MODE == 'relay'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -178,7 +178,7 @@ jobs:
           cat > notes.md <<'EOF'
           适用于 Apple 芯片的 Mac，系统要求为 macOS 13 或更高版本。
 
-          下载 DMG 后，将「轻办 GPUI」拖到「应用程序」文件夹。可与旧版轻办共存。
+          下载 DMG 后，将「轻办」拖到「应用程序」文件夹。需要保留旧版时请先给同名应用改名或选择保留两者。
 
           - 工作区和本地表格查询统一使用 Luau。组件可独立刷新，查询保留原有的只读授权范围。
           - 支持 DOCX、XLSX、PPTX、PDF、Markdown、CSV，本机 MCP 默认关闭。

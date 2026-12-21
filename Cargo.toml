@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "qingban-gpui"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 publish = false
 license-file = "LICENSE"
@@ -39,6 +39,7 @@ unicode-segmentation = "1"
 same-file = "1"
 
 [build-dependencies]
+cc = "1"
 mlua = { version = "=0.12.3", features = ["luau"] }
 
 [profile.dev]

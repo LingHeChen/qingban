@@ -21,12 +21,12 @@ case "$profile" in
 esac
 source scripts/release-env.sh
 cargo build --profile "$profile" --locked "$@"
-output="$PWD/dist/轻办 GPUI.app"
+output="$PWD/dist/轻办.app"
 mkdir -p "$PWD/dist"
 stage=$(mktemp -d "$PWD/dist/.bundle.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-bundle="$stage/轻办 GPUI.app"
-exe="$bundle/Contents/MacOS/QingbanGPUI"
+bundle="$stage/轻办.app"
+exe="$bundle/Contents/MacOS/Qingban"
 res="$bundle/Contents/Resources"
 mkdir -p "$bundle/Contents/MacOS" "$res"
 cp assets/Qingban.icns "$res/"
@@ -74,7 +74,7 @@ PY
   (cd "$stage" && shasum -a 256 "$source_file" > "$source_file.sha256")
   cp "$stage/$source_file.sha256" "$res/FFmpeg/"
   cat > "$res/FFmpeg/README.txt" <<'EOF'
-轻办 GPUI 的媒体播放使用动态链接的 FFmpeg。配套源码为随发布提供的 FFmpeg-source.tar.xz。
+轻办的媒体播放使用动态链接的 FFmpeg。配套源码为随发布提供的 FFmpeg-source.tar.xz。
 DMG 中的「许可与源码」文件夹或完整 ZIP 中附有源码和校验文件。此目录保留许可证、源码校验值和构建脚本。
 解压源码后，可在 Apple Silicon 上以源码目录和新的输出目录为参数运行 build_ffmpeg_minimal.sh。
 应用从 Contents/Frameworks 加载动态库。替换兼容动态库后，请重新签名本地应用副本。

@@ -8,4 +8,7 @@
 *.docx binary
 *.ttf binary
 *.icns binary
+*.ico binary
+*.rc text eol=lf
+*.nsi text eol=lf
 *.png binary

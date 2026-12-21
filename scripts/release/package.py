@@ -11,7 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "dist"
-APP = "轻办 GPUI.app"
+APP = "轻办.app"
 APP_ID = "local.qingban.gpui"
 SOURCE_DIR = "许可与源码"
 SOURCE = "FFmpeg-source.tar.xz"
@@ -76,11 +76,12 @@ def verify_shape(app):
     check(app.name == APP and not app.is_symlink(), "应用目录异常")
     content = app / "Contents"
     info = plistlib.loads((content / "Info.plist").read_bytes())
-    check(info["CFBundleIdentifier"] == APP_ID and info["CFBundleExecutable"] == "QingbanGPUI",
+    check(info["CFBundleDisplayName"] == info["CFBundleName"] == "轻办", "应用名称不匹配")
+    check(info["CFBundleIdentifier"] == APP_ID and info["CFBundleExecutable"] == "Qingban",
           "应用标识或主程序错误")
     check(info["CFBundleShortVersionString"] == info["CFBundleVersion"] == version(), "版本不匹配")
     check(info["LSMinimumSystemVersion"] == "13.0", "最低系统版本与安装界面不同")
-    exe = content / "MacOS" / "QingbanGPUI"
+    exe = content / "MacOS" / "Qingban"
     frameworks = content / "Frameworks"
     for entry in app.rglob("*"):
         if entry.is_symlink():
@@ -139,7 +140,7 @@ def make_dmg():
                     app / "Contents/Resources/FFmpeg/COPYING.LGPLv2.1"]:
             (notices / src.name).write_bytes(src.read_bytes())
         run("swift", ROOT / "scripts/release/background.swift", work, "13")
-        dmgbuild.build_dmg(str(work / image.name), f"轻办 GPUI {version()}", settings={
+        dmgbuild.build_dmg(str(work / image.name), f"轻办 {version()}", settings={
             "format": "UDZO", "filesystem": "HFS+",
             "files": [str(app), str(notices)],
             "symlinks": {"Applications": "/Applications"},

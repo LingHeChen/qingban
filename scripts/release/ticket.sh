@@ -5,7 +5,7 @@ set -euo pipefail
 set +x
 cd "$(dirname "$0")/../.."
 case "${1:-}" in
-  app) submit=dist/signed-app.zip; target='dist/轻办 GPUI.app' ;;
+  app) submit=dist/signed-app.zip; target='dist/轻办.app' ;;
   dmg) submit="dist/$(python3 scripts/release/package.py filename)"; target=$submit ;;
   *) echo "usage: $0 app|dmg" >&2; exit 2 ;;
 esac

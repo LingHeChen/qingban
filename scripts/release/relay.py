@@ -135,7 +135,7 @@ def main():
         remote = pkg.output("git", "remote", "get-url", "--push", "origin")
         pkg.check(re.fullmatch(r"(?:git@github\.com:|https://github\.com/)" + re.escape(REPO)
                                 + r"(?:\.git)?", remote), "origin 与发布仓库不一致")
-        pkg.run("git", "tag", "-a", tag, "-m", f"轻办 GPUI {tag}", sha)
+        pkg.run("git", "tag", "-a", tag, "-m", f"轻办 {tag}", sha)
         pkg.run("git", "push", "origin", "refs/tags/" + tag)
         for _ in range(40):
             runs = api(f"actions/workflows/release.yml/runs?head_sha={sha}&event=push")["workflow_runs"]

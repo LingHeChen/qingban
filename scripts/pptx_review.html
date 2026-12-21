@@ -101,14 +101,14 @@ dialog p{margin:12px 0;font-size:15px}dialog button{float:right;background:var(-
       </div>
       <div id="views">
         <figure><figcaption><span class="old leftLabel"></span><a id="largerA" target="_blank" rel="noopener">原图 ↗</a></figcaption><div class="frame"><img id="before" alt=""></div></figure>
-        <figure><figcaption><span>轻办 GPUI · 当前版</span><a class="largerB" target="_blank" rel="noopener">原图 ↗</a></figcaption><div class="frame"><img id="after" alt=""></div></figure>
+        <figure><figcaption><span>轻办 · 当前版</span><a class="largerB" target="_blank" rel="noopener">原图 ↗</a></figcaption><div class="frame"><img id="after" alt=""></div></figure>
       </div>
       <figure id="overlay" hidden>
-        <figcaption><span class="old leftLabel"></span><span>轻办 GPUI · 当前版</span></figcaption>
+        <figcaption><span class="old leftLabel"></span><span>轻办 · 当前版</span></figcaption>
         <div class="frame"><img id="rightpic" alt=""><img id="leftpic" alt=""><div id="grip"></div><input type="range" min="0" max="100" value="50" step="0.5" aria-label="左右拖动对照分界线"></div>
       </figure>
       <figure id="single" hidden>
-        <figcaption><span>轻办 GPUI · 当前版</span><a class="largerB" target="_blank" rel="noopener">原图 ↗</a></figcaption>
+        <figcaption><span>轻办 · 当前版</span><a class="largerB" target="_blank" rel="noopener">原图 ↗</a></figcaption>
         <div class="frame"><img id="solo" alt=""></div>
       </figure>
       <div class="fact">
@@ -169,7 +169,7 @@ function draw() {
   if(!ok)return;
   for(const b of el('list').children)b.setAttribute('aria-current',b.dataset.id==row.id);
   const origin=row.before!=null?el('base').value:'r';
-  const baseline=origin==='r'?'LibreOffice':'轻办 GPUI · 修复前';
+  const baseline=origin==='r'?'LibreOffice':'轻办 · 修复前';
   const a=asset(row,origin), b=asset(row,'q');
   for(const label of many('.leftLabel'))label.textContent=baseline;
   el('largerA').href=a;

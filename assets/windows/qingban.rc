@@ -1,0 +1,28 @@
+#pragma code_page(65001)
+1 ICON "assets/windows/Qingban.ico"
+1 24 "assets/windows/qingban.manifest"
+1 VERSIONINFO
+FILEVERSION QB_MAJOR,QB_MINOR,QB_PATCH,0
+PRODUCTVERSION QB_MAJOR,QB_MINOR,QB_PATCH,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0
+FILEOS 0x40004L
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "FileDescription", "轻办\0"
+            VALUE "FileVersion", QB_VERSION
+            VALUE "InternalName", "Qingban\0"
+            VALUE "OriginalFilename", "Qingban.exe\0"
+            VALUE "ProductName", "轻办\0"
+            VALUE "ProductVersion", QB_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

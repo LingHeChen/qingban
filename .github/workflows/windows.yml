@@ -1,0 +1,39 @@
+name: Windows x64
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.0-x86_64-pc-windows-msvc
+      PYTHONUTF8: "1"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up native x64 Rust and PDFium
+        run: |
+          rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc -vV
+          python -B scripts/release/pdfium.py target/debug/deps target/debug
+      - name: Check Luau and the dependency graph
+        run: python -B scripts/check_dependencies.py
+      - name: Test the engine and desktop with native Windows APIs
+        run: cargo test --locked --workspace --features "dev-ui,qingban-engine/analysis,qingban-engine/mcp" --no-fail-fast
+      - name: Exercise MCP through the Windows executable
+        run: |
+          cargo build --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:QINGBAN_MCP_BINARY = (Resolve-Path 'target/debug/qingban-gpui.exe').Path
+          python -B scripts/check_mcp.py offline --binary "$env:QINGBAN_MCP_BINARY"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --workspace --features "dev-ui,qingban-engine/analysis,qingban-engine/mcp" mcp_real_child_process -- --ignored --test-threads=1

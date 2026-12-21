@@ -9,9 +9,9 @@ import sys
 import zipfile
 
 dist = Path(__file__).resolve().parents[1] / "dist"
-app = dist / "轻办 GPUI.app"
+app = dist / "轻办.app"
 contents = app / "Contents"
-base = f"轻办-GPUI-macOS-{platform.machine()}"
+base = f"轻办-macOS-{platform.machine()}"
 
 
 def regular(path):
@@ -46,18 +46,18 @@ def archive(name, source):
             sys.exit("归档校验失败")
         if ("FFmpeg-source.tar.xz" in z.namelist()) != source:
             sys.exit(f"{name} 源码布局不正确")
-        if any(entry.startswith("轻办 GPUI.app/") and entry.endswith(".tar.xz")
+        if any(entry.startswith("轻办.app/") and entry.endswith(".tar.xz")
                for entry in z.namelist()):
             sys.exit("请勿把源码再次放入应用")
-        size = z.getinfo("轻办 GPUI.app/Contents/MacOS/QingbanGPUI").file_size
-        if size != (contents / "MacOS/QingbanGPUI").stat().st_size:
+        size = z.getinfo("轻办.app/Contents/MacOS/Qingban").file_size
+        if size != (contents / "MacOS/Qingban").stat().st_size:
             sys.exit(f"{name} 未包含本次构建的可执行文件")
     return path.stat().st_size
 
 
 def measure():
     sizes = {
-        "executable": (contents / "MacOS/QingbanGPUI").stat().st_size,
+        "executable": (contents / "MacOS/Qingban").stat().st_size,
         "bundle": regular(app),
         "zip": archive(base, False),
     }

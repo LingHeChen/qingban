@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = ROOT / "dist" / "轻办 GPUI.app" / "Contents" / "MacOS" / "QingbanGPUI"
+BIN = ROOT / "dist" / "轻办.app" / "Contents" / "MacOS" / "Qingban"
 GENERATE = ROOT / "scripts" / "bench_analysis.py"
 
 

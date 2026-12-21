@@ -3,12 +3,12 @@
 # characters. The complete media distribution also ships the matching source.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-app="轻办 GPUI.app"
-exe=Contents/MacOS/QingbanGPUI
+app="轻办.app"
+exe=Contents/MacOS/Qingban
 src="dist/$app"
 arch=$(uname -m)
-archive="轻办-GPUI-macOS-$arch.zip"
-complete="轻办-GPUI-macOS-$arch-含FFmpeg源码.zip"
+archive="轻办-macOS-$arch.zip"
+complete="轻办-macOS-$arch-含FFmpeg源码.zip"
 test "$(plutil -extract CFBundleIdentifier raw "$src/Contents/Info.plist")" = local.qingban.gpui
 codesign --verify --deep --strict "$src"
 lipo "$src/$exe" -verify_arch "$arch"

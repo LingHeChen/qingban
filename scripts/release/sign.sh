@@ -31,7 +31,7 @@ sign() {
   sign_with_keychain "$identity" --timestamp "$@"
 }
 if [[ $1 == app ]]; then
-  app='dist/轻办 GPUI.app'
+  app='dist/轻办.app'
   for lib in "$app"/Contents/Frameworks/*.dylib; do
     [[ -L $lib ]] || sign --options runtime "$lib"
   done
