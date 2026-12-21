@@ -1,3 +1,4 @@
+--!strict
 -- 运行示例见 README.md。编号保留前导零，金额保留两位小数。
 local source: string = "orders"
 local orders = qb.read(source, {

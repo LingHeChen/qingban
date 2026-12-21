@@ -1,15 +1,29 @@
+--!strict
+export type State<T> = { get: (State<T>) -> T, set: (State<T>, T) -> () }
+export type Computed<T> = { get: (Computed<T>) -> T, dispose: (Computed<T>) -> () }
+-- A graph links signals with unrelated value types. Only their versions and
+-- edges are shared. Values are recovered by the typed getters below.
+type Signal = {
+    version: number, subscribers: {[Signal]: boolean},
+    __computed: (() -> unknown)?, value: unknown,
+    dependencies: {[Signal]: number}?, spare_dependencies: {[Signal]: number}?,
+    dirty: boolean?, ready: boolean?, forced: boolean?, disposed: boolean?, running: boolean?,
+}
+type Dependencies = {[Signal]: number}
+
 -- Lazy computed graph shared by bindings, cached components and queries.
-return function(ui, record_write)
-    local collecting
-    local evaluate
+return function(record_write: (State<any>, unknown) -> ())
+    local ui = {}
+    local collecting: Dependencies?
+    local evaluate: (Signal) -> unknown
     -- Epoch is only a guard for writes during evaluation, not a global cache key.
     local epoch = 0
     local batch_depth = 0
-    local pending = {}
-    local function subscribers() return setmetatable({}, { __mode = 'k' }) end
+    local pending: {[Signal]: boolean} = {}
+    local function subscribers(): {[Signal]: boolean} return setmetatable({}, { __mode = 'k' }) end
     -- Weak reverse edges prevent long-lived state from retaining unmounted pages.
-    local propagation_queue = {}
-    local function propagate(source)
+    local propagation_queue: {Signal} = {}
+    local function propagate(source: Signal)
         local queue = propagation_queue
         queue[1] = source
         local index, tail = 1, 1
@@ -27,7 +41,7 @@ return function(ui, record_write)
         end
     end
     -- A known changed input needs evaluation, not another dependency-validation pass.
-    local function force_direct(source)
+    local function force_direct(source: Signal)
         for dependent in pairs(source.subscribers) do
             if not dependent.disposed then dependent.forced = true end
         end
@@ -37,13 +51,13 @@ return function(ui, record_write)
         pending = {}
         for source in pairs(sources) do propagate(source) end
     end
-    local function changed(source)
+    local function changed(source: Signal)
         epoch = epoch + 1
         if batch_depth > 0 then pending[source] = true else propagate(source) end
     end
     local pack_args = table.pack
     local unpack_args = table.unpack
-    function ui.batch(fn, ...)
+    function ui.batch<A...>(fn: (A...) -> ...any, ...: A...)
         assert(type(fn) == 'function', 'batch expects function')
         batch_depth = batch_depth + 1
         local result = pack_args(pcall(fn, ...))
@@ -52,28 +66,29 @@ return function(ui, record_write)
         if not result[1] then error(result[2], 0) end
         return unpack_args(result, 2, result.n)
     end
-    function ui.state(value)
-        local state = { version = 0, subscribers = subscribers() }
-        function state:get()
-            if collecting then collecting[self] = self.version end
+    function ui.state<T>(value: T): State<T>
+        local function get(self: State<T>): T
+            local state = self :: Signal & State<T>
+            if collecting then collecting[state] = state.version end
             return value
         end
-        function state:set(next_value)
+        local function set(self: State<T>, next_value: T)
+            local state = self :: Signal & State<T>
             if not rawequal(value, next_value) then
-                record_write(self, value)
+                record_write(state, value)
                 value = next_value
-                self.version = self.version + 1
-                force_direct(self)
-                changed(self)
+                state.version += 1
+                force_direct(state)
+                changed(state)
             end
         end
-        return state
+        return { version = 0, subscribers = subscribers(), get = get, set = set } :: Signal & State<T>
     end
-    local function make_computed(fn)
+    local function make_computed(fn: () -> unknown): Signal
         assert(type(fn) == 'function', 'computed expects function')
         return { __computed = fn, version = 0, subscribers = subscribers(), dirty = true }
     end
-    local function validate_dependencies(computed)
+    local function validate_dependencies(computed: Signal): boolean
         if not computed.ready then return false end
         for dependency, version in pairs(computed.dependencies or {}) do
             if dependency.__computed then evaluate(dependency) end
@@ -81,7 +96,7 @@ return function(ui, record_write)
         end
         return true
     end
-    local function replace_dependencies(computed, dependencies)
+    local function replace_dependencies(computed: Signal, dependencies: Dependencies)
         for dependency in pairs(computed.dependencies or {}) do
             if dependencies[dependency] == nil then dependency.subscribers[computed] = nil end
         end
@@ -93,11 +108,11 @@ return function(ui, record_write)
         end
         computed.dependencies = dependencies
         if previous then
-            for dependency in pairs(previous) do previous[dependency] = nil end
+            table.clear(previous)
         end
         computed.spare_dependencies = previous
     end
-    evaluate = function(computed)
+    evaluate = function(computed: Signal): unknown
         assert(not computed.disposed, 'computed is disposed')
         assert(not computed.running, 'cyclic computed dependency')
         -- Explicit reads inside a batch observe all preceding writes.
@@ -119,17 +134,17 @@ return function(ui, record_write)
             if not ok then error(valid, 0) end
         end
         if not valid then
-            collecting = computed.spare_dependencies or {}
+            local dependencies: Dependencies = computed.spare_dependencies or {}
+            collecting = dependencies
             computed.forced = false
             computed.running = true
             local ok, result
-            ok, result = pcall(computed.__computed)
-            local dependencies = collecting
+            ok, result = pcall(assert(computed.__computed))
             collecting = parent
             computed.running = false
             -- Keep previous edges on failure; dirty ensures explicit retry is possible.
             if not ok then
-                for dependency in pairs(dependencies) do dependencies[dependency] = nil end
+                table.clear(dependencies)
                 computed.spare_dependencies = dependencies
                 computed.forced = true
                 error(result, 0)
@@ -150,13 +165,15 @@ return function(ui, record_write)
         if collecting then collecting[computed] = computed.version end
         return computed.value
     end
-    function ui.invalidate(computed)
+    function ui.invalidate<T>(value: Computed<T>)
+        local computed = value :: Computed<T> & Signal
         assert(computed.__computed and not computed.disposed, 'expected live computed')
         computed.ready = false
         computed.dirty = true
         changed(computed)
     end
-    function ui.dispose(computed)
+    function ui.dispose<T>(value: Computed<T>)
+        local computed = value :: Computed<T> & Signal
         assert(computed.__computed, 'expected computed')
         if computed.disposed then return end
         assert(not computed.running, 'cannot dispose running computed')
@@ -168,16 +185,20 @@ return function(ui, record_write)
         computed.ready, computed.dirty, computed.disposed = false, true, true
     end
     local computed_mt = { __index = {
-        get = function(self) return evaluate(self) end,
-        dispose = function(self) return ui.dispose(self) end,
+        get = function(self: Signal) return evaluate(self) end,
+        dispose = function(self: Computed<unknown>) return ui.dispose(self) end,
     } }
-    function ui.computed(fn) return setmetatable(make_computed(fn), computed_mt) end
+    function ui.computed<T>(fn: () -> T): Computed<T>
+        return setmetatable(make_computed(fn), computed_mt) :: Computed<T>
+    end
     -- A private component memo with no inputs can never be invalidated
     -- explicitly. Remove the read from the enclosing collection before that
     -- collection is committed. Public computed values always stay observable.
-    return evaluate, function(node)
-        if next(node.dependencies) or node.dirty then return false end
+    local function detach_constant<T>(value: Computed<T>): boolean
+        local node = value :: Computed<T> & Signal
+        if next(assert(node.dependencies)) or node.dirty then return false end
         if collecting then collecting[node] = nil end
         return true
     end
+    return ui, detach_constant
 end

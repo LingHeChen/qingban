@@ -2,14 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-<key>CFBundleName</key><string>轻办</string>
-<key>CFBundleDisplayName</key><string>轻办</string>
+<key>CFBundleName</key><string>轻办 GPUI</string>
+<key>CFBundleDisplayName</key><string>轻办 GPUI</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
-<key>CFBundleIdentifier</key><string>local.qingban.office</string>
-<key>CFBundleExecutable</key><string>qingban</string>
+<key>CFBundleIdentifier</key><string>local.qingban.gpui</string>
+<key>CFBundleExecutable</key><string>QingbanGPUI</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.5.0</string>
-<key>CFBundleVersion</key><string>9</string>
+<!-- Both bundle version fields are generated from Cargo.toml by scripts/bundle.sh. -->
 <key>CFBundleIconFile</key><string>Qingban.icns</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>

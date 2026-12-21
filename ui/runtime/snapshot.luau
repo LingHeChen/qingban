@@ -1,14 +1,51 @@
+--!strict
+-- This describes the native controls exposed to a typed workspace.
+export type Style = {
+    width: number?, height: number?, grow: boolean?, padding: number?, padding_x: number?, gap: number?,
+    background: string?, hover_background: string?, border_radius: number?, border_width: number?,
+    border_color: string?, font_size: number?, font_weight: number?, color: string?,
+    align_items: ("center" | "stretch")?, justify_content: ("center" | "end" | "space-between")?,
+    flex_direction: ("row" | "column")?, drag: boolean?, scroll: boolean?, scroll_id: string?,
+    shadow: boolean?, position: "absolute"?, left: number?, top: number?, disabled: boolean?,
+}
+export type Node = {
+    [number]: Node,
+    kind: string?, id: string?, text: string?, icon: string?, menu: string?, key: number?,
+    tip: string?, value: string?, style: Style?, gap: number?,
+    onClick: (() -> ())?, onChange: ((string) -> ())?,
+    __component: Component?,
+}
+export type Component = {
+    key: string, render: () -> Node, cache: boolean?,
+    onMount: (() -> (() -> ())?)?, onUnmount: (() -> ())?,
+}
+export type Handler = {
+    kind: string?, model: {get: (any) -> any, set: (any, any) -> ()}?,
+    onClick: (() -> ())?, onChange: ((any) -> ())?, onRowClick: ((number) -> ())?,
+}
+-- Descriptions are heterogeneous: children occupy integer slots, bindings
+-- may resolve to scalars, and styles and controls carry different keys.
+export type Props = {[string | number]: any}
+type Seen = {[{}]: boolean}
+export type Index = {
+    ids: {[string]: Handler}, components: {[string]: Component}, order: {string}, root: Props?,
+}
+type Memo<T> = {get: (Memo<T>) -> T, dispose: (Memo<T>) -> ()}
+type Compute = <T>(() -> T) -> Memo<T>
+type Detach = <T>(Memo<T>) -> boolean
+
 -- Resolve descriptions once per update. GPUI never calls Luau while painting.
-local interactive = {Button=true, Input=true, Slider=true, Toggle=true, Table=true}
-local private = {model=true, onClick=true, onChange=true, onRowClick=true}
-local accepted = {
+local interactive: {[string]: boolean} = {Button=true, Input=true, Slider=true, Toggle=true, Table=true}
+local private: {[string]: boolean} = {model=true, onClick=true, onChange=true, onRowClick=true}
+local accepted: {[string]: {[string]: boolean}} = {
     onClick={Button=true}, onChange={Input=true, Slider=true, Toggle=true}, onRowClick={Table=true},
 }
 
-local function validate(node, path)
+local function validate(node: Props, path: string)
     if interactive[node.kind] or node.id ~= nil or node.onClick ~= nil or node.onChange ~= nil
         or node.model ~= nil or node.onRowClick ~= nil then
-        if type(node.id)~='string' or not node.id:find('%S') then
+        local id: unknown = node.id
+        if type(id)~='string' or not id:find('%S') then
             error(path..' ('..node.kind..').id requires a stable, non-empty string')
         end
     end
@@ -29,30 +66,30 @@ local function validate(node, path)
     end
 end
 
-local function new_index()
+local function new_index(): Index
     return {ids={}, components={}, order={}}
 end
-local function add_component(index, key, spec)
+local function add_component(index: Index, key: string, spec: Component)
     if index.components[key] then error('duplicate component key: '..key) end
     index.components[key] = spec
     index.order[#index.order+1] = key
 end
-local function add_id(index, id, node)
+local function add_id(index: Index, id: string, node: Handler)
     if index.ids[id] then error('duplicate id: '..id) end
     index.ids[id] = node
 end
 
 -- Do not publish an application-owned table as a handler. A later render
 -- may assign its callbacks in place and then fail validation.
-local empty_handler = {}
-local function event_handler(node)
+local empty_handler: Handler = {}
+local function event_handler(node: Props): Handler
     if not interactive[node.kind] then return empty_handler end
     return {kind=node.kind, model=node.model, onClick=node.onClick,
             onChange=node.onChange, onRowClick=node.onRowClick}
 end
 
 -- The application owns the input tables. Only the resolved copies are shared.
-local function same_fields(old, next_node, skip_children)
+local function same_fields(old: Props?, next_node: Props, skip_children: boolean?): boolean
     if not old then return false end
     for k,v in pairs(next_node) do
         if (not skip_children or type(k)~='number') and not rawequal(old[k], v) then return false end
@@ -65,7 +102,7 @@ end
 
 -- Compatibility API for callers requesting binding patches directly.
 -- Any change to structure, layout or an anonymous leaf publishes a full tree.
-local function leaf_changes(old, node, patches)
+local function leaf_changes(old: Props?, node: Props, patches: {Props}): boolean
     if rawequal(old, node) then return true end
     if not old or old.kind~=node.kind or old.id~=node.id or #old~=#node then return false end
     if #node==0 then
@@ -74,42 +111,42 @@ local function leaf_changes(old, node, patches)
         return true
     end
     if not same_fields(old, node, true) then return false end
-    for i,child in ipairs(node) do
-        if not leaf_changes(old[i], child, patches) then return false end
+    for i = 1, #node do
+        if not leaf_changes(old[i], node[i], patches) then return false end
     end
     return true
 end
 
-return function(ui, detach_constant)
-    local immutable = setmetatable({}, {__mode='k'})
-    local previous = setmetatable({}, {__mode='k'})
-    local components = setmetatable({}, {__mode='k'})
-    local resolve
+return function(compute: Compute, detach_constant: Detach)
+    local immutable: Seen = setmetatable({}, {__mode='k'})
+    local previous: {[{}]: Props} = setmetatable({}, {__mode='k'})
+    local components: {[{}]: Memo<Index> | Index} = setmetatable({}, {__mode='k'})
+    local resolve: (unknown, Seen, Index, string) -> any
 
-    local function component_tree(component, description, seen, index)
+    local function component_tree(component: Component, description: Node, seen: Seen, index: Index): Props
         local result = resolve(description, seen, index, 'component['..component.key..']')
         assert(type(result)=='table' and result.kind, 'component render must return one UI element')
-        local out = {}
-        for k,v in pairs(result) do out[k]=v end
+        local out: Props = table.clone(result)
         local keys = {component.key}
-        for _,key in ipairs(result.__component_keys or {}) do keys[#keys+1] = key end
+        local nested_keys: {string}? = result.__component_keys
+        if nested_keys then table.move(nested_keys, 1, #nested_keys, 2, keys) end
         out.__component_keys = keys
         immutable[out] = true
         return out
     end
-    local function cached_tree(value, component)
-        local memo = components[value]
-        if memo then
-            if memo.root then return memo end
-            return memo:get()
+    local function cached_tree(value: Props, component: Component): Index
+        local cached = components[value]
+        if cached then
+            if (cached :: Index).root then return cached :: Index end
+            return (cached :: Memo<Index>):get()
         end
         -- Rendering and resolving are separate dependencies. Updating a child
         -- refreshes the index but preserves the parent's description, handlers
         -- and other children unless the parent itself read the changed value.
         -- Each render is a new revision even when it returns the same table.
-        local description = ui.memo(function() return { (component.render()) } end)
-        local content
-        memo = ui.memo(function()
+        local description: Memo<{Node}>? = compute(function(): {Node} return { (component.render()) } end)
+        local content: Node
+        local memo = compute(function(): Index
             if description then
                 content = description:get()[1]
                 if detach_constant(description) then description = nil end
@@ -119,29 +156,31 @@ return function(ui, detach_constant)
             return nested
         end)
         components[value] = memo
-        local cached = memo:get()
+        cached = memo:get()
         if detach_constant(memo) then components[value] = cached end
         return cached
     end
-    local function render_component(value, seen, index)
-        local component = value.__component
+    local function render_component(value: Props, seen: Seen, index: Index): Props
+        local component: Component = value.__component
         add_component(index, component.key, component)
         if not component.cache then return component_tree(component, component.render(), seen, index) end
         local cached = cached_tree(value, component)
         for id,node in pairs(cached.ids) do add_id(index, id, node) end
         for _,key in ipairs(cached.order) do add_component(index, key, cached.components[key]) end
-        return cached.root
+        return assert(cached.root)
     end
 
-    resolve = function(value, seen, index, path)
-        if type(value) ~= 'table' then return value end
+    local function walk(input: unknown, seen: Seen, index: Index, path: string): any
+        if type(input) ~= 'table' then return input end
+        local value = input :: Props
         assert(not seen[value], 'cyclic UI description or binding')
         seen[value] = true
-        local out
-        if value.__binding then
-            out = resolve(value.__binding(), seen, index, path)
+        local out: any
+        local binding: (() -> unknown)? = value.__binding
+        if binding then
+            out = walk(binding(), seen, index, path)
         elseif value.__computed or (value.get and value.set) then
-            out = resolve(value:get(), seen, index, path)
+            out = walk(value:get(), seen, index, path)
         elseif value.__component then
             out = render_component(value, seen, index)
         else
@@ -150,13 +189,13 @@ return function(ui, detach_constant)
                 if value.id then add_id(index, value.id, event_handler(value)) end
             end
             out = table.create(#value)
-            for i,v in ipairs(value) do
-                out[i] = resolve(v, seen, index, path..'['..i..']')
+            for i = 1, #value do
+                out[i] = walk(value[i], seen, index, path..'['..i..']')
                 assert(out[i] ~= nil, 'UI child cannot resolve to nil')
             end
             for k,v in pairs(value) do
                 if type(k)~='number' and not (value.kind and private[k]) then
-                    out[k] = if type(v) == 'table' then resolve(v, seen, index, path) else v
+                    out[k] = if type(v) == 'table' then walk(v, seen, index, path) else v
                 end
             end
             if value.kind == 'Toggle' then
@@ -174,10 +213,11 @@ return function(ui, detach_constant)
         seen[value] = nil
         return out
     end
-    local function build(root)
+    resolve = walk
+    local function build(root: {}): Index
         local index = new_index()
         index.root = resolve(root, {}, index, 'root')
         return index
     end
-    return build, function(node) return immutable[node] == true end, leaf_changes
+    return build, function(node: {}) return immutable[node] == true end, leaf_changes
 end

@@ -33,10 +33,7 @@ fn script_runtime() {
         black_box(Shell::new().unwrap().present(model.clone()).unwrap());
     });
     let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
-    let source = ["workspace.luau", "workspace.lua"]
-        .iter()
-        .find_map(|file| std::fs::read_to_string(ui.join(file)).ok())
-        .unwrap();
+    let source = std::fs::read_to_string(ui.join("workspace.luau")).unwrap();
     let (mut live, _) = h.shell();
     measure("reload_text", 4, || {
         live.reload(black_box(&source), &model).unwrap();

@@ -5,9 +5,9 @@ use std::{env, path::PathBuf};
 
 fn main() {
     for source in [
-        "ui/ui/reactivity.luau",
-        "ui/ui/snapshot.luau",
-        "ui/ui/router.luau",
+        "ui/runtime/reactivity.luau",
+        "ui/runtime/snapshot.luau",
+        "ui/runtime/router.luau",
         "ui/native-ui.luau",
         "ui/ui.luau",
         "ui/workspace.luau",

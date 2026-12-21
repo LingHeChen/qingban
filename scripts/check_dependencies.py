@@ -7,6 +7,23 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def check_scripts(lock):
+    versions = re.findall(r'^name = "qingban-(?:gpui|engine)"\nversion = "([^"]+)"$', lock, re.M)
+    if len(versions) != 2 or len(set(versions)) != 1:
+        raise SystemExit("桌面版与文档引擎需使用同一个发布版本")
+    source = re.findall(r'^name = "luau0-src"\nversion = "[^"]+\+luau(\d+)"$', lock, re.M)
+    workflow = (ROOT / ".github/workflows/luau.yml").read_text()
+    analyzer = re.findall(r'luau/releases/download/0\.(\d+)/luau-ubuntu.zip', workflow)
+    if len(source) != 1 or source != analyzer:
+        raise SystemExit("Luau 编译器和 CI 分析器版本不一致")
+    for folder in ("ui", "src", "engine/src", "engine/examples"):
+        for file in (ROOT / folder).rglob("*"):
+            if file.suffix.lower() in {".lua", ".luac", ".luauc"}:
+                raise SystemExit(f"请提交 Luau 源码，检测到旧脚本或字节码 {file.relative_to(ROOT)}")
+            if file.suffix == ".luau" and not file.read_text().startswith("--!strict\n"):
+                raise SystemExit(f"请为 Luau 脚本启用严格检查 {file.relative_to(ROOT)}")
+
+
 def packages(*spec):
     tree = subprocess.check_output([
         "cargo", "tree", "--locked", "--all-features", "--prefix", "none",
@@ -19,6 +36,7 @@ def check():
     # Include target-specific and optional packages, even when the current
     # machine does not have the sources for those targets in its Cargo cache.
     lock = (ROOT / "Cargo.lock").read_text()
+    check_scripts(lock)
     all_targets = set(re.findall(r'^\[\[package\]\]\nname = "([^"]+)"$', lock, re.M))
     active = packages("--workspace")
     engine = packages("-p", "qingban-engine")

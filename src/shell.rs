@@ -167,9 +167,9 @@ fn workspace_env(lua: &Lua) -> mlua::Result<Table> {
     // Dependencies precede their users. The module table belongs to this VM,
     // so failed hot reloads cannot change the active component graph.
     for (name, bytes) in [
-        ("./ui/reactivity", embedded!("ui/reactivity")),
-        ("./ui/snapshot", embedded!("ui/snapshot")),
-        ("./ui/router", embedded!("ui/router")),
+        ("./runtime/reactivity", embedded!("runtime/reactivity")),
+        ("./runtime/snapshot", embedded!("runtime/snapshot")),
+        ("./runtime/router", embedded!("runtime/router")),
         ("./native-ui", embedded!("native-ui")),
         ("./ui", embedded!("ui")),
     ] {
@@ -398,4 +398,16 @@ impl Drop for Shell {
             let _ = f.call::<()>(());
         }
     }
+}
+
+#[test]
+fn luau_graph_and_navigation_preserve_committed_state() -> mlua::Result<()> {
+    let shell = Shell::new()?;
+    shell
+        .lua
+        .load(include_str!("../ui/runtime.spec.luau"))
+        .set_name("@ui/runtime.spec.luau")
+        .set_mode(ChunkMode::Text)
+        .set_environment(shell.lua.globals())
+        .exec()
 }

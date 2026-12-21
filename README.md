@@ -1,10 +1,14 @@
-# 轻办 GPUI · Luau 试验分支
+# 轻办 GPUI
 
-**从源码试用**　`experiment/luau` 将工作区和数据分析一起迁到 Luau，`main` 保留 Lua 5.4。这个分支只跑检查，没有发布安装包。[试用步骤、实测与兼容性](docs/Luau.md)
+[下载轻办](https://fuyaten.online/#work/qingban) · [GitHub Releases 和 SHA-256](https://github.com/LingHeChen/qingban/releases/latest) · [Luau 脚本迁移与实测](docs/Luau.md)
 
 独立的轻办桌面版。工作区使用 Luau 0.748 和 mlua 0.12.3，窗口、文本输入、控件、文档画布与媒体画面使用 GPUI。文档读写、排版数据、历史记录、打印和本机分析继续使用轻办的 Rust 引擎。日常编辑可以离线使用，应用没有内置模型、聊天入口或 API 密钥配置。
 
-## 在 Mac 上试用
+## 在 Mac 上安装
+
+使用 Apple 芯片和 macOS 13 或更高版本的 Mac 可下载 `Qingban-版本号-macOS-arm64.dmg`。打开映像，将「轻办 GPUI」拖到「应用程序」文件夹，再推出映像。应用内含 Luau 和文档引擎，无需另装脚本运行时。新版和原来的「轻办」使用不同的应用标识及配置目录，可以并存。个人站的 Windows 版仍为原版轻办。
+
+## 从源码试用
 
 [运行检查](https://github.com/LingHeChen/qingban/actions/workflows/ci.yml) · [发布流程](docs/发布.md) · [MITNC-1.0](LICENSE)
 
@@ -108,12 +112,12 @@ return qb.read(region)
 | 目录 | 作用 |
 | --- | --- |
 | `engine/` | 文档读写、打印、数据整理、批处理分析及媒体后端，基于轻办 0.5.0 的引擎 |
-| `ui/native-ui.luau`、`ui/ui/` | 来自 mlua + GPUI 原型的组件、响应式状态、事务、快照与生命周期 |
+| `ui/native-ui.luau`、`ui/runtime/` | Luau 组件、响应式状态、事务、快照与生命周期 |
 | `ui/workspace.luau` | 首页、标签、通用命令栏、状态栏、菜单与常用对话框 |
 | `src/app`、`src/controls`、`src/editor` | GPUI 视图、输入、绘制、格式编辑器和权限面板 |
 
 ```bash
-git clone --branch experiment/luau https://github.com/LingHeChen/qingban.git
+git clone https://github.com/LingHeChen/qingban.git
 cd qingban
 cargo run --locked --release -- --example xlsx --new md
 cargo run --locked --release --features dev-ui -- --example docx

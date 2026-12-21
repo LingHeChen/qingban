@@ -40,12 +40,7 @@ import plistlib, re, sys
 
 attrs = plistlib.loads(Path("assets/Info.plist").read_bytes())
 version = re.search(r'^version = "([^"]+)"',Path("Cargo.toml").read_text(),re.M).group(1)
-attrs.update(CFBundleName="轻办 GPUI", CFBundleDisplayName="轻办 GPUI",
-             CFBundleExecutable="QingbanGPUI", CFBundleIdentifier="local.qingban.gpui",
-             CFBundleShortVersionString=version, CFBundleVersion=version,
-             CFBundleIconFile="Qingban.icns", NSHighResolutionCapable=True)
-for item in attrs["CFBundleDocumentTypes"]:
-    item["LSHandlerRank"]="Alternate"
+attrs.update(CFBundleShortVersionString=version, CFBundleVersion=version)
 Path(sys.argv[1],"Contents/Info.plist").write_bytes(plistlib.dumps(attrs))
 PY
 plutil -lint "$bundle/Contents/Info.plist"

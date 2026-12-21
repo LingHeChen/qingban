@@ -53,7 +53,7 @@ def relay(run_id, profile, expected):
             run = run_info(run_id, expected)
             if run["status"] == "completed":
                 print(run["html_url"], run["conclusion"], flush=True)
-                return
+                return run
             items = api(f"actions/runs/{run_id}/artifacts")["artifacts"]
         except subprocess.CalledProcessError:
             time.sleep(20)
@@ -78,13 +78,50 @@ def relay(run_id, profile, expected):
     raise SystemExit("等待发布超时，请检查 Actions 运行记录")
 
 
+def download_release(run, destination):
+    """Hand only the verified public bytes to a local distribution channel."""
+    tag = run["head_branch"]
+    pkg.check(api(f"commits/{tag}")["sha"] == run["head_sha"], "发布标签对应的提交已变化")
+    release = api(f"releases/tags/{tag}")
+    pkg.check(not release["draft"] and not release["prerelease"] and release["tag_name"] == tag,
+              "需要对应标签的正式发布")
+    filename = pkg.filename()
+    files = (filename, filename + ".sha256")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        work = Path(tmp) / "public"
+        pkg.run("gh", "release", "download", tag, "-R", REPO, "-D", work,
+                "--pattern", files[0], "--pattern", files[1])
+        pkg.run("gh", "run", "download", str(run["id"]), "-R", REPO,
+                "-n", f"release-{run['run_attempt']}", "-D", Path(tmp) / "built")
+        for name in files:
+            public = work / name
+            built = Path(tmp) / "built" / name
+            pkg.check(public.is_file() and not public.is_symlink() and built.is_file()
+                      and not built.is_symlink() and pkg.checksum(public) == pkg.checksum(built),
+                      f"公开文件与发布任务产物不同 {name}")
+        image = work / filename
+        digest = pkg.checksum(image)
+        pkg.check((work / files[1]).read_text() == f"{digest}  {filename}\n", "DMG 校验值不符")
+        pkg.verify_dmg(image)
+        pkg.run("xcrun", "stapler", "validate", image)
+        pkg.run("spctl", "--assess", "--type", "open", "--context", "context:primary-signature", "-vv", image)
+        pkg.check(not destination.exists(), f"交付目录已存在 {destination}")
+        work.rename(destination)
+        print(f"交付文件 {destination / filename}  SHA-256 {digest}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", default=os.environ.get("NOTARY_PROFILE"))
+    parser.add_argument("--download", type=Path, help="发布成功后复核公开文件并保存到新目录")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--run", type=int, help="已开始的 GitHub Actions 运行编号")
     group.add_argument("--tag", action="store_true", help="发布当前 main 的 Cargo 版本")
     args = parser.parse_args()
+    if args.download:
+        args.download = args.download.absolute()
+        pkg.check(not args.download.exists(), f"交付目录已存在 {args.download}")
     pkg.check(args.profile, "请设置 NOTARY_PROFILE 或指定 --profile")
     subprocess.run(["xcrun", "notarytool", "history", "--keychain-profile", args.profile,
                     "--output-format", "json"], check=True, stdout=subprocess.DEVNULL)
@@ -109,7 +146,9 @@ def main():
             time.sleep(5)
     pkg.check(args.run, "没有找到对应的发布任务，请在 Actions 页面核实")
     print(f"https://github.com/{REPO}/actions/runs/{args.run}", flush=True)
-    relay(args.run, args.profile, sha)
+    completed = relay(args.run, args.profile, sha)
+    if args.download:
+        download_release(completed, args.download)
 
 
 if __name__ == "__main__":

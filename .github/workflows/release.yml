@@ -17,6 +17,9 @@ env:
   MACOSX_DEPLOYMENT_TARGET: '13.0'
 
 jobs:
+  scripts:
+    uses: ./.github/workflows/luau.yml
+
   build:
     if: github.repository == 'LingHeChen/qingban' && github.ref_type == 'tag'
     runs-on: macos-15
@@ -65,7 +68,7 @@ jobs:
           retention-days: 2
 
   sign:
-    needs: build
+    needs: [build, scripts]
     runs-on: macos-15
     timeout-minutes: 95
     environment: macos-release
@@ -177,9 +180,11 @@ jobs:
 
           下载 DMG 后，将「轻办 GPUI」拖到「应用程序」文件夹。可与旧版轻办共存。
 
+          - 工作区和本地表格查询统一使用 Luau。组件可独立刷新，查询保留原有的只读授权范围。
           - 支持 DOCX、XLSX、PPTX、PDF、Markdown、CSV，本机 MCP 默认关闭。
           - 支持表格分列、去重、重复项高亮，以及幻灯片放映、媒体播放和演讲者模式。
           - 应用与磁盘映像均经 Developer ID 签名和 Apple 公证。映像中的「许可与源码」包含对应 FFmpeg 源码。
+          - [Luau 脚本迁移与兼容性](https://github.com/LingHeChen/qingban/blob/main/docs/Luau.md)
           - [使用指南和兼容性说明](https://github.com/LingHeChen/qingban#readme)
           EOF
           printf '\nSHA-256\n\n    %s\n' "$(cat "$DMG.sha256")" >> notes.md

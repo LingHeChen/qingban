@@ -10,6 +10,8 @@ use gpui::{
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
+const INPUT_CONTEXT: &str = "QingbanTextInput";
+
 // Keep offsets identical in UTF-8 and UTF-16 when the platform supplies a
 // line break to a single-line editor.
 pub(super) fn single_line(text: &str) -> std::borrow::Cow<'_, str> {
@@ -663,7 +665,7 @@ impl Render for TextInput {
         div()
             .flex()
             .w_full()
-            .key_context("LuaNativeTextInput")
+            .key_context(INPUT_CONTEXT)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
@@ -689,25 +691,21 @@ impl Render for TextInput {
 
 pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, Some("LuaNativeTextInput")),
-        KeyBinding::new("delete", Delete, Some("LuaNativeTextInput")),
-        KeyBinding::new("left", Left, Some("LuaNativeTextInput")),
-        KeyBinding::new("right", Right, Some("LuaNativeTextInput")),
-        KeyBinding::new("shift-left", SelectLeft, Some("LuaNativeTextInput")),
-        KeyBinding::new("shift-right", SelectRight, Some("LuaNativeTextInput")),
-        KeyBinding::new("secondary-a", SelectAll, Some("LuaNativeTextInput")),
-        KeyBinding::new("secondary-v", Paste, Some("LuaNativeTextInput")),
-        KeyBinding::new("secondary-c", Copy, Some("LuaNativeTextInput")),
-        KeyBinding::new("secondary-x", Cut, Some("LuaNativeTextInput")),
-        KeyBinding::new("home", Home, Some("LuaNativeTextInput")),
-        KeyBinding::new("end", End, Some("LuaNativeTextInput")),
-        KeyBinding::new("secondary-left", Home, Some("LuaNativeTextInput")),
-        KeyBinding::new("secondary-right", End, Some("LuaNativeTextInput")),
-        KeyBinding::new(
-            "ctrl-cmd-space",
-            ShowCharacterPalette,
-            Some("LuaNativeTextInput"),
-        ),
+        KeyBinding::new("backspace", Backspace, Some(INPUT_CONTEXT)),
+        KeyBinding::new("delete", Delete, Some(INPUT_CONTEXT)),
+        KeyBinding::new("left", Left, Some(INPUT_CONTEXT)),
+        KeyBinding::new("right", Right, Some(INPUT_CONTEXT)),
+        KeyBinding::new("shift-left", SelectLeft, Some(INPUT_CONTEXT)),
+        KeyBinding::new("shift-right", SelectRight, Some(INPUT_CONTEXT)),
+        KeyBinding::new("secondary-a", SelectAll, Some(INPUT_CONTEXT)),
+        KeyBinding::new("secondary-v", Paste, Some(INPUT_CONTEXT)),
+        KeyBinding::new("secondary-c", Copy, Some(INPUT_CONTEXT)),
+        KeyBinding::new("secondary-x", Cut, Some(INPUT_CONTEXT)),
+        KeyBinding::new("home", Home, Some(INPUT_CONTEXT)),
+        KeyBinding::new("end", End, Some(INPUT_CONTEXT)),
+        KeyBinding::new("secondary-left", Home, Some(INPUT_CONTEXT)),
+        KeyBinding::new("secondary-right", End, Some(INPUT_CONTEXT)),
+        KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some(INPUT_CONTEXT)),
     ]);
 }
 

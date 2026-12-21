@@ -26,6 +26,9 @@ def baseline(tmp):
     subprocess.run(["tar", "-xf", str(archive), "-C", str(folder)], check=True)
     module = Path("src/editor/tests/runtime_bench.rs")
     shutil.copyfile(ROOT / module, folder / module)
+    # The historic checkout still builds its original Lua workspace. Expose
+    # the same text under the path used by the shared reload benchmark.
+    shutil.copyfile(folder / "ui/workspace.lua", folder / "ui/workspace.luau")
     with (folder / "src/editor/tests.rs").open("a") as f:
         f.write("\nmod runtime_bench;\n")
     return folder
