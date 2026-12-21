@@ -24,9 +24,7 @@ pub struct Player {
 }
 impl Player {
     pub fn open(_: Deck, _: Media) -> Result<Self> {
-        bail!(
-            "此构建未启用媒体播放器；macOS 请使用 media-ffmpeg 功能构建，Windows 播放后端尚未接入"
-        )
+        bail!("此构建未启用媒体播放器，请使用带媒体支持的发行版")
     }
     pub fn open_file(_: tempfile::NamedTempFile) -> Result<Self> {
         bail!("此构建未启用媒体播放器")

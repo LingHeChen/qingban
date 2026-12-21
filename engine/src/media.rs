@@ -1,4 +1,4 @@
-//! PPTX playback on macOS. The stock engine's decoder is used both for the
+//! PPTX playback on macOS and Windows. The stock engine's decoder is used both for the
 //! real-time clock and paused seeking. Only the worker touches the decoder
 //! or the private package extraction. The UI reads the latest completed frame.
 use crate::office::slides::{Deck, Media};

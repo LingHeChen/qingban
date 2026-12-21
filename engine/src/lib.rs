@@ -5,10 +5,7 @@ pub mod analysis;
 pub mod clean;
 pub mod export;
 pub mod markdown;
-#[cfg_attr(
-    not(all(feature = "media-ffmpeg", target_os = "macos")),
-    path = "media_disabled.rs"
-)]
+#[cfg_attr(not(feature = "media-ffmpeg"), path = "media_disabled.rs")]
 pub mod media;
 #[cfg(target_os = "macos")]
 pub mod native;

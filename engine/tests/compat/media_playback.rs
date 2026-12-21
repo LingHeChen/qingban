@@ -1,5 +1,5 @@
 //! Real-media tests are opt-in, so ordinary cargo test does not require a sound device.
-#[cfg(all(feature = "media-ffmpeg", target_os = "macos"))]
+#[cfg(feature = "media-ffmpeg")]
 mod native {
     use anyhow::{Result, ensure};
     use qingban::media::Player;

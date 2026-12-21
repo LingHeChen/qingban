@@ -2,7 +2,7 @@
 //! neither the old window dependency nor its application binary on the path.
 extern crate qingban_engine as qingban;
 
-#[cfg(all(feature = "media-ffmpeg", target_os = "macos"))]
+#[cfg(feature = "media-ffmpeg")]
 #[path = "compat/seek.rs"]
 mod seek;
 

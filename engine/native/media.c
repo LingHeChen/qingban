@@ -4,15 +4,23 @@
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
 #include <libswresample/swresample.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <mmsystem.h>
+#else
 #include <AudioToolbox/AudioToolbox.h>
 #include <stdatomic.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 
 #define AUDIO_BUFFERS 8
 #define AUDIO_BYTES (48000 * 4)
+#ifndef _WIN32
 typedef struct { AudioQueueBufferRef buffer; atomic_int busy; } AudioSlot;
+#endif
 typedef struct {
     AVFormatContext *format;
     AVCodecContext *video, *audio, *receiving;
@@ -24,21 +32,35 @@ typedef struct {
     uint8_t *rgba, *pcm;
     int rgba_bytes, pcm_bytes;
     double start, fallback_video, fallback_audio;
+#ifdef _WIN32
+    HWAVEOUT queue;
+    WAVEHDR *slots[AUDIO_BUFFERS];
+    int silent;
+#else
     AudioQueueRef queue;
     AudioSlot slots[AUDIO_BUFFERS];
     int queue_started;
+#endif
 } QBMedia;
 typedef struct { int kind, width, height, bytes; double pts; const uint8_t *data; } QBFrame;
 
+#ifdef _WIN32
+#include "waveout.h"
+#else
 static void audio_done(void *opaque, AudioQueueRef queue, AudioQueueBufferRef buffer) {
     (void)queue;
     QBMedia *m = opaque;
     for (int i = 0; i < AUDIO_BUFFERS; i++)
         if (m->slots[i].buffer == buffer) { atomic_store(&m->slots[i].busy, 0); break; }
 }
+#endif
 void qb_media_close(QBMedia *m) {
     if (!m) return;
+#ifdef _WIN32
+    qb_wave_close(m);
+#else
     if (m->queue) { AudioQueueStop(m->queue, true); AudioQueueDispose(m->queue, true); }
+#endif
     sws_freeContext(m->scale); swr_free(&m->resample);
     avcodec_free_context(&m->video); avcodec_free_context(&m->audio);
     av_frame_free(&m->frame); av_packet_free(&m->packet);
@@ -63,7 +85,9 @@ static int decoder(QBMedia *m, enum AVMediaType kind, AVCodecContext **ctx) {
 QBMedia *qb_media_open(const char *path, int (*interrupt)(void *), void *opaque, int *error, double *duration) {
     QBMedia *m = calloc(1, sizeof(*m));
     if (!m) { *error = AVERROR(ENOMEM); return NULL; }
+#ifndef _WIN32
     for (int i = 0; i < AUDIO_BUFFERS; i++) atomic_init(&m->slots[i].busy, 0);
+#endif
     m->format = avformat_alloc_context();
     if (!m->format) { *error = AVERROR(ENOMEM); qb_media_close(m); return NULL; }
     m->format->interrupt_callback = (AVIOInterruptCB){ interrupt, opaque };
@@ -166,6 +190,7 @@ int qb_media_next(QBMedia *m, QBFrame *out) {
         m->receiving = ctx;
     }
 }
+#ifndef _WIN32
 int qb_media_audio(QBMedia *m, const uint8_t *data, int bytes, float volume) {
     if (bytes <= 0) return 1;
     if (bytes > AUDIO_BYTES) return AVERROR(EINVAL);
@@ -201,6 +226,7 @@ void qb_media_pause(QBMedia *m, int pause) {
 void qb_media_volume(QBMedia *m, float volume) {
     if (m->queue) AudioQueueSetParameter(m->queue, kAudioQueueParam_Volume, volume);
 }
+#endif
 int qb_media_seek(QBMedia *m, double seconds) {
     int ret = av_seek_frame(m->format, -1, (int64_t)((seconds + m->start) * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
     if (ret < 0) return ret;
@@ -208,10 +234,15 @@ int qb_media_seek(QBMedia *m, double seconds) {
     if (m->audio) avcodec_flush_buffers(m->audio);
     swr_free(&m->resample); m->receiving = NULL; m->draining = m->flushed_video = m->flushed_audio = 0;
     m->fallback_audio = m->fallback_video = seconds;
+#ifdef _WIN32
+    qb_wave_close(m);
+    m->silent = 0;
+#else
     if (m->queue) {
         AudioQueueStop(m->queue, true); AudioQueueReset(m->queue); m->queue_started = 0;
         for (int i = 0; i < AUDIO_BUFFERS; i++) atomic_store(&m->slots[i].busy, 0);
     }
+#endif
     return 0;
 }
 void qb_media_error(int code, char *buffer, size_t len) { av_strerror(code, buffer, len); }

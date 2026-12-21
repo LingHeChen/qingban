@@ -208,7 +208,7 @@ impl Default for CanvasContext {
     }
 }
 impl CanvasContext {
-    #[cfg(all(test, feature = "media-ffmpeg", target_os = "macos"))]
+    #[cfg(all(test, feature = "media-ffmpeg"))]
     pub fn with_wake(notify: impl Fn(Duration) + Send + Sync + 'static) -> Self {
         Self::new(Typesetter::default(), Wake(Arc::new(notify)))
     }

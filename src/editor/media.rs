@@ -52,7 +52,7 @@ struct Session {
     seek_position: Option<f64>,
     last_preview: Option<Instant>,
     resume_after_seek: bool,
-    #[cfg(all(test, feature = "media-ffmpeg", target_os = "macos"))]
+    #[cfg(all(test, feature = "media-ffmpeg"))]
     frame_time: Option<f64>,
 }
 impl Session {
@@ -175,7 +175,7 @@ impl State {
                 seek_position: None,
                 last_preview: None,
                 resume_after_seek: false,
-                #[cfg(all(test, feature = "media-ffmpeg", target_os = "macos"))]
+                #[cfg(all(test, feature = "media-ffmpeg"))]
                 frame_time: None,
             },
         );
@@ -242,7 +242,7 @@ impl State {
         let mut active = false;
         for session in self.sessions.values_mut() {
             if let Some(frame) = session.player.poll() {
-                #[cfg(all(test, feature = "media-ffmpeg", target_os = "macos"))]
+                #[cfg(all(test, feature = "media-ffmpeg"))]
                 {
                     session.frame_time = Some(frame.pts);
                 }
@@ -256,7 +256,7 @@ impl State {
                 session.requested = None;
             }
             active |= status.loading || status.playing || session.requested.is_some();
-            #[cfg(all(feature = "media-ffmpeg", target_os = "macos"))]
+            #[cfg(feature = "media-ffmpeg")]
             {
                 active |= status.seeking;
             }
@@ -297,18 +297,18 @@ impl State {
             session.player.set_looping(looping);
         }
     }
-    #[cfg(all(test, feature = "media-ffmpeg", target_os = "macos"))]
+    #[cfg(all(test, feature = "media-ffmpeg"))]
     pub fn frame_time(&self) -> Option<f64> {
         self.sessions.get(&self.key?.1)?.frame_time
     }
-    #[cfg(all(test, feature = "media-ffmpeg", target_os = "macos"))]
+    #[cfg(all(test, feature = "media-ffmpeg"))]
     pub fn test_snapshot(&self) -> Vec<(usize, qingban::media::Status, bool)> {
         self.sessions
             .iter()
             .map(|(&i, s)| (i, s.player.status().clone(), s.texture.is_some()))
             .collect()
     }
-    #[cfg(all(test, feature = "media-ffmpeg", target_os = "macos"))]
+    #[cfg(all(test, feature = "media-ffmpeg"))]
     pub fn test_mute(&mut self) {
         for session in self.sessions.values_mut() {
             session.volume = 0.;

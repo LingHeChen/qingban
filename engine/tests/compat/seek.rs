@@ -118,3 +118,31 @@ fn quick_pause_and_latest_seek_win_including_last_frame() {
         }
     }
 }
+
+#[test]
+fn bundled_presentation_decodes_and_seeks_all_embedded_clips() -> anyhow::Result<()> {
+    use qingban::office::{Package, slides::Deck};
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/放映练习.pptx");
+    let deck = Deck::read(Package::new(std::fs::read(source)?)?)?;
+    let clips: Vec<_> = deck
+        .slides
+        .iter()
+        .flat_map(|page| &page.shapes)
+        .filter_map(|shape| shape.media.clone())
+        .collect();
+    assert_eq!(clips.len(), 3);
+    for clip in clips {
+        let mut player = Player::open(deck.clone(), clip)?;
+        player.set_playing(false);
+        player.seek(1.0);
+        let first = still(&mut player, 1.0);
+        assert_eq!(first.size, [768, 432]);
+        assert_eq!(first.rgba.len(), 768 * 432 * 4);
+        player.seek(8.0);
+        let second = still(&mut player, 8.0);
+        assert!(first.rgba != second.rgba);
+        player.seek(1.0);
+        assert!(still(&mut player, 1.0).rgba == first.rgba);
+    }
+    Ok(())
+}

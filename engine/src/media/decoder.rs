@@ -1,4 +1,4 @@
-//! Single-owner bindings to Qingban's FFmpeg/AudioToolbox bridge. No native
+//! Single-owner bindings to Qingban's FFmpeg bridge. No native
 //! pointers cross the thread boundary and no audio is queued by still().
 use super::*;
 use std::{
@@ -17,6 +17,7 @@ struct Buffer {
     data: *const u8,
 }
 
+#[cfg_attr(windows, link(name = "QingbanMedia", kind = "raw-dylib"))]
 unsafe extern "C" {
     fn qb_media_open(
         path: *const c_char,
@@ -111,6 +112,9 @@ pub(super) enum Packet {
 
 impl Decoder {
     pub fn open(file: &tempfile::NamedTempFile, stop: Arc<AtomicBool>) -> Result<Self> {
+        #[cfg(windows)]
+        let path = CString::new(file.path().to_str().context("临时文件路径无效")?)?;
+        #[cfg(not(windows))]
         let path = CString::new(file.path().as_os_str().as_encoded_bytes())?;
         let interrupt_state = Box::new(Interrupt {
             stop,

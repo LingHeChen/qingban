@@ -8,7 +8,31 @@ permissions:
   contents: read
 
 jobs:
+  media:
+    name: Build the Windows media DLLs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact: ${{ steps.media.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build x64 FFmpeg and the playback bridge
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32
+          scripts/build_ffmpeg_windows.sh
+      - id: media
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-media-${{ github.run_attempt }}
+          path: var/windows-media/
+          if-no-files-found: error
+          retention-days: 2
+
   windows:
+    needs: media
     name: x64 · MSVC
     runs-on: windows-2025
     timeout-minutes: 60
@@ -20,21 +44,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.media.outputs.artifact }}
+          merge-multiple: true
+          path: var/windows-media
+      - name: Check downloaded libraries
+        shell: bash
+        working-directory: var/windows-media
+        run: |
+          sha256sum -c DLLs.sha256
+          (cd FFmpeg && sha256sum -c FFmpeg-source.tar.xz.sha256)
       - name: Set up native x64 Rust and PDFium
         run: |
           rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           rustc -vV
           python -B scripts/release/pdfium.py target/debug/deps target/debug
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item var/windows-media/*.dll target/debug/deps/
+          Copy-Item var/windows-media/*.dll target/debug/
       - name: Check Luau and the dependency graph
         run: python -B scripts/check_dependencies.py
       - name: Test the engine and desktop with native Windows APIs
-        run: cargo test --locked --workspace --features "dev-ui,qingban-engine/analysis,qingban-engine/mcp" --no-fail-fast
+        run: cargo test --locked --workspace --features "dev-ui,media-ffmpeg,qingban-engine/analysis,qingban-engine/mcp" --no-fail-fast
       - name: Exercise MCP through the Windows executable
         run: |
-          cargo build --locked
+          cargo build --locked --features media-ffmpeg
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:QINGBAN_MCP_BINARY = (Resolve-Path 'target/debug/qingban-gpui.exe').Path
           python -B scripts/check_mcp.py offline --binary "$env:QINGBAN_MCP_BINARY"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --locked --workspace --features "dev-ui,qingban-engine/analysis,qingban-engine/mcp" mcp_real_child_process -- --ignored --test-threads=1
+          cargo test --locked --workspace --features "dev-ui,media-ffmpeg,qingban-engine/analysis,qingban-engine/mcp" mcp_real_child_process -- --ignored --test-threads=1

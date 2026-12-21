@@ -345,7 +345,7 @@ fn media_page_click_consumes_once_then_advances() {
     t.key(Key::Escape, Modifiers::NONE);
 }
 
-#[cfg(all(feature = "media-ffmpeg", target_os = "macos"))]
+#[cfg(feature = "media-ffmpeg")]
 #[test]
 #[ignore = "requires QB_MEDIA_FIXTURES and a working macOS audio device"]
 fn media_real_edit_preview_transport_and_auto_multiple() {
@@ -1073,7 +1073,13 @@ fn markdown_preview_split_and_save() {
     let mut h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("行前说明.md");
-    std::fs::write(&file, Kind::Markdown.example().1).unwrap();
+    let sample = Kind::Markdown.example().1;
+    let eol = if sample.windows(2).any(|s| s == b"\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    std::fs::write(&file, sample).unwrap();
     h.run(Command::Path(file.clone()));
     assert_eq!(h.tab().view.md.mode, markdown::Mode::Preview);
     assert!(h.painted("白灯塔", Rect::EVERYTHING).is_some());
@@ -1091,7 +1097,10 @@ fn markdown_preview_split_and_save() {
     h.click_label("预览");
     assert!(h.tab().dirty());
     h.key(Key::S, Modifiers::COMMAND);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# 新标题\n\n首段");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("# 新标题{eol}{eol}首段")
+    );
     h.key(Key::W, Modifiers::COMMAND);
     h.run(Command::New(Kind::Markdown));
     h.text("轻办笔记");

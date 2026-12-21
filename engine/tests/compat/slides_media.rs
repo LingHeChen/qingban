@@ -36,7 +36,13 @@ fn rewrite(bytes: &[u8], edit: impl Fn(&str, Vec<u8>) -> Vec<u8>) -> Vec<u8> {
 }
 fn inserted(ext: &str) -> Result<Deck> {
     let dir = tempfile::tempdir()?;
-    let p = dir.path().join(format!("test<&>.{ext}"));
+    // Use an XML-sensitive name on both systems. Windows reserves angle brackets.
+    let stem = if cfg!(windows) {
+        "测试 & 'media'"
+    } else {
+        "test<&>"
+    };
+    let p = dir.path().join(format!("{stem}.{ext}"));
     std::fs::write(&p, b"test-media-bytes")?;
     let mut d = blank();
     d.insert_media(0, &p)?;

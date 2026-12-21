@@ -684,7 +684,7 @@ fn leaving_presentation_only_restores_fullscreen_when_it_was_entered_by_f5() {
     }
 }
 
-#[cfg(all(feature = "media-ffmpeg", target_os = "macos"))]
+#[cfg(feature = "media-ffmpeg")]
 #[test]
 #[ignore = "requires QB_MEDIA_FIXTURES"]
 fn first_video_click_requests_a_frame_without_a_second_mouse_move() {

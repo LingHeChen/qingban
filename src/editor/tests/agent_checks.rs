@@ -742,7 +742,7 @@ fn mcp_full_control_can_limit_one_analysis_and_stop_when_mcp_is_disabled() {
     assert_eq!(summary["gap"].as_f64(), Some(170.0));
 
     // Execute the same Luau example that ships in the Skill.
-    let skill = include_str!("../../../skills/qingban-analysis/SKILL.md");
+    let skill = include_str!("../../../skills/qingban-analysis/SKILL.md").replace("\r\n", "\n");
     let (_, example) = skill.split_once("```luau\n").unwrap();
     let (example, _) = example.split_once("\n```").unwrap();
     let checked = d
