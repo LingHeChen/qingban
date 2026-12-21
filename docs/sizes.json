@@ -1,0 +1,28 @@
+{
+  "prototype": {
+    "executable": 19953712,
+    "bundle": 35701461,
+    "zip": 22771533,
+    "ffmpeg_source": 12806228,
+    "runtime_bytes": 22895233,
+    "full_zip_bytes": 22771533
+  },
+  "native_reference": {
+    "executable": 17473856,
+    "bundle": 33221605,
+    "zip": 21523990,
+    "ffmpeg_source": 12806228,
+    "runtime_bytes": 20415377,
+    "full_zip_bytes": 21523990
+  },
+  "compact": {
+    "executable": 9156304,
+    "bundle": 11965536,
+    "zip": 6196313,
+    "media_libraries": 2668768,
+    "ffmpeg_source": 12806228,
+    "complete_zip": 19002868,
+    "runtime_bytes": 11965536,
+    "full_zip_bytes": 19002868
+  }
+}

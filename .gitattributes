@@ -1,0 +1,12 @@
+* text=auto
+*.sh text eol=lf
+*.lua text eol=lf
+*.luau text eol=lf
+*.csv -text whitespace=cr-at-eol
+*.pdf binary
+*.xlsx binary
+*.pptx binary
+*.docx binary
+*.ttf binary
+*.icns binary
+*.png binary

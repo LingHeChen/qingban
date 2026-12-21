@@ -1,0 +1,23 @@
+/target/
+/engine/target/
+/var/
+/dist/
+__pycache__/
+.DS_Store
+
+# Local environments, signing material and generated distributions
+.env
+.env.*
+*.p12
+*.pfx
+*.p8
+*.pem
+*.key
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.keychain*
+*.xcarchive/
+*.app/
+*.dmg
+.venv/

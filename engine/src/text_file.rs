@@ -1,0 +1,104 @@
+//! Text formats keep their encoding and line endings across a round-trip.
+use anyhow::{Context, Result, ensure};
+use std::io::Write;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum Encoding {
+    #[default]
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+    Gbk,
+}
+
+impl Encoding {
+    pub fn read(mut bytes: Vec<u8>) -> Result<(Self, String)> {
+        let (encoding, text) =
+            if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+                let le = bytes[0] == 0xff;
+                let codec = if le {
+                    encoding_rs::UTF_16LE
+                } else {
+                    encoding_rs::UTF_16BE
+                };
+                let text = codec
+                    .decode_without_bom_handling_and_without_replacement(&bytes[2..])
+                    .context("UTF-16 文本不完整，无法安全读取")?;
+                (
+                    if le { Self::Utf16Le } else { Self::Utf16Be },
+                    text.into_owned(),
+                )
+            } else if bytes.starts_with(b"\xef\xbb\xbf") {
+                bytes.drain(..3);
+                (
+                    Self::Utf8Bom,
+                    String::from_utf8(bytes).context("文件包含无效的 UTF-8 字符")?,
+                )
+            } else {
+                match String::from_utf8(bytes) {
+                    Ok(text) => (Self::Utf8, text),
+                    Err(e) => {
+                        let text = encoding_rs::GBK
+                            .decode_without_bom_handling_and_without_replacement(e.as_bytes())
+                            .context("无法识别编码，请将文件转为 UTF-8 后重试")?;
+                        let (roundtrip, _, errors) = encoding_rs::GBK.encode(&text);
+                        ensure!(
+                            !errors && roundtrip.as_ref() == e.as_bytes(),
+                            "该文件无法无损保存为 GBK，请先转为 UTF-8"
+                        );
+                        (Self::Gbk, text.into_owned())
+                    }
+                }
+            };
+        ensure!(!text.contains('\0'), "文本文件包含二进制数据或编码不正确");
+        Ok((encoding, text))
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 BOM",
+            Self::Utf16Le => "UTF-16 LE",
+            Self::Utf16Be => "UTF-16 BE",
+            Self::Gbk => "GBK",
+        }
+    }
+    pub fn bom(self) -> &'static [u8] {
+        match self {
+            Self::Utf8Bom => b"\xef\xbb\xbf",
+            Self::Utf16Le => b"\xff\xfe",
+            Self::Utf16Be => b"\xfe\xff",
+            _ => &[],
+        }
+    }
+    pub fn write(self, out: &mut (impl Write + ?Sized), text: &str) -> Result<()> {
+        ensure!(!text.contains('\0'), "文本中包含空字符，请先移除");
+        match self {
+            Self::Utf8 | Self::Utf8Bom => out.write_all(text.as_bytes())?,
+            Self::Gbk => {
+                let (bytes, _, errors) = encoding_rs::GBK.encode(text);
+                ensure!(!errors, "有字符无法保存为 GBK，请选择 UTF-8 编码");
+                out.write_all(&bytes)?;
+            }
+            Self::Utf16Le | Self::Utf16Be => {
+                for unit in text.encode_utf16() {
+                    let pair = if self == Self::Utf16Le {
+                        unit.to_le_bytes()
+                    } else {
+                        unit.to_be_bytes()
+                    };
+                    out.write_all(&pair)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn newline(s: &str) -> &'static str {
+    match s.find(['\r', '\n']).map(|i| &s.as_bytes()[i..]) {
+        Some([b'\r', b'\n', ..]) => "\r\n",
+        Some([b'\r', ..]) => "\r",
+        _ => "\n",
+    }
+}

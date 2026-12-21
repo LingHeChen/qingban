@@ -1,0 +1,158 @@
+{
+  "lo-master-and-eleven-layouts.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/master-and-eleven-layouts.pptx",
+    "sha256": "900ca1955f5c78762f8599740378dfe1cbeced59747a6f59f200d08bf43b0d3a"
+  },
+  "lo-master-bg-color.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/master-bg-color.pptx",
+    "sha256": "88cba9c63fdb464b188387113480edf5e3e7f0f38ac1cd8b100495c2d9eaba3b"
+  },
+  "lo-master-slides.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/master-slides.pptx",
+    "sha256": "cbc14cf6683c7aa3f5c4b83d70ef405b35c7ae02746e5abcc8bcbedfa235e726"
+  },
+  "lo-onemaster-twolayouts.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/onemaster-twolayouts.pptx",
+    "sha256": "81679fe4178c32ee77888a1b873d28bd0c85213681ea9554dbc85e0e9e271006"
+  },
+  "lo-multiplelayoutfooter.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/multiplelayoutfooter.pptx",
+    "sha256": "68ef133fa15fd995f4b649209c78a3173cc29e8567c18ad210f7a6f181045661"
+  },
+  "lo-layout-clrmap-override.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/layout-clrmap-override.pptx",
+    "sha256": "00782399075b38f32f2a8b9269b3a2c70c2d1f32250ac1e43c6e21bff0236dbe"
+  },
+  "lo-layout-own-background.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/layout-own-background.pptx",
+    "sha256": "431121fbd785d045f7a117e39d8ed9533ff9ecce0397c8ca85a4825c26b637f2"
+  },
+  "lo-group.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/group.pptx",
+    "sha256": "b8aedd7a9a09b46ec691bc5c92e141eb874606f5601d14ac51e3ec1f71a516bd"
+  },
+  "lo-group-rot.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/group-rot.pptx",
+    "sha256": "dfda3cecf7a04edbf695ed4e23707087db1aa08c8b1b68d3ab9f572210bc744e"
+  },
+  "lo-hidden_group_shape.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/hidden_group_shape.pptx",
+    "sha256": "bc152de991fe0a8d09f98857a28f6c322d29c811e90a993403d6b2317ef1a49c"
+  },
+  "lo-content-placeholder-cases.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/content-placeholder-cases.pptx",
+    "sha256": "6f827a990ec668a5517227b98905d0ca7d194b9ae9e312bf77694edd3cb434a3"
+  },
+  "lo-pres-with-notes.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/pres-with-notes.pptx",
+    "sha256": "8dd346a43b4637ae236f0494b833521064c539f9204f7c493940a60111739d8b"
+  },
+  "lo-MorphTransition.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/MorphTransition.pptx",
+    "sha256": "f9dca61525e0f3de8fb1a8124f439f68b66469c18a4b379af81076104e998a36"
+  },
+  "lo-airplane-transition.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/airplane-transition.pptx",
+    "sha256": "27eed094a47dfe56617061987b81520b1ae6af73f5702fd05cf656a9da64707c"
+  },
+  "lo-anim-color-by-rgb.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/anim-color-by-rgb.pptx",
+    "sha256": "e43ea0f22f56bbd0c4f0fbae7de79b7f80b878031662c15ed4cbc4c9191d1456"
+  },
+  "lo-animation-zero-values.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/animation-zero-values.pptx",
+    "sha256": "e310807f778fc8c0935fc3088921aec61e40cc28f844043f7f840db61324a4a8"
+  },
+  "lo-connector-shape-animations.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/connector-shape-animations.pptx",
+    "sha256": "40d07c0c9433c65c640bc6d4d5f25228735dc15d1bb719530cad0662a926a618"
+  },
+  "lo-subtitle-animation-save.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/subtitle-animation-save.pptx",
+    "sha256": "1c149b931d5af839726b77f4ad1527d5ec5c5ce2ec3e9585bbdf1c29659adf11"
+  },
+  "lo-picture-placeholder-one-layout.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/picture-placeholder-one-layout.pptx",
+    "sha256": "bb27f078ba34b7b2b6de45468f985e7dbb565dd925d4ac84c585735a3693361d"
+  },
+  "lo-crop-position.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/crop-position.pptx",
+    "sha256": "56025c102ed893688356f82207e14549a98e5bb1d394955a59bb805f0df22dd7"
+  },
+  "lo-table-list.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/table-list.pptx",
+    "sha256": "45bbdf87ec5bcf7d27ccd4edc0e5fc4e11f24b5b15a08a8596e1ca52a25aba49"
+  },
+  "lo-predefined-table-style.pptx": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/predefined-table-style.pptx",
+    "sha256": "f3711fb2c44295c7d93ae92e5a5458af14a49e049ace24cc6fc64a3e3c0018bc"
+  },
+  "poi-WithMaster.pptx": {
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/WithMaster.pptx",
+    "sha256": "54ae7677fd2813a815160cc72bd8960a4e482690dfc369b392868521c9b61549"
+  },
+  "poi-keyframes.pptx": {
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/keyframes.pptx",
+    "sha256": "bc9dd90cee7318ef1637c4e6175d44756004e67c7cb68c2e320f62ff2e7ce6a0"
+  },
+  "poi-SampleShow.pptx": {
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/SampleShow.pptx",
+    "sha256": "bfb4b2f07c9233afd2f32aa5781d849d0c7d225bf03721a10becf487b481d828"
+  },
+  "poi-sample.pptx": {
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/sample.pptx",
+    "sha256": "108d7219130a8460298896f45ff777dfe52b8b5527a4b4628b10731ed01d6a8e"
+  },
+  "poi-placeholder-layout-color.pptx": {
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/placeholder-layout-color.pptx",
+    "sha256": "b683af99cf4e71db112fe87db15840846c53dbc7a6839cbf84804980d21af9ce"
+  },
+  "poi-themes.pptx": {
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/themes.pptx",
+    "sha256": "3ea86e4ee84a8bca6b99fe3a9f2a9a9186c0655df28ff92a2d02da24926c64ba"
+  },
+  "poi-ececapstonespring2012.pptx": {
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/ececapstonespring2012.pptx",
+    "sha256": "dfbe5d5ba7ca5f718858250dedb30c1da3e3a28cb1ecfebd9ca96d4e58fa7051"
+  },
+  "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx": {
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+    "sha256": "54ef61cc914b0bb017f70eabe956a3e25948172ba989772dcfd6a69c2ad1620e"
+  },
+  "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx": {
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+    "sha256": "cfdb76d2090c69e5437d19e50ff5c02527e7d1b76b7a17cbb9794b3d5b9f9d79"
+  },
+  "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx": {
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+    "sha256": "0089e34825a40c63c3001b866a0f769fceaae7f0748a8f444db513305d9baa70"
+  },
+  "poi-2411-Performance_Up.pptx": {
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/2411-Performance_Up.pptx",
+    "sha256": "a387861a0066ad11ba85aba9572830c1ec1ab9a24380728ead34d2b5b26662c0"
+  },
+  "poi-backgrounds.pptx": {
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/backgrounds.pptx",
+    "sha256": "6d1e661c87b072a701e02e28f9d2c9bb43c6bfe0ad5acd02811a0382bab769b7"
+  },
+  "py-sld-notes.pptx": {
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/sld-notes.pptx",
+    "sha256": "9a83da2e319161c1e2993de878f65b57ec10e14e3ef418b46354c48350866856"
+  },
+  "py-prs-slide-masters.pptx": {
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/prs-slide-masters.pptx",
+    "sha256": "6f2a9083194f537179b582ba962c9fc324bba76fd18f50e8446e7760ffb5d7eb"
+  },
+  "dw-ai-video.pptx": {
+    "url": "https://raw.githubusercontent.com/datawhalechina/llm-universe/a1d24dd38f70521e0537a4aac1e91709d3795b1b/notebook/C7%20%E9%AB%98%E7%BA%A7%20RAG%20%E6%8A%80%E5%B7%A7/2.%20%E6%95%B0%E6%8D%AE%E5%A4%84%E7%90%86/data/AI%E8%A7%86%E9%A2%91.pptx",
+    "sha256": "5f2d6cd63db358a22529bf03ed7f49f80c65571255d84418132bdddc1be74e76"
+  },
+  "dw-ch4.pptx": {
+    "url": "https://raw.githubusercontent.com/datawhalechina/pumpkin-book/7592ac1b42d4251e72895018839eef8d034d3c53/docs/chapter4/resources/4_11.pptx",
+    "sha256": "12974fe3852ec2f6149efcce316851c6c5f761a28a18d08d8de8147582fe6b3f"
+  },
+  "dw-roc.pptx": {
+    "url": "https://raw.githubusercontent.com/datawhalechina/pumpkin-book/7592ac1b42d4251e72895018839eef8d034d3c53/docs/chapter2/resources/images/roc.pptx",
+    "sha256": "de7790873d598c37ff408b609a30e612f92031141d38df1e6d32bd0cb1ecbe7d"
+  }
+}

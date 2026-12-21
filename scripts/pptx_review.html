@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>轻办 · PPTX 视觉复核</title>
+<style>
+:root{color-scheme:light;--ink:#182d2a;--sub:#526661;--faint:#cbd4cd;--sea:#006959;--mint:#e0f3eb;--paper:#fafbf7;--code:"SFMono-Regular",Menlo,Consolas,monospace;--serif:"Songti SC",STSong,"Noto Serif CJK SC",serif}
+*{box-sizing:border-box}
+body,button,input,select{font:15px/1.5 "Avenir Next","PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink)}
+body{margin:0;background:var(--paper)}
+button,select{background:transparent;border:0;cursor:pointer} button{padding:7px 12px;border-radius:7px}
+button:hover:not(:disabled),select:hover{background:#e8eee8}button:disabled{cursor:default;opacity:.4}
+a{color:var(--sea);text-underline-offset:4px}
+:focus-visible{outline:3px solid #b77721;outline-offset:2px}
+[hidden]{display:none!important}
+header,.brand,.row,.nav,.side-head,.tabs,.toolbar,.arrows,figcaption,.fact{display:flex;align-items:center}
+header{height:70px;padding:0 clamp(18px,3vw,54px);justify-content:space-between;border-bottom:1px solid var(--faint);background:white}
+.brand{gap:12px;font-size:18px;letter-spacing:.015em;font-weight:650}
+.brand svg{width:32px;height:35px}.brand small{font:14px var(--code);letter-spacing:.12em;color:var(--sub);padding-left:14px;border-left:1px solid var(--faint)}
+.nav{gap:20px;font-size:14px;color:var(--sub)}.nav b{color:var(--ink);font:600 16px var(--code)}
+.nav button,.arrows button,#pages{border:1px solid var(--faint);font-size:14px;background:white}
+main{display:grid;grid-template-columns:clamp(232px,21vw,314px) minmax(0,1fr);height:calc(100dvh - 70px)}
+aside{border-right:1px solid var(--faint);display:flex;flex-direction:column;min-height:0;background:#f3f6f1}
+.side-head{justify-content:space-between;margin:20px 16px 14px;gap:4px}
+.side-head button{font-size:14px;flex:auto;padding:6px 4px}
+.side-head .on,.side-head .on:hover{font-weight:600;background:white;color:var(--sea);box-shadow:0 1px 4px #1235}
+input[type=search]{border:1px solid var(--faint);margin:0 16px 12px;padding:9px 10px;border-radius:6px;min-width:0;font-size:14px;background:#fff}
+#list{overflow-y:auto;padding:0 10px 18px}
+#list button{display:flex;align-items:center;width:100%;padding:12px 10px;text-align:left;gap:12px;min-width:0}
+#list [aria-current=true],#list [aria-current=true]:hover{background:#d5eee4;box-shadow:inset 3px 0 var(--sea);color:#004c40}
+#list img{width:65px;height:49px;object-fit:contain;box-shadow:0 0 0 1px #182d2a22;background:white;flex:none}
+#list strong,#list small,.truncate{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#list strong{font-size:14px;font-weight:550}#list small{font:12px/1.5 var(--code);margin-top:5px;color:var(--sub)}
+#list p{padding:0 10px;color:var(--sub)}
+article{padding:clamp(22px,3vw,56px);padding-bottom:36px;overflow:auto;min-width:0}
+.work{margin:auto;max-width:1520px}.row,.toolbar,figcaption{justify-content:space-between}
+.row,.toolbar{gap:18px}.row>div:first-of-type{min-width:0}
+h1{font:700 clamp(26px,2.25vw,42px)/1.3 var(--serif);margin:0 0 8px;letter-spacing:.025em;overflow-wrap:anywhere}
+#meta{font:13px/1.6 var(--code);color:var(--sub);overflow-wrap:anywhere}
+.arrows{gap:10px;flex-shrink:0}.arrows button{font-size:21px;padding:5px 12px;line-height:1.4}.arrows output{font:13px var(--code)}
+.toolbar{margin:26px 0 18px;flex-wrap:wrap}
+.tabs{border:1px solid var(--faint);padding:3px;border-radius:9px;gap:3px;background:white}
+.tabs button{font-size:14px;padding:6px 14px}
+.tabs .on,.tabs .on:hover:not(:disabled){background:var(--sea);color:white}
+.select{font-size:14px;color:var(--sub)}select{font-weight:600;color:var(--sea);padding:7px 5px;border-radius:6px}
+#pages{display:none}
+#views{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+figure{margin:0;min-width:0}
+figcaption{gap:10px;font-size:14px;font-weight:600;margin-bottom:9px}
+figcaption span:before,.badge:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px;background:var(--sea)}
+figcaption .old:before{background:#ba631e}
+figcaption a{font-size:13px;font-weight:500;color:var(--sub)}
+.frame{background:#e6e9e4;border-radius:4px;overflow:hidden;position:relative;box-shadow:0 0 0 1px #122d281a,0 5px 12px #1a332710;line-height:0}
+.frame img{width:100%;display:block}
+#overlay{max-width:1050px;margin:auto;--at:50%}
+#overlay figcaption{margin-bottom:8px}
+#leftpic{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--at)) 0 0);height:100%}
+#grip{position:absolute;inset:0 auto 0 var(--at);width:2px;background:white;box-shadow:0 0 3px #183a32;pointer-events:none}
+#grip:after{content:"↔";font:20px/34px var(--code);border-radius:50%;background:white;position:absolute;top:50%;left:1px;transform:translate(-50%,-50%);box-shadow:0 2px 8px #0004;color:var(--sea);text-align:center;width:34px}
+input[type=range]{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize}
+#overlay .frame:focus-within{outline:3px solid #b77721;outline-offset:3px}
+#single{max-width:1080px;margin:auto}
+.fact{gap:30px;align-items:flex-start;border-top:1px solid var(--faint);margin-top:30px;padding-top:20px;justify-content:space-between}
+.fact h2{margin:0 0 6px;font-size:15px;color:var(--sea)}p{margin:0;line-height:1.8}#note{max-width:52em}
+.score{flex:none;padding-left:22px;border-left:1px solid var(--faint)}.score span{display:block;color:var(--sub);font-size:13px}
+.score b{font:500 20px/1.8 var(--code);letter-spacing:-.03em;color:var(--sea)}.score i{font-family:var(--code);font-size:14px;color:var(--sub);font-style:normal}
+footer{margin-top:24px;color:var(--sub);font-size:13px}
+dialog{border:1px solid var(--faint);border-radius:12px;padding:26px;max-width:min(530px,90vw)}
+dialog::backdrop{background:#162e2acc}dialog h2{font:700 24px var(--serif);margin:0 0 16px}
+dialog p{margin:12px 0;font-size:15px}dialog button{float:right;background:var(--sea);color:white}dialog button:hover:not(:disabled){background:#00493f}
+@media(max-width:1050px){article{padding:24px 20px}.row{gap:8px}.arrows{gap:6px}.arrows button{padding:4px 8px}.side-head{margin-inline:10px}#list img{width:48px;height:36px}}
+@media(max-width:850px){main{display:block;height:auto}aside{display:none;position:fixed;inset:62px 0 0;z-index:5;border-right:0}aside.open{display:flex}#pages{display:block}header{height:62px}.nav>span,.brand small{display:none}.brand{font-size:16px;gap:6px}.nav{gap:6px}.row{align-items:flex-start}.arrows{flex-wrap:wrap}.toolbar{margin-top:20px;gap:8px}.fact{gap:12px}.fact p{font-size:14px}.score{padding-left:14px}#list img{width:72px;height:54px}}
+@media(max-width:610px){#views{grid-template-columns:1fr}.arrows output{display:none}.fact{flex-direction:column}.score{padding-left:0;border-left:0}article{padding:24px 16px}.tabs button{padding:5px 10px}.frame{max-width:100%}.nav button{padding:6px 8px}.toolbar{margin-top:12px}#meta{font-size:12px}.score span{display:inline-block;margin-right:8px}h1{font-size:23px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 32 34" fill="none" aria-hidden="true"><path d="M2 6h20l8 7v17H2z" fill="#007664"/><path d="M9 2h15l6 6v16H9z" stroke="#007664" fill="white" stroke-width="2.2" stroke-linejoin="round"/><path d="M22 3v7h7M14 14h11m-11 5h7" stroke="#007664" stroke-width="2.2"/></svg>
+    轻办 · 视觉复核 <small>PPTX</small>
+  </div>
+  <div class="nav"><span id="counts"></span><button id="pages" aria-expanded="false" aria-controls="rail">选页</button><button id="about">验证方法</button></div>
+</header>
+<main>
+  <aside id="rail" aria-label="文稿目录">
+    <div class="side-head" id="scope"><button value="focus">重点页</button><button value="all">全部</button><button value="diff">差异优先</button></div>
+    <input id="filter" type="search" aria-label="搜索文稿、主题或页码" placeholder="搜索文稿、主题或页码">
+    <div id="list"></div>
+  </aside>
+  <article>
+    <div class="work">
+      <div class="row">
+        <div aria-live="polite"><h1 id="title"></h1><div id="meta"></div></div>
+        <div class="arrows"><button id="prev" aria-label="上一项">←</button><output id="counter"></output><button id="next" aria-label="下一项">→</button></div>
+      </div>
+      <div class="toolbar">
+        <div class="tabs" id="modes"><button value="pair">并排对照</button><button value="swipe">滑动对照</button><button value="solo">只看当前版</button></div>
+        <label class="select" id="picker">对照来源 <select id="base"><option value="b">修复前的中间版</option><option value="r">LibreOffice</option></select></label>
+      </div>
+      <div id="views">
+        <figure><figcaption><span class="old leftLabel"></span><a id="largerA" target="_blank" rel="noopener">原图 ↗</a></figcaption><div class="frame"><img id="before" alt=""></div></figure>
+        <figure><figcaption><span>轻办 GPUI · 当前版</span><a class="largerB" target="_blank" rel="noopener">原图 ↗</a></figcaption><div class="frame"><img id="after" alt=""></div></figure>
+      </div>
+      <figure id="overlay" hidden>
+        <figcaption><span class="old leftLabel"></span><span>轻办 GPUI · 当前版</span></figcaption>
+        <div class="frame"><img id="rightpic" alt=""><img id="leftpic" alt=""><div id="grip"></div><input type="range" min="0" max="100" value="50" step="0.5" aria-label="左右拖动对照分界线"></div>
+      </figure>
+      <figure id="single" hidden>
+        <figcaption><span>轻办 GPUI · 当前版</span><a class="largerB" target="_blank" rel="noopener">原图 ↗</a></figcaption>
+        <div class="frame"><img id="solo" alt=""></div>
+      </figure>
+      <div class="fact">
+        <div><h2>复核要点</h2><p id="note"></p></div>
+        <div class="score"><span>与 LibreOffice 的分块色差</span><i id="delta"></i><b id="current"></b></div>
+      </div>
+      <footer id="foot"></footer>
+    </div>
+  </article>
+</main>
+<dialog aria-labelledby="method">
+  <h2 id="method">这些页面如何验证</h2>
+  <p id="desc"></p>
+  <p>左右两边都取自未移动对象的原稿。当前版是轻办的 macOS PDF 导出。参考图由独立的 LibreOffice 实例生成。图像最长边为 1200 像素，点“原图”查看。</p>
+  <p id="bridge">中间版取自本轮修正母版和段落布局的过程。中文课件的基线取自修正对应图案和文字方向前。两组基线的保存时间不同。</p>
+  <p>将同一页的两份 PDF 缩放至 240 × 144 像素，按 12 × 12 像素分块，比较各块 RGB 均值。分块色差范围为 0 至 255，数字越小表示色块越接近。这项指标不能测量文字准确率或动画效果。</p>
+  <p id="stats"></p>
+  <form method="dialog"><button>返回对照</button></form>
+</dialog>
+<script>
+const {entries,report} = /*REPORT_DATA*/null;
+const el = id => document.getElementById(id);
+const many = q => document.querySelectorAll(q);
+const asset = (r,source) => 'images/'+source+r.id+'.png';
+const features = entries.filter(r=>r.title).sort((a,b)=>a.order-b.order);
+const hasOld = entries.some(r=>r.before!=null);
+let scope='focus', mode='pair', rows=features, index=0;
+if(!hasOld) {el('base').value='r';el('base').options[0].disabled=true;el('bridge').hidden=true}
+const alias = name => {
+  for(const k of ['HowWeRefactor','GeomLec1','leadershipsummit']) if(name.includes(k))return k;
+  return name.slice(0,-5);
+};
+function group(id,on) {
+  for(const b of el(id).children) {
+    b.classList.toggle('on',b.value===on);
+    b.setAttribute('aria-pressed',b.value===on);
+  }
+}
+function showRail(open) {
+  el('rail').classList.toggle('open',open);
+  el('pages').setAttribute('aria-expanded',open);
+  el('pages').textContent=open?'返回':'选页';
+}
+function draw() {
+  const row=rows[index];
+  const ok=!!row;
+  el('prev').disabled=!ok||!index;
+  el('next').disabled=!ok||index+1>=rows.length;
+  el('counter').textContent=(ok?index+1:0)+' / '+rows.length;
+  el('title').textContent=ok?(row.title||alias(row.file)):'未找到页面';
+  el('meta').textContent=ok?row.file+'　·　第 '+row.page+' / '+row.count+' 页':'换个关键词或清空搜索框。';
+  group('scope',scope);group('modes',mode);
+  el('views').hidden=!ok||mode!=='pair';
+  el('overlay').hidden=!ok||mode!=='swipe';
+  el('single').hidden=!ok||mode!=='solo';
+  el('picker').hidden=mode==='solo'||!ok;
+  document.querySelector('.fact').hidden=!ok;
+  if(!ok)return;
+  for(const b of el('list').children)b.setAttribute('aria-current',b.dataset.id==row.id);
+  const origin=row.before!=null?el('base').value:'r';
+  const baseline=origin==='r'?'LibreOffice':'轻办 GPUI · 修复前';
+  const a=asset(row,origin), b=asset(row,'q');
+  for(const label of many('.leftLabel'))label.textContent=baseline;
+  el('largerA').href=a;
+  for(const anchor of many('.largerB'))anchor.href=b;
+  for(const id of ['before','leftpic','after','rightpic','solo']) {
+    const left=id==='before'||id==='leftpic';
+    const img=el(id);
+    img.src=left?a:b;
+    img.alt=(left?baseline:'轻办当前版')+'，'+alias(row.file)+' 第 '+row.page+' 页';
+  }
+  el('note').textContent=row.note||'查看文字换行、插图边界和母版背景。可切换到滑动对照，检查同一位置的细节。';
+  el('delta').textContent=row.before!=null?row.before.toFixed(2)+' → ':'';
+  el('current').textContent=row.score.toFixed(2);
+  el('foot').textContent='原稿第 '+row.page+' 页　·　'+row.steps+' 组单击动画　·　静态 PDF 对照　　← → 切换页面';
+}
+function go(i) {
+  if(i<0||i>=rows.length)return;
+  index=i;showRail(false);draw();
+  el('list').children[index]?.scrollIntoView({block:'nearest'});
+}
+function fill(keep) {
+  const prev=keep?rows[index]?.id:null;
+  const q=el('filter').value.trim().toLowerCase();
+  rows=[...(scope==='focus'&&!q?features:entries)];
+  if(q) rows=rows.filter(x=>(x.file+' '+(x.title||'')+' '+(x.note||'')+' 第'+x.page+'页').toLowerCase().includes(q));
+  if(scope==='diff') rows.sort((a,b)=>b.score-a.score);
+  index=Math.max(0,rows.findIndex(d=>d.id===prev));
+  const box=el('list');box.replaceChildren();
+  rows.forEach((row,i)=>{
+    const button=document.createElement('button');
+    button.dataset.id=row.id;
+    const img=new Image();img.alt='';img.loading='lazy';img.src=asset(row,'q');
+    const section=document.createElement('span');section.className='truncate';
+    const title=document.createElement('strong');title.textContent=row.title||alias(row.file);
+    const detail=document.createElement('small');
+    detail.textContent=(scope==='diff'?'Δ '+row.score.toFixed(2):alias(row.file))+' · p.'+row.page;
+    section.append(title,detail);button.append(img,section);
+    button.title=row.file+' 第'+row.page+'页';
+    button.onclick=()=>go(i);box.append(button);
+  });
+  if(!rows.length)box.append(Object.assign(document.createElement('p'),{textContent:'没有匹配的文稿'}));
+  draw();
+  if(rows.length)box.children[index].scrollIntoView({block:'nearest'});
+}
+el('prev').onclick=()=>go(index-1);
+el('next').onclick=()=>go(index+1);
+el('base').onchange=draw;
+el('filter').oninput=()=>{if(el('filter').value&&scope==='focus')scope='all';fill(false)};
+for(const b of el('modes').children)b.onclick=()=>{ mode=b.value;draw() };
+for(const b of el('scope').children)b.onclick=()=>{scope=b.value;el('filter').value='';fill(false)};
+el('pages').onclick=()=>showRail(!el('rail').classList.contains('open'));
+el('about').onclick=()=>document.querySelector('dialog').showModal();
+document.querySelector('input[type=range]').oninput=e=>el('overlay').style.setProperty('--at',e.target.value+'%');
+document.addEventListener('keydown',e=>{
+  if(document.querySelector('dialog').open||e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.key==='Escape')showRail(false);
+  if(e.target.closest('input,select'))return;
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+    e.preventDefault();go(index+(e.key==='ArrowLeft'?-1:1));
+  }
+});
+const c=report.counts;
+el('counts').innerHTML='<b>'+c.decks+'</b> 份文稿　<b>'+entries.length+'</b> 个可见页';
+el('desc').textContent=c.decks+' 份文稿共 '+c.pages+' 页，其中 '+c.hidden+' 页在顺序放映中隐藏。这里只对照 '+entries.length+' 个可见页，另有一份没有页面的空模板用于异常检查。';
+el('stats').textContent='另外检查了 '+c.effects+' 项动画、'+report.render.animated_page_changes+' 次带效果的页面切换和 '+report.authored.decks+' 份编辑稿的二次保存与复开。';
+fill(false);
+</script>
+</body>
+</html>

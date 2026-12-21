@@ -1,0 +1,346 @@
+//! Qingban 0.5.0 native PDFKit and panel bindings, without window callbacks.
+//! Windows, panels and PDFKit views stay on the UI thread. Each offscreen
+//! writer owns its graphics context and never moves between threads.
+use crate::{Align, Style};
+use anyhow::{Result, ensure};
+use std::{
+    cell::OnceCell,
+    ffi::{CStr, CString, c_char, c_void},
+    path::PathBuf,
+    ptr::null,
+    rc::Rc,
+};
+type Ptr = *mut c_void;
+unsafe extern "C" {
+    fn qb_free(p: Ptr);
+    fn qb_release(p: Ptr);
+    fn qb_dialog(name: *const c_char, ext: *const c_char) -> *mut c_char;
+    fn qb_print_panel(data: *const u8, len: usize, title: *const c_char) -> i32;
+    fn qb_pdf_open(p: *const u8, len: usize, count: *mut usize, flags: *mut i32) -> Ptr;
+    fn qb_pdf_size(p: Ptr, i: usize, size: *mut f32);
+    fn qb_pdf_notes(p: Ptr, i: usize) -> *mut c_char;
+    fn qb_pdf_text(p: Ptr, i: usize) -> *mut c_char;
+    fn qb_pdf_original(p: Ptr, len: *mut usize) -> Ptr;
+    fn qb_pdf_draw(
+        p: Ptr,
+        i: usize,
+        turns: i32,
+        notes: *const c_char,
+        pixels: *mut u8,
+        w: usize,
+        h: usize,
+    ) -> i32;
+    fn qb_pdf_new(source: Ptr) -> Ptr;
+    fn qb_pdf_edit(out: Ptr, i: usize, turns: i32, notes: *const c_char) -> i32;
+    fn qb_pdf_append(out: Ptr, p: Ptr, i: usize, turns: i32, notes: *const c_char) -> i32;
+    fn qb_pdf_bytes(out: Ptr, redraw: i32, len: *mut usize) -> Ptr;
+    fn qb_writer() -> Ptr;
+    fn qb_begin(w: Ptr, width: f32, height: f32);
+    fn qb_end(w: Ptr);
+    fn qb_finish(w: Ptr, len: *mut usize) -> Ptr;
+    fn qb_geom(kind: i32, rc: *const f32, color: u32);
+    fn qb_picture(data: *const u8, len: usize, rc: *const f32);
+    fn qb_text_width(text: *const c_char, size: f32, bold: i32) -> f32;
+    fn qb_text(
+        text: *const c_char,
+        rc: *const f32,
+        color: u32,
+        size: f32,
+        flags: i32,
+        align: i32,
+        draw: i32,
+    ) -> f32;
+}
+struct Handle(Ptr);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe { qb_release(self.0) }
+    }
+}
+fn string(p: *mut c_char) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    unsafe {
+        let result = CStr::from_ptr(p).to_string_lossy().into_owned();
+        qb_free(p.cast());
+        Some(result)
+    }
+}
+fn c(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).unwrap()
+}
+fn data(get: impl FnOnce(*mut usize) -> Ptr) -> Result<Vec<u8>> {
+    let mut len = 0;
+    let p = get(&mut len);
+    ensure!(!p.is_null(), "生成 PDF 失败");
+    unsafe {
+        let v = std::slice::from_raw_parts(p.cast::<u8>(), len).to_vec();
+        qb_free(p);
+        Ok(v)
+    }
+}
+pub fn open_files(ext: &str) -> Vec<PathBuf> {
+    string(unsafe { qb_dialog(null(), c(ext).as_ptr()) })
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+pub fn save_file(name: &str, ext: &str) -> Option<PathBuf> {
+    let mut p = PathBuf::from(string(unsafe {
+        qb_dialog(c(name).as_ptr(), c(ext).as_ptr())
+    })?);
+    if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)) {
+        p.set_extension(ext);
+    }
+    Some(p)
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Note {
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+    pub inline: bool,
+    pub size: f32,
+}
+struct Source {
+    handle: Handle,
+    count: usize,
+    flags: i32,
+}
+#[derive(Clone)]
+pub struct Page {
+    src: Rc<Source>,
+    index: usize,
+    turns: i32,
+    pub notes: Vec<Note>,
+    text: Rc<OnceCell<String>>,
+    original_notes: Rc<OnceCell<Vec<String>>>,
+    size: Rc<OnceCell<[f32; 2]>>,
+}
+impl Page {
+    pub fn size(&self) -> [f32; 2] {
+        let mut wh = *self.size.get_or_init(|| {
+            let mut wh = [0f32; 2];
+            unsafe { qb_pdf_size(self.src.handle.0, self.index, wh.as_mut_ptr()) };
+            if wh.iter().any(|&n| !(1.0..=50000.).contains(&n)) {
+                [595., 842.]
+            } else {
+                wh
+            }
+        });
+        if self.turns % 2 != 0 {
+            wh.swap(0, 1)
+        }
+        wh
+    }
+    pub fn copyable(&self) -> bool {
+        self.src.flags & 2 != 0
+    }
+    pub fn text(&self) -> &str {
+        if !self.copyable() {
+            return "";
+        }
+        self.text.get_or_init(|| {
+            string(unsafe { qb_pdf_text(self.src.handle.0, self.index) }).unwrap_or_default()
+        })
+    }
+    pub fn existing_notes(&self) -> &[String] {
+        self.original_notes.get_or_init(|| {
+            string(unsafe { qb_pdf_notes(self.src.handle.0, self.index) })
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        })
+    }
+    pub fn rotate(&mut self) {
+        self.turns = (self.turns + 1) % 4;
+        for n in &mut self.notes {
+            (n.x, n.y) = (1. - n.y, n.x);
+        }
+    }
+    fn notes_json(&self) -> Option<CString> {
+        if self.notes.is_empty() {
+            return None;
+        }
+        Some(c(&serde_json::to_string(&self.notes).unwrap_or_default()))
+    }
+    pub fn render(&self, width: usize) -> Result<([usize; 2], Vec<u8>)> {
+        let [w, h] = self.size();
+        let scale = (width as f32 / w).min(4096. / w.max(h));
+        let width = (w * scale).round().max(1.) as usize;
+        let height = (h * scale).round().max(1.) as usize;
+        let mut pixels = vec![255; width * height * 4];
+        let notes = self.notes_json();
+        let ok = unsafe {
+            qb_pdf_draw(
+                self.src.handle.0,
+                self.index,
+                self.turns,
+                notes.as_ref().map_or(null(), |s| s.as_ptr()),
+                pixels.as_mut_ptr(),
+                width,
+                height,
+            )
+        };
+        ensure!(ok == 1, "本页渲染失败");
+        Ok(([width, height], pixels))
+    }
+}
+#[derive(Clone)]
+pub struct Pdf {
+    pub pages: Vec<Page>,
+}
+impl Pdf {
+    pub fn read(data: &[u8]) -> Result<Self> {
+        let mut count = 0;
+        let mut flags = 0;
+        let handle =
+            Handle(unsafe { qb_pdf_open(data.as_ptr(), data.len(), &mut count, &mut flags) });
+        ensure!(
+            !handle.0.is_null() && count > 0,
+            "无法打开此 PDF，请检查密码保护或文件完整性"
+        );
+        ensure!(count <= 50000, "PDF 页数超过上限");
+        let src = Rc::new(Source {
+            handle,
+            count,
+            flags,
+        });
+        Ok(Self {
+            pages: (0..count)
+                .map(|index| Page {
+                    src: src.clone(),
+                    index,
+                    turns: 0,
+                    notes: vec![],
+                    text: Rc::default(),
+                    original_notes: Rc::default(),
+                    size: Rc::default(),
+                })
+                .collect(),
+        })
+    }
+    pub fn editable(&self) -> bool {
+        self.pages.iter().all(|p| p.src.flags & 1 != 0)
+    }
+    pub fn printable(&self) -> bool {
+        self.pages.iter().all(|p| p.src.flags & 4 != 0)
+    }
+    pub fn bytes(&self) -> Result<Vec<u8>> {
+        ensure!(!self.pages.is_empty(), "至少需要一页");
+        let src = &self.pages[0].src;
+        let same_pages = self.pages.len() == src.count
+            && self
+                .pages
+                .iter()
+                .enumerate()
+                .all(|(i, p)| Rc::ptr_eq(&p.src, src) && p.index == i);
+        if same_pages
+            && self
+                .pages
+                .iter()
+                .all(|p| p.turns == 0 && p.notes.is_empty())
+        {
+            return data(|n| unsafe { qb_pdf_original(src.handle.0, n) });
+        }
+        ensure!(self.editable(), "此 PDF 限制编辑");
+        let original = if same_pages {
+            src.handle.0
+        } else {
+            std::ptr::null_mut()
+        };
+        let out = Handle(unsafe { qb_pdf_new(original) });
+        ensure!(!out.0.is_null(), "无法创建 PDF 文档");
+        for p in &self.pages {
+            if same_pages && p.turns == 0 && p.notes.is_empty() {
+                continue;
+            }
+            let notes = p.notes_json();
+            let ptr = notes.as_ref().map_or(null(), |s| s.as_ptr());
+            let result = unsafe {
+                if same_pages {
+                    qb_pdf_edit(out.0, p.index, p.turns, ptr)
+                } else {
+                    qb_pdf_append(out.0, p.src.handle.0, p.index, p.turns, ptr)
+                }
+            };
+            ensure!(result == 1, "写入 PDF 页面失败");
+        }
+        let redraw = same_pages && self.pages.iter().any(|p| p.notes.iter().any(|a| a.inline));
+        data(|n| unsafe { qb_pdf_bytes(out.0, i32::from(redraw), n) })
+    }
+}
+
+pub(crate) struct Writer(Handle, bool);
+impl Writer {
+    pub fn new() -> Result<Self> {
+        let w = Handle(unsafe { qb_writer() });
+        ensure!(!w.0.is_null(), "无法建立 PDF 输出");
+        Ok(Self(w, false))
+    }
+    pub fn page(&mut self, w: f32, h: f32) {
+        unsafe {
+            if self.1 {
+                qb_end(self.0.0)
+            }
+            qb_begin(self.0.0, w, h)
+        }
+        self.1 = true;
+    }
+    pub fn geom(&self, kind: i32, r: [f32; 4], color: u32) {
+        unsafe { qb_geom(kind, r.as_ptr(), color) }
+    }
+    pub fn picture(&self, bytes: &[u8], r: [f32; 4]) {
+        unsafe { qb_picture(bytes.as_ptr(), bytes.len(), r.as_ptr()) }
+    }
+    pub fn advance(&self, text: &str, style: Style) -> f32 {
+        unsafe { qb_text_width(c(text).as_ptr(), style.size, style.bold as i32) }
+    }
+    pub fn line(&mut self, text: &str, r: [f32; 4], style: Style) {
+        self.draw_text(text, r, style, 2);
+    }
+    pub fn text(&self, s: &str, r: [f32; 4], st: Style, draw: bool) -> f32 {
+        self.draw_text(s, r, st, draw as i32)
+    }
+    fn draw_text(&self, s: &str, r: [f32; 4], st: Style, draw: i32) -> f32 {
+        let flags = st.bold as i32 + 2 * st.italic as i32 + 4 * st.underline as i32;
+        let align = match st.align {
+            Align::Left => 0,
+            Align::Center => 1,
+            Align::Right => 2,
+        };
+        unsafe {
+            qb_text(
+                c(s).as_ptr(),
+                r.as_ptr(),
+                st.color,
+                st.size,
+                flags,
+                align,
+                draw,
+            )
+        }
+    }
+    pub fn finish(mut self) -> Result<Vec<u8>> {
+        if self.1 {
+            unsafe { qb_end(self.0.0) }
+            self.1 = false
+        }
+        data(|n| unsafe { qb_finish(self.0.0, n) })
+    }
+}
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if self.1 {
+            unsafe { qb_end(self.0.0) }
+        }
+    }
+}
+
+pub fn print_panel(data: &[u8], title: &str) -> Result<()> {
+    ensure!(
+        unsafe { qb_print_panel(data.as_ptr(), data.len(), c(title).as_ptr()) } != 0,
+        "无法打开打印对话框，或当前 PDF 禁止打印"
+    );
+    Ok(())
+}

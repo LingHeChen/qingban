@@ -1,0 +1,272 @@
+//! Workbook directory entries are cheap. A sheet owns its parser only after
+//! the sheet is selected or an operation needs its contents.
+use super::*;
+use std::sync::{
+    LazyLock, OnceLock,
+    atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+};
+
+#[derive(Default)]
+pub struct LoadProgress {
+    percent: AtomicUsize,
+    pub(super) stop: AtomicBool,
+}
+impl LoadProgress {
+    pub fn cancel(&self) {
+        self.stop.store(true, Relaxed)
+    }
+    pub fn cancelled(&self) -> bool {
+        self.stop.load(Relaxed)
+    }
+    pub fn fraction(&self) -> f32 {
+        self.percent.load(Relaxed) as f32 / 100.
+    }
+    pub(super) fn check(&self) -> Result<()> {
+        ensure!(!self.cancelled(), "已取消打开");
+        Ok(())
+    }
+    pub(super) fn report(&self, n: usize) -> Result<()> {
+        self.percent.store(n, Relaxed);
+        self.check()
+    }
+}
+#[derive(Default)]
+pub(super) struct Backing {
+    pub path: String,
+    pub formats: Arc<Vec<Format>>,
+    pub pending: Option<Deferred>,
+    pub loaded: OnceLock<Result<Data, String>>,
+}
+pub(super) struct Deferred {
+    pub pkg: Package,
+    pub strings: Arc<Strings>,
+    pub paged: bool,
+}
+#[derive(Default)]
+pub(super) struct Data {
+    pub paged: Option<Paged>,
+    pub cells: BTreeMap<Coord, Cell>,
+    pub extent: Coord,
+    pub layout: Layout,
+    pub frozen_header: bool,
+    pub widths: BTreeMap<usize, f32>,
+}
+#[derive(Default)]
+pub(super) struct Layout {
+    pub print: printing::PrintLayout,
+    pub readonly: bool,
+    pub merges: BTreeMap<Coord, usize>,
+    pub extent: Coord,
+}
+impl Layout {
+    pub fn read(root: Node) -> Self {
+        let mut layout = Self {
+            print: printing::PrintLayout::read(root),
+            readonly: child(root, "sheetProtection").is_some(),
+            ..Default::default()
+        };
+        if let Some(group) = child(root, "mergeCells") {
+            for entry in group.children().filter(|&n| tag(n, "mergeCell")) {
+                if let Some((a, b)) = attr(entry, "ref").and_then(|s| s.split_once(':'))
+                    && let (Some(start), Some(end)) = (parse_address(a), parse_address(b))
+                    && start.0 == end.0
+                    && start.1 < end.1
+                {
+                    layout.merges.insert(start, end.1);
+                    layout.extent.0 = layout.extent.0.max(end.0);
+                    layout.extent.1 = layout.extent.1.max(end.1);
+                }
+            }
+        }
+        layout
+    }
+}
+impl Deferred {
+    fn load(&self, path: &str) -> Result<Data> {
+        self.pkg.0.check()?;
+        let (paged, src) = if self.paged {
+            let (p, header) =
+                Paged::open(member::Member::new(&self.pkg, path)?, self.strings.clone())?;
+            (Some(p), header)
+        } else {
+            (None, self.pkg.xml(path)?)
+        };
+        let doc = Document::parse(&src)?;
+        let root = doc.root_element();
+        let data = child(root, "sheetData").context("缺少工作表数据区")?;
+        let mut widths = BTreeMap::new();
+        if let Some(cols) = child(root, "cols") {
+            for col in cols.children().filter(|&n| tag(n, "col")) {
+                let left = number(col, "min").unwrap_or(1.) as usize;
+                let right = number(col, "max").unwrap_or(1.) as usize;
+                for c in left.max(1)..=right.min(COLS) {
+                    widths.insert(
+                        c - 1,
+                        (number(col, "width").unwrap_or(12.) * 7.8).clamp(46., 640.),
+                    );
+                }
+            }
+        }
+        let mut row_index = 0;
+        let mut cells = BTreeMap::new();
+        let mut extent = (0, 0);
+        for row in data.children().filter(|&n| tag(n, "row")) {
+            let r = attr(row, "r")
+                .and_then(|x| x.parse::<usize>().ok())
+                .and_then(|x| x.checked_sub(1))
+                .unwrap_or(row_index);
+            ensure!(r < ROWS, "工作表行号超出范围");
+            row_index = r + 1;
+            let mut col = 0;
+            for node in row.children().filter(|&n| tag(n, "c")) {
+                let at = attr(node, "r").and_then(parse_address).unwrap_or((r, col));
+                ensure!(at.1 < COLS, "工作表列数超过上限");
+                col = at.1 + 1;
+                cells.insert(at, read_cell(node, &self.strings)?);
+                extent = (extent.0.max(at.0), extent.1.max(at.1));
+            }
+        }
+        let frozen_header = child(root, "sheetViews")
+            .and_then(|v| desc(v, "pane"))
+            .is_some_and(|pane| {
+                matches!(attr(pane, "state"), Some("frozen" | "frozenSplit"))
+                    && number(pane, "ySplit") == Some(1.)
+            });
+        Ok(Data {
+            paged,
+            cells,
+            extent,
+            layout: Layout::read(root),
+            widths,
+            frozen_header,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct LoadStats {
+    pub initialized: bool,
+    pub indexed_through: usize,
+    pub decompressed_bytes: u64,
+    pub shared_strings: usize,
+    pub complete: bool,
+}
+impl Sheet {
+    pub(super) fn load(&self) -> Result<&Data> {
+        self.base
+            .loaded
+            .get_or_init(|| match &self.base.pending {
+                Some(src) => src.load(&self.base.path).map_err(|e| format!("{e:#}")),
+                None => Ok(Data::default()),
+            })
+            .as_ref()
+            .map_err(|s| anyhow::anyhow!("{s}"))
+    }
+    pub(super) fn data(&self) -> &Data {
+        static UNAVAILABLE: LazyLock<Data> = LazyLock::new(|| Data {
+            layout: Layout {
+                readonly: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        self.load().unwrap_or(&UNAVAILABLE)
+    }
+    pub(super) fn layout(&self) -> &Layout {
+        let data = self.data();
+        data.paged
+            .as_ref()
+            .and_then(|p| p.tail.get())
+            .map_or(&data.layout, |t| &t.layout)
+    }
+    /// Workers only need the immutable source, not a clone of every edit.
+    pub fn reader(&self) -> Self {
+        Self {
+            base: self.base.clone(),
+            csv: self.csv.clone(),
+            csv_encoding: self.csv_encoding,
+            date1904: self.date1904,
+            ..Default::default()
+        }
+    }
+    pub fn indexed_through(&self) -> usize {
+        self.base
+            .loaded
+            .get()
+            .and_then(|d| d.as_ref().ok())
+            .and_then(|d| d.paged.as_ref())
+            .map_or(0, Paged::position)
+    }
+    pub fn stats(&self) -> LoadStats {
+        let data = self.base.loaded.get().and_then(|r| r.as_ref().ok());
+        let p = data.and_then(|d| d.paged.as_ref());
+        LoadStats {
+            initialized: data.is_some(),
+            indexed_through: p.map_or_else(|| data.map_or(0, |d| d.extent.0 + 1), Paged::position),
+            decompressed_bytes: p.map_or(0, Paged::bytes_read),
+            shared_strings: self.base.pending.as_ref().map_or(0, |d| d.strings.len()),
+            complete: self.complete(),
+        }
+    }
+    pub fn load_error(&self) -> Option<&str> {
+        self.base.loaded.get()?.as_ref().err().map(String::as_str)
+    }
+    pub fn initialized(&self) -> bool {
+        self.base.pending.is_none() || self.base.loaded.get().is_some()
+    }
+    pub fn complete(&self) -> bool {
+        self.initialized()
+            && self
+                .load()
+                .is_ok_and(|d| d.paged.as_ref().is_none_or(|p| p.tail.get().is_some()))
+    }
+    pub fn ready(&self, r: usize) -> bool {
+        self.initialized()
+            && self
+                .load()
+                .is_ok_and(|d| d.paged.as_ref().is_none_or(|p| p.ready(r)))
+    }
+    pub fn prepare(&self, range: Range<usize>, stop: &AtomicBool) -> Result<()> {
+        if stop.load(Relaxed) {
+            return Ok(());
+        }
+        let data = self.load()?;
+        if let Some(p) = &data.paged {
+            if data.frozen_header && range.start > 0 {
+                p.prepare(0..1, stop)?;
+            }
+            p.prepare(range, stop)?;
+        }
+        Ok(())
+    }
+    // Protection and merged regions follow sheetData in Excel's XML.
+    // Check the suffix before allowing an edit or committing a workbook.
+    pub fn finish_index(&self, stop: &AtomicBool) -> Result<()> {
+        if let Some(p) = &self.load()?.paged {
+            p.ensure(ROWS, stop)?;
+        }
+        Ok(())
+    }
+    pub fn readonly(&self) -> bool {
+        self.finish_index(&AtomicBool::new(false)).is_err() || self.layout().readonly
+    }
+    pub fn view_extent(&self) -> Coord {
+        let data = self.data();
+        let (rows, cols) = self.csv.as_ref().map_or_else(
+            || data.paged.as_ref().map_or(data.extent, Paged::extent),
+            |c| c.extent(),
+        );
+        let layout = self.layout();
+        let mut extent = (rows.max(layout.extent.0), cols.max(layout.extent.1));
+        for &(r, c) in self.edits.keys().chain(self.formats.keys()) {
+            extent = (extent.0.max(r), extent.1.max(c));
+        }
+        extent
+    }
+    pub fn has_dimension(&self) -> bool {
+        self.data()
+            .paged
+            .as_ref()
+            .is_none_or(|p| p.declared.is_some() || p.tail.get().is_some())
+    }
+}

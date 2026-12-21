@@ -1,0 +1,65 @@
+[package]
+name = "qingban-engine"
+version = "0.5.0"
+edition = "2024"
+publish = false
+license-file = "../LICENSE"
+repository = "https://github.com/LingHeChen/qingban"
+
+[[bin]]
+name = "qingban-data"
+path = "src/cli.rs"
+required-features = ["analysis"]
+
+[features]
+default = []
+media-ffmpeg = []
+mcp = ["engine"]
+analysis = ["engine"]
+engine = ["dep:mlua", "dep:rayon", "dep:csv", "dep:ahash", "dep:bytemuck", "dep:blake3"]
+
+[dependencies]
+mlua = { version = "0.12.3", features = ["lua54", "vendored", "error-send"], optional = true }
+rayon = { version = "1.12", optional = true }
+csv = { version = "1.4", optional = true }
+ahash = { version = "0.8", optional = true }
+bytemuck = { version = "1", optional = true }
+blake3 = { version = "1.8", features = ["rayon"], optional = true }
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
+roxmltree = "0.20"
+memchr = "2"
+crc32fast = "1"
+miniz_oxide = "0.9"
+quick-xml = "0.42"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+encoding_rs = "0.8.35"
+unicode-segmentation = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+libloading = "0.8.9"
+pdf-writer = "0.14"
+subsetter = { version = "0.2", default-features = false }
+ttf-parser = "0.25"
+same-file = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+cc = "1"

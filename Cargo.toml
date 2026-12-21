@@ -1,0 +1,75 @@
+[workspace]
+members = ["engine"]
+default-members = ["."]
+resolver = "3"
+
+[package]
+name = "qingban-gpui"
+version = "0.5.0"
+edition = "2024"
+publish = false
+license-file = "LICENSE"
+repository = "https://github.com/LingHeChen/qingban"
+description = "轻办 · mlua + GPUI 桌面版"
+
+[features]
+default = ["mcp"]
+mcp = ["qingban/mcp", "dep:interprocess", "dep:getrandom", "dep:rayon"]
+media-ffmpeg = ["qingban/media-ffmpeg"]
+dev-ui = []
+
+[dependencies]
+qingban = { package = "qingban-engine", path = "engine" }
+mlua = { version = "=0.12.3", features = ["lua54", "vendored", "error-send", "serde"] }
+gpui = "=0.2.2"
+anyhow = "1"
+async-channel = "2.5"
+url = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+interprocess = { version = "2.4.11", optional = true }
+getrandom = { version = "0.4", features = ["std"], optional = true }
+rayon = { version = "1.12", optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+unicode-segmentation = "1"
+
+[target.'cfg(windows)'.dependencies]
+same-file = "1"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
+
+[dev-dependencies]
+sha2 = "0.10"
+
+# Size-optimized distribution binary. Keep the default release profile for
+# rapid edit/test cycles and as a performance/size reference.
+[profile.compact]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+
+# Optimize hot paths in the document parsers and parallel analysis engine.
+# Keep unwinding enabled for worker isolation and unsaved documents.
+[profile.compact.package]
+qingban-engine = { opt-level = 3 }
+roxmltree = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+memchr = { opt-level = 3 }
+quick-xml = { opt-level = 3 }
+encoding_rs = { opt-level = 3 }
+ahash = { opt-level = 3 }
+csv = { opt-level = 3 }
+csv-core = { opt-level = 3 }
+blake3 = { opt-level = 3 }
+rayon = { opt-level = 3 }
+rayon-core = { opt-level = 3 }
+flate2 = { opt-level = 3 }
+zip = { opt-level = 3 }
+serde_json = { opt-level = 3 }

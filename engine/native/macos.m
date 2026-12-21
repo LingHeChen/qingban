@@ -1,0 +1,411 @@
+// Deliberately narrow C bridge. Objects crossing this interface are retained,
+// and strings/data returned to Rust are malloc copies owned by the caller.
+#import <AppKit/AppKit.h>
+#import <objc/runtime.h>
+#import <PDFKit/PDFKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+static NSString *str(const char *s) { return s ? [NSString stringWithUTF8String:s] : @""; }
+static NSColor *rgb(uint32_t v) {
+    return [NSColor colorWithSRGBRed:((v>>16)&255)/255. green:((v>>8)&255)/255. blue:(v&255)/255. alpha:1.];
+}
+static void *bytes(NSData *data, size_t *len) {
+    *len=data.length;
+    if(!*len) return NULL;
+    void *p=malloc(*len);
+    if(p) memcpy(p,data.bytes,*len);
+    return p;
+}
+void qb_release(void *p) { if(p) CFRelease(p); }
+void qb_free(void *p) { free(p); }
+static NSArray<UTType*> *types(const char *list) {
+    NSMutableArray *a=[NSMutableArray array];
+    for(NSString *ext in [str(list) componentsSeparatedByString:@","]) {
+        UTType *t=[UTType typeWithFilenameExtension:ext];
+        if(t) [a addObject:t];
+    }
+    return a;
+}
+char *qb_dialog(const char *filename,const char *ext) {
+    @autoreleasepool {
+        if(filename){
+            NSSavePanel *p=[NSSavePanel savePanel];
+            p.nameFieldStringValue=str(filename);
+            p.allowedContentTypes=types(ext);
+            p.canCreateDirectories=YES;
+            if([p runModal]!=NSModalResponseOK) return NULL;
+            return strdup(p.URL.path.fileSystemRepresentation);
+        }
+        NSOpenPanel *p=[NSOpenPanel openPanel];
+        p.canChooseFiles=YES;
+        p.canChooseDirectories=NO;
+        p.allowsMultipleSelection=YES;
+        p.allowedContentTypes=types(ext);
+        if([p runModal]!=NSModalResponseOK) return NULL;
+        NSData *data=[NSJSONSerialization dataWithJSONObject:[p.URLs valueForKey:@"path"] options:0 error:nil];
+        return strdup([[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] UTF8String]);
+    }
+}
+static NSMutableArray<NSString*> *inbox;
+static void (*wakeUI)(void);
+void qb_waker(void (*callback)(void)) { wakeUI=callback; }
+
+// Keep winit's delegate and launch lifecycle intact. Only add the optional
+// document-open method it doesn't supply, before AppKit delivers launch URLs.
+static void openURLs(id self, SEL cmd, NSApplication *app, NSArray<NSURL*> *urls) {
+    (void)self; (void)cmd;
+    for(NSURL *url in urls) if (url.isFileURL) [inbox addObject:url.path];
+    [app activateIgnoringOtherApps:YES];
+    [app.mainWindow makeKeyAndOrderFront:nil];
+    if(wakeUI) wakeUI();
+}
+static void registerOpenHandler(void) {
+    id delegate=NSApp.delegate;
+    if(delegate) class_addMethod([delegate class],@selector(application:openURLs:),(IMP)openURLs,"v@:@@");
+}
+void qb_listen(void) {
+    @autoreleasepool {
+        if(!inbox){
+            inbox=[NSMutableArray array];
+            [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillFinishLaunchingNotification
+                object:nil queue:nil usingBlock:^(NSNotification *note){(void)note; registerOpenHandler();}];
+        }
+        registerOpenHandler();
+    }
+}
+char *qb_pending(void) {
+    if(!inbox.count) return NULL;
+    char *p=strdup(inbox.firstObject.fileSystemRepresentation);
+    [inbox removeObjectAtIndex:0];return p;
+}
+
+@interface QBSource : NSObject
+@property(strong) NSData *original;
+@property(strong) PDFDocument *pdf;
+@end
+@implementation QBSource
+@end
+static PDFPage *page(void *source, size_t i){
+    QBSource *s=(__bridge QBSource*)source;
+    if(i>=s.pdf.pageCount) return nil;
+    return [s.pdf pageAtIndex:i];
+}
+void *qb_pdf_open(const uint8_t *p,size_t len,size_t *count,int *flags) {
+    @autoreleasepool {
+        @try {
+            QBSource *s=[QBSource new];
+            s.original=[NSData dataWithBytes:p length:len];
+            s.pdf=[[PDFDocument alloc] initWithData:s.original];
+            if(!s.pdf||s.pdf.isLocked||s.pdf.pageCount==0) return NULL;
+            *count=s.pdf.pageCount;
+            *flags=(s.pdf.allowsDocumentAssembly && s.pdf.allowsCommenting && !s.pdf.isEncrypted ? 1:0) | (s.pdf.allowsCopying ? 2:0) | (s.pdf.allowsPrinting ? 4:0);
+            return (__bridge_retained void*)s;
+        } @catch(NSException *e){return NULL;}
+    }
+}
+void *qb_pdf_original(void *source,size_t *len) {
+    @autoreleasepool { return bytes(((__bridge QBSource*)source).original,len); }
+}
+char *qb_pdf_text(void *source,size_t i) {
+    @autoreleasepool { @try {
+        PDFPage *p=page(source,i);
+        return strdup([(p.string ?: @"") precomposedStringWithCompatibilityMapping].UTF8String);
+    } @catch(NSException *e){return NULL;} }
+}
+void qb_pdf_size(void *source,size_t i,float *wh) {
+    @autoreleasepool { @try {
+        PDFPage *p=page(source,i);
+        CGRect r=[p boundsForBox:kPDFDisplayBoxCropBox];
+        BOOL swap=p.rotation%180!=0;
+        wh[0]=swap?r.size.height:r.size.width;
+        wh[1]=swap?r.size.width:r.size.height;
+    } @catch(NSException *e){} }
+}
+static void applyPageChanges(PDFPage *p,int turns,const char *notes) {
+    if(turns) p.rotation=(p.rotation+turns*90)%360;
+    if(notes){
+        NSArray *a=[NSJSONSerialization JSONObjectWithData:[str(notes) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        CGRect crop=[p boundsForBox:kPDFDisplayBoxCropBox];
+        CGAffineTransform t=[p transformForBox:kPDFDisplayBoxCropBox];
+        CGRect bounds=CGRectApplyAffineTransform(crop,t);
+        for(NSDictionary *n in a){
+            CGFloat x=[n[@"x"] doubleValue]*bounds.size.width;
+            CGFloat y=(1-[n[@"y"] doubleValue])*bounds.size.height;
+            CGPoint center=CGPointApplyAffineTransform(CGPointMake(bounds.origin.x+x,bounds.origin.y+y),CGAffineTransformInvert(t));
+            PDFAnnotation *ann;
+            if([n[@"inline"] boolValue]){
+                CGFloat size=MIN(96,MAX(8,[n[@"size"] doubleValue]));
+                NSFont *font=[NSFont fontWithName:@"PingFangSC-Regular" size:size] ?: [NSFont systemFontOfSize:size];
+                CGFloat width=MIN(crop.size.width*0.9,MAX(size*6,crop.size.width-center.x+crop.origin.x-6));
+                NSRect extent=[n[@"text"] boundingRectWithSize:NSMakeSize(MAX(1,width-12),CGFLOAT_MAX)
+                    options:NSStringDrawingUsesLineFragmentOrigin|NSStringDrawingUsesFontLeading attributes:@{NSFontAttributeName:font}];
+                CGFloat height=MIN(crop.size.height,ceil(extent.size.height)+size*0.9+8);
+                width=MIN(width,ceil(extent.size.width)+12);
+                CGFloat left=MAX(CGRectGetMinX(crop),MIN(center.x,CGRectGetMaxX(crop)-width));
+                CGFloat bottom=MAX(CGRectGetMinY(crop),MIN(center.y-height,CGRectGetMaxY(crop)-height));
+                ann=[[PDFAnnotation alloc] initWithBounds:CGRectMake(left,bottom,width,height)
+                    forType:PDFAnnotationSubtypeFreeText withProperties:nil];
+                ann.font=font;
+                ann.fontColor=rgb(0x133931);
+                ann.color=NSColor.clearColor;
+                PDFBorder *border=[PDFBorder new]; border.lineWidth=0; ann.border=border;
+            }else{
+                CGRect r=CGRectMake(center.x-10,center.y-10,20,20);
+                ann=[[PDFAnnotation alloc] initWithBounds:r forType:PDFAnnotationSubtypeText withProperties:nil];
+                ann.iconType=kPDFTextAnnotationIconNote;
+                ann.color=rgb(0xF9C45D);
+            }
+            ann.contents=n[@"text"];
+            ann.userName=@"轻办";
+            ann.shouldDisplay=YES;
+            [p addAnnotation:ann];
+        }
+    }
+}
+static PDFPage *prepare(void *source,size_t i,int turns,const char *notes, BOOL copy, PDFDocument **keep) {
+    PDFPage *p=page(source,i);
+    // PDFPage copies can share a mutable annotation collection. Work on an
+    // isolated page whenever we rotate or add notes, including in previews.
+    PDFDocument * __attribute__((objc_precise_lifetime)) isolated=nil;
+    if(turns || notes) {
+        isolated=[[PDFDocument alloc] initWithData:((__bridge QBSource*)source).original];
+        p=[isolated pageAtIndex:i];
+    }
+    if(keep) *keep=isolated;
+    if(copy) p=[p copy];
+    applyPageChanges(p,turns,notes);
+    return p;
+}
+int qb_pdf_draw(void *source,size_t i,int turns,const char *notes,uint8_t *pixels,size_t width,size_t height) {
+    @autoreleasepool {
+        CGContextRef ctx=NULL;
+        @try {
+            PDFDocument * __attribute__((objc_precise_lifetime)) kept=nil;
+            PDFPage *p=prepare(source,i,turns,notes,NO,&kept);
+            if(!p) return 0;
+            CGRect r=[p boundsForBox:kPDFDisplayBoxCropBox];
+            BOOL swap=p.rotation%180!=0;
+            CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            ctx=CGBitmapContextCreate(pixels,width,height,8,width*4,space,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
+            CGColorSpaceRelease(space);
+            if(!ctx) return 0;
+            CGContextSetRGBFillColor(ctx,1,1,1,1);
+            CGContextFillRect(ctx,CGRectMake(0,0,width,height));
+            CGContextScaleCTM(ctx,width/(swap?r.size.height:r.size.width),height/(swap?r.size.width:r.size.height));
+            [p drawWithBox:kPDFDisplayBoxCropBox toContext:ctx];
+            return 1;
+        } @catch(NSException *e) { return 0; }
+        @finally { if(ctx) CGContextRelease(ctx); }
+    }
+}
+// If page identities and order are unchanged, annotate a private copy of
+// the document. This keeps the original outline, links and metadata attached.
+void *qb_pdf_new(void *source) {
+    @autoreleasepool { @try {
+        PDFDocument *doc=source ? [[PDFDocument alloc] initWithData:((__bridge QBSource*)source).original]
+                                : [PDFDocument new];
+        return (__bridge_retained void*)doc;
+    } @catch(NSException *e){return NULL;} }
+}
+int qb_pdf_edit(void *out,size_t i,int turns,const char *notes) {
+    @autoreleasepool { @try {
+        PDFPage *p=[(__bridge PDFDocument*)out pageAtIndex:i];
+        if(!p) return 0;
+        applyPageChanges(p,turns,notes);
+        return 1;
+    } @catch(NSException *e){return 0;} }
+}
+int qb_pdf_append(void *out,void *source,size_t i,int turns,const char *notes) {
+    @autoreleasepool { @try {
+        PDFDocument *d=(__bridge PDFDocument*)out;
+        PDFDocument * __attribute__((objc_precise_lifetime)) kept=nil;
+        PDFPage *p=prepare(source,i,turns,notes,YES,&kept);
+        if(!p) return 0;
+        [d insertPage:p atIndex:d.pageCount];
+        return 1;
+    } @catch(NSException *e){return 0;} }
+}
+void *qb_pdf_bytes(void *out,int redraw,size_t *len) {
+    @autoreleasepool { @try {
+        PDFDocument *doc=(__bridge PDFDocument*)out;
+        if(redraw){
+            // PDFKit's incremental writer can omit /Length from an embedded
+            // free-text font. A temporary page triggers a full Quartz write
+            // while keeping the original pages and their outline destinations.
+            NSUInteger last=doc.pageCount;
+            [doc insertPage:[PDFPage new] atIndex:last];
+            [doc removePageAtIndex:last];
+        }
+        return bytes([doc dataRepresentation],len);
+    }
+        @catch(NSException *e){return NULL;} }
+}
+
+// Vector PDF writer for the lightweight Office views.
+@interface QBWriter : NSObject
+@property(strong) NSMutableData *data;
+@property CGContextRef ctx;
+@end
+@implementation QBWriter
+-(void)dealloc { if(_ctx) CGContextRelease(_ctx); }
+@end
+void *qb_writer(void){
+    @autoreleasepool{
+        QBWriter *w=[QBWriter new];
+        w.data=[NSMutableData data];
+        CGDataConsumerRef consumer=CGDataConsumerCreateWithCFData((__bridge CFMutableDataRef)w.data);
+        w.ctx=CGPDFContextCreate(consumer,NULL,NULL);
+        CGDataConsumerRelease(consumer);
+        if(!w.ctx)return NULL;
+        return (__bridge_retained void*)w;
+    }
+}
+void qb_begin(void *writer,float width,float height){
+    @autoreleasepool {
+    QBWriter *w=(__bridge QBWriter*)writer;
+    CGRect r=CGRectMake(0,0,width,height);
+    CGContextBeginPage(w.ctx,&r);
+    CGContextTranslateCTM(w.ctx,0,height);
+    CGContextScaleCTM(w.ctx,1,-1);
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:w.ctx flipped:YES];
+    }
+}
+void qb_end(void *writer){
+    @autoreleasepool {
+    QBWriter *w=(__bridge QBWriter*)writer;
+    [NSGraphicsContext restoreGraphicsState];
+    CGContextEndPage(w.ctx);
+    }
+}
+void *qb_finish(void *writer,size_t *len){
+    @autoreleasepool {
+        QBWriter *w=(__bridge QBWriter*)writer;
+        CGPDFContextClose(w.ctx);
+        return bytes(w.data,len);
+    }
+}
+void qb_geom(int kind,const float *rc,uint32_t color){
+    @autoreleasepool {
+        NSRect r=NSMakeRect(rc[0],rc[1],rc[2],rc[3]);
+        [rgb(color) set];
+        if(kind==0) NSRectFill(r);
+        else if(kind==1)[[NSBezierPath bezierPathWithOvalInRect:r] fill];
+        else if(kind==2){
+            NSBezierPath *b=[NSBezierPath bezierPath];[b moveToPoint:NSMakePoint(NSMinX(r),NSMaxY(r))];
+            [b lineToPoint:NSMakePoint(NSMidX(r),NSMinY(r))];[b lineToPoint:NSMakePoint(NSMaxX(r),NSMaxY(r))];[b closePath];[b fill];
+        }else if(kind==3)[NSBezierPath strokeLineFromPoint:r.origin toPoint:NSMakePoint(NSMaxX(r),NSMaxY(r))];
+        else NSFrameRectWithWidth(r,0.5);
+    }
+}
+void qb_picture(const uint8_t *data,size_t len,const float *rc){
+    @autoreleasepool {
+        NSImage *im=[[NSImage alloc] initWithData:[NSData dataWithBytesNoCopy:(void*)data length:len freeWhenDone:NO]];
+        [im drawInRect:NSMakeRect(rc[0],rc[1],rc[2],rc[3]) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1. respectFlipped:YES hints:nil];
+    }
+}
+float qb_text_width(const char *s,float size,int bold){
+    @autoreleasepool {
+        NSFont *font=[NSFont systemFontOfSize:size weight:bold?NSFontWeightSemibold:NSFontWeightRegular];
+        return [str(s) sizeWithAttributes:@{NSFontAttributeName:font}].width;
+    }
+}
+float qb_text(const char *s,const float *rc,uint32_t color,float size,int flags,int align,int draw){
+    @autoreleasepool {
+        NSFont *font=[NSFont systemFontOfSize:size weight:(flags&1)?NSFontWeightSemibold:NSFontWeightRegular];
+        NSMutableParagraphStyle *p=[NSMutableParagraphStyle new];
+        p.alignment=align==1?NSTextAlignmentCenter:align==2?NSTextAlignmentRight:NSTextAlignmentLeft;
+        p.lineSpacing=size*0.18;
+        NSDictionary *attrs=@{NSFontAttributeName:font,NSForegroundColorAttributeName:rgb(color),NSParagraphStyleAttributeName:p,
+            NSObliquenessAttributeName:@((flags&2)?0.18:0.),NSUnderlineStyleAttributeName:@((flags&4)?1:0)};
+        NSString *text=str(s);
+        NSStringDrawingOptions opts=NSStringDrawingUsesLineFragmentOrigin|NSStringDrawingUsesFontLeading;
+        if(draw) {
+            [NSGraphicsContext saveGraphicsState];
+            NSRect r=NSMakeRect(rc[0],rc[1],rc[2],rc[3]); NSRectClip(r);
+            if(draw==2){
+                // The document paginator already placed this single line.
+                CGFloat w=[text sizeWithAttributes:attrs].width;
+                CGFloat dx=align==1?(r.size.width-w)/2:align==2?r.size.width-w:0;
+                [text drawAtPoint:NSMakePoint(r.origin.x+dx,r.origin.y) withAttributes:attrs];
+            } else [text drawWithRect:r options:opts attributes:attrs];
+            [NSGraphicsContext restoreGraphicsState];
+            return 0;
+        }
+        return ceil([text boundingRectWithSize:NSMakeSize(rc[2],CGFLOAT_MAX) options:opts attributes:attrs].size.height);
+    }
+}
+char *qb_pdf_notes(void *source,size_t i) {
+    @autoreleasepool { @try {
+        PDFPage *p=page(source,i);
+        NSMutableArray *results=[NSMutableArray array];
+        for (PDFAnnotation *a in p.annotations) {
+            if(a.contents.length && ![a.type isEqualToString:@"Popup"]) [results addObject:a.contents];
+        }
+        NSData *data=[NSJSONSerialization dataWithJSONObject:results options:0 error:nil];
+        return strdup([[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] UTF8String]);
+    } @catch(NSException *e){return NULL;} }
+}
+void qb_style_window(void) {
+    @autoreleasepool {
+        NSWindow *window=NSApp.mainWindow;
+        if(!window) for(NSWindow *candidate in NSApp.windows){
+            if(candidate.contentView && candidate.frame.size.width>500){window=candidate;break;}
+        }
+        if(!window) return;
+        window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        window.backgroundColor=NSColor.whiteColor;
+        window.titlebarAppearsTransparent=YES;
+        window.titleVisibility=NSWindowTitleHidden;
+        if (@available(macOS 11.0,*)) window.titlebarSeparatorStyle=NSTitlebarSeparatorStyleNone;
+        // Route the system menu's Cmd-Q through winit's cancellable close flow.
+        for(NSMenuItem *item in NSApp.mainMenu.itemArray.firstObject.submenu.itemArray){
+            if(item.action==@selector(terminate:)){
+                item.action=@selector(performClose:);
+                item.target=window;
+                item.title=@"退出轻办";
+            }
+        }
+        #ifndef NDEBUG
+        if(getenv("QINGBAN_WINDOW_INFO")){
+            NSLog(@"Window %ld content %@ frame %@ titlebar=%d title=%ld",window.windowNumber,
+                NSStringFromRect(window.contentView.bounds),NSStringFromRect(window.frame),
+                window.titlebarAppearsTransparent,window.titleVisibility);
+        }
+        #endif
+    }
+}
+
+// The native panel always asks the user to select a printer and confirm.
+int qb_print_panel(const uint8_t *data, size_t length, const char *title) {
+    @autoreleasepool { @try {
+        PDFDocument *doc=[[PDFDocument alloc] initWithData:[NSData dataWithBytes:data length:length]];
+        if(!doc || !doc.allowsPrinting) return 0;
+        NSPrintInfo *info=[NSPrintInfo.sharedPrintInfo copy];
+        PDFPage *first=[doc pageAtIndex:0];
+        NSSize size=[first boundsForBox:kPDFDisplayBoxMediaBox].size;
+        if(first.rotation % 180) size=NSMakeSize(size.height,size.width);
+        // Only select a standard stock. Keep the printer default for unusual
+        // PDF crop sizes, and never change the user's shared print settings.
+        CGFloat w=MIN(size.width,size.height),h=MAX(size.width,size.height);
+        const NSSize papers[]={{595.28,841.89},{841.89,1190.55},{419.53,595.28},
+                               {498.90,708.66},{612,792},{612,1008}};
+        for(size_t i=0;i<sizeof(papers)/sizeof(papers[0]);++i) {
+            if(fabs(w-papers[i].width)<1.5 && fabs(h-papers[i].height)<1.5) {
+                info.paperSize=papers[i];
+                break;
+            }
+        }
+        info.orientation=size.width>size.height?NSPaperOrientationLandscape:NSPaperOrientationPortrait;
+        // The PDF already includes the requested page margins.
+        info.leftMargin=info.rightMargin=info.topMargin=info.bottomMargin=0;
+        NSPrintOperation *op=[doc printOperationForPrintInfo:info
+                              scalingMode:kPDFPrintPageScaleDownToFit autoRotate:YES];
+        if(!op) return 0;
+        op.jobTitle=str(title);
+        op.showsPrintPanel=YES;
+        op.showsProgressPanel=YES;
+        [op runOperation];
+        return 1;
+    } @catch(NSException *e){return 0;} }
+}

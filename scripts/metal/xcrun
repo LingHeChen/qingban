@@ -1,0 +1,16 @@
+#!/bin/bash
+# Used only in the compact Cargo build. GPUI 0.2.2 hard-codes Metal source
+# line tables and passes absolute input and output paths to metallib. Keep the same
+# shaders, SDK and deployment target, without embedding the developer's path.
+set -eu
+if [[ ${CARGO_PKG_NAME:-} == gpui && ${1:-} == -sdk && ${2:-} == macosx ]]; then
+  if [[ ${3:-} == metal && ${4:-} == -gline-tables-only ]]; then
+    shift 4
+    exec /usr/bin/xcrun -sdk macosx metal "$@"
+  fi
+  if [[ ${3:-} == metallib && ${4:-} == /*/shaders.air && ${5:-} == -o && ${6:-} == /*/shaders.metallib && $# == 6 && ${4%/*} == "${6%/*}" ]]; then
+    cd "${4%/*}"
+    exec /usr/bin/xcrun -sdk macosx metallib shaders.air -o shaders.metallib
+  fi
+fi
+exec /usr/bin/xcrun "$@"

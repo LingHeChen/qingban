@@ -1,0 +1,196 @@
+name: Signed macOS release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MACOS_TEAM_ID: GB42NVZ3UA
+  MACOSX_DEPLOYMENT_TARGET: '13.0'
+
+jobs:
+  build:
+    if: github.repository == 'LingHeChen/qingban' && github.ref_type == 'tag'
+    runs-on: macos-15
+    timeout-minutes: 100
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      RUSTUP_TOOLCHAIN: 1.97.0
+    outputs:
+      dmg: ${{ steps.check.outputs.dmg }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check release version and source
+        id: check
+        run: |
+          test "$(uname -m)" = arm64
+          test "$GITHUB_REF_NAME" = "v$(python3 scripts/release/package.py version)"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          echo "dmg=$(python3 scripts/release/package.py filename)" >> "$GITHUB_OUTPUT"
+          xcrun -sdk macosx metal --version
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+      - name: Build FFmpeg from the pinned source
+        run: scripts/prepare_ffmpeg.sh
+      - name: Test all shipping features and the no-MCP build
+        run: scripts/ci.sh --media
+      - name: Package and test the relocatable app
+        run: |
+          scripts/bundle.sh --media
+          python3 scripts/check_mcp.py offline
+          python3 scripts/release/package.py preflight
+          ditto -c -k --keepParent --norsrc "dist/轻办 GPUI.app" dist/application.zip
+      - name: Transfer the exact tested app and FFmpeg sources
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ github.run_attempt }}
+          path: |
+            dist/application.zip
+            dist/FFmpeg-source.tar.xz
+            dist/FFmpeg-source.tar.xz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  sign:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 95
+    environment: macos-release
+    outputs:
+      artifact: ${{ steps.signed.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Check release inputs and prepare DMG tools
+        env:
+          MODE: ${{ vars.MACOS_NOTARY_MODE }}
+        run: |
+          [[ "$MODE" == relay || "$MODE" == hosted ]]
+          ditto -x -k dist/application.zip dist
+          python3 scripts/release/package.py preflight
+          python3 -m venv "$RUNNER_TEMP/dmg"
+          "$RUNNER_TEMP/dmg/bin/python" -m pip install --require-hashes --only-binary=:all: -r scripts/release/requirements.txt
+      - name: Sign FFmpeg libraries and app with Developer ID
+        env:
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+        run: scripts/release/sign.sh app
+      - name: Archive the signed app
+        run: ditto -c -k --keepParent --sequesterRsrc "dist/轻办 GPUI.app" dist/signed-app.zip
+      - name: Transfer app to local Apple profile
+        if: vars.MACOS_NOTARY_MODE == 'relay'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notary-app-${{ github.run_attempt }}
+          path: dist/signed-app.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Obtain and staple app ticket
+        env:
+          NOTARY_MODE: ${{ vars.MACOS_NOTARY_MODE }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: scripts/release/ticket.sh app
+      - name: Verify app and build drag-to-install DMG
+        run: '"$RUNNER_TEMP/dmg/bin/python" scripts/release/package.py dmg'
+      - name: Sign disk image with Developer ID
+        env:
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+        run: scripts/release/sign.sh dmg
+      - name: Transfer DMG to local Apple profile
+        if: vars.MACOS_NOTARY_MODE == 'relay'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notary-dmg-${{ github.run_attempt }}
+          path: dist/${{ needs.build.outputs.dmg }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Obtain and staple DMG ticket
+        env:
+          NOTARY_MODE: ${{ vars.MACOS_NOTARY_MODE }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: scripts/release/ticket.sh dmg
+      - name: Check Gatekeeper, read-only volume, nested app, sources and checksum
+        run: '"$RUNNER_TEMP/dmg/bin/python" scripts/release/package.py verify-dmg'
+      - name: Transfer only verified release files
+        id: signed
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ github.run_attempt }}
+          path: |
+            dist/${{ needs.build.outputs.dmg }}
+            dist/${{ needs.build.outputs.dmg }}.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Check the uploaded draft before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DMG: ${{ needs.build.outputs.dmg }}
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$DMG" = "Qingban-${GITHUB_REF_NAME#v}-macOS-arm64.dmg"
+          sha256sum -c "$DMG.sha256"
+          test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          mkdir check
+          cat > notes.md <<'EOF'
+          适用于 Apple 芯片的 Mac，系统要求为 macOS 13 或更高版本。
+
+          下载 DMG 后，将「轻办 GPUI」拖到「应用程序」文件夹。可与旧版轻办共存。
+
+          - 支持 DOCX、XLSX、PPTX、PDF、Markdown、CSV，本机 MCP 默认关闭。
+          - 支持表格分列、去重、重复项高亮，以及幻灯片放映、媒体播放和演讲者模式。
+          - 应用与磁盘映像均经 Developer ID 签名和 Apple 公证。映像中的「许可与源码」包含对应 FFmpeg 源码。
+          - [使用指南和兼容性说明](https://github.com/LingHeChen/qingban#readme)
+          EOF
+          printf '\nSHA-256\n\n    %s\n' "$(cat "$DMG.sha256")" >> notes.md
+          if gh release view "$GITHUB_REF_NAME" --json isDraft > state.json 2>/dev/null; then
+            test "$(jq -r .isDraft state.json)" = true
+            gh release upload "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "轻办 $GITHUB_REF_NAME" \
+              --notes-file notes.md "$DMG" "$DMG.sha256"
+          fi
+          gh release download "$GITHUB_REF_NAME" --dir check --pattern "$DMG" --pattern "$DMG.sha256"
+          cmp "$DMG" "check/$DMG"
+          cmp "$DMG.sha256" "check/$DMG.sha256"
+          gh release edit "$GITHUB_REF_NAME" --notes-file notes.md --draft=false --latest

@@ -1,0 +1,398 @@
+-- The Lua tree owns the workspace. Documents never cross this boundary.
+local ui = require("native-ui")
+local shortcut = shortcut_label
+local ink, sub, hint, line = "#172d32", "#607378", "#88999d", "#e4ebeb"
+local green, mint, hover, white = "#087963", "#e5f5ee", "#f1f5f5", "#ffffff"
+local formats = {
+  {"docx","文字文档","#3675d2","#edf4ff","#dfedff"},
+  {"xlsx","电子表格","#118062","#e6f6ed","#d7efe3"},
+  {"pptx","演示文稿","#d76b34","#fff1e5","#ffe7d4"},
+  {"pdf","PDF 文档","#d34e57","#feedef","#ffe1e4"},
+  {"md","Markdown","#695ab6","#f1eefd","#e9e3fd"},
+  {"csv","CSV 表格","#227e96","#e5f5f8","#d8eef3"}
+}
+local types = {}
+for _, f in ipairs(formats) do types[f[1]]=f end
+local function text(s,sz,c,w,extra)
+  local style=extra or {}
+  style.font_size, style.color, style.font_weight = sz,c or ink,w or 400
+  return ui.Text{text=s,style=style}
+end
+local function icon(name,sz,color)
+  if name=="logo" then
+    local layers={style={width=sz,height=sz}}
+    for i,c in ipairs({"#143d38","#087a68","#4cb399"}) do
+      layers[i]=ui.Image{icon="logo-"..i,style={position="absolute",width=sz,height=sz,color=c}}
+    end
+    return ui.Div(layers)
+  end
+  return ui.Image{icon=name,style={width=sz,height=sz,color=color or sub}}
+end
+local function doc(ext,size) return icon("file-"..ext,size,types[ext][3]) end
+local function spacer(drag) return ui.Div{style={grow=true,drag=drag}} end
+local function rule() return ui.Div{style={height=1,background=line}} end
+local function vertical() return ui.Div{style={width=1,height=18,background=line}} end
+local function row(style,kids)
+  style.align_items="center"
+  kids.style=style
+  return ui.Row(kids)
+end
+local function col(style,kids)
+  kids.style=style
+  return ui.Column(kids)
+end
+local request
+local function issue(command,arg)
+  request={command,tostring(arg or "")}
+end
+local function button(id,cmd,arg,style,kids,tip)
+  style.align_items="center"
+  style.flex_direction=style.flex_direction or "row"
+  style.hover_background = style.hover_background or hover
+  style.border_radius = style.border_radius or 6
+  kids.id,kids.style,kids.tip=id,style,tip
+  kids.onClick=function() if not style.disabled then issue(cmd,arg) end end
+  return ui.Button(kids)
+end
+local function tool(id,cmd,name,tip,disabled,selected)
+  return button(id,cmd,nil,{width=33,height=32,disabled=disabled,
+    justify_content="center",background=selected and mint or nil},
+    {icon(name,18,disabled and "#bdc9cc" or (selected and green or "#394c50"))},shortcut(tip))
+end
+
+local popup, footer = ui.state(false), ui.state(false)
+local chrome, body, tools = ui.state(false), ui.state(false), ui.state(false)
+local function agent(state,compact)
+  if state=="hidden" then return ui.Div{} end
+  local active=state~="off"
+  local label=({trusted="完全控制",granted="已授权",on="MCP 已开启",off="MCP"})[state]
+  local c=state=="trusted" and "#b4581c" or (active and green or sub)
+  return button("mcp","mcp",nil,{height=31,padding_x=10,gap=6,
+    background=active and (state=="trusted" and "#fff1e2" or mint) or (not compact and "#f3f6f6" or nil)},
+    {icon("plug",15,c), text(label,12.5,c,500)},"MCP 连接与只读权限")
+end
+
+local function header(m)
+  if m.immersive or #m.tabs==0 then return ui.Div{} end
+  local strip={button("home","home",nil,{padding_x=12,gap=7,height=34,
+    background=m.ext=="" and white or nil},{icon("home",17,green),text("首页",13,green,600)},shortcut("首页  ⌘0"))}
+  local count=#m.tabs
+  local selected=1
+  for i,v in ipairs(m.tabs) do if v.selected then selected=i end end
+  if m.mac then table.insert(strip,1,ui.Div{style={width=76,height=33,drag=true}}) end
+  local room=m.width-(m.mac and 386 or 310)
+  local slots=math.max(1,math.floor(room/143))
+  local first=math.max(1,math.min(selected-math.floor((slots-1)/2),count-slots+1))
+  local last=math.min(count,first+slots-1)
+  local w=math.min(207,math.floor((room-(count>slots and 54 or 0))/(last-first+1))-3)
+  if first>1 then
+    table.insert(strip,button("prev","switch",m.tabs[first-1].id,{width=22,height=28,justify_content="center"},
+      {icon("left",15)},"上一个标签"))
+  end
+  for i=first,last do
+    local t=m.tabs[i]
+    local tab=button("tab."..t.id,"switch",t.id,{height=34,width=w,gap=7,padding_x=8,
+      background=t.selected and white or nil,hover_background=t.selected and white or "#e6edec"},
+      {doc(t.ext,17),text(t.name,12.5,t.selected and ink or sub,t.selected and 600 or 400,{width=w-66}),
+       button("close."..t.id,"close",t.id,{width=19,height=20,justify_content="center",hover_background="#e2ebe9"},
+         {icon(t.dirty and "dot" or "close",13,t.dirty and green or sub)},t.dirty and "未保存 · 关闭标签" or "关闭标签")},
+      t.name)
+    tab.menu="tab"
+    tab.key=t.id
+    table.insert(strip,tab)
+  end
+  if last<count then
+    table.insert(strip,button("next","switch",m.tabs[last+1].id,{width=22,height=28,justify_content="center"},
+      {icon("right",15)},"下一个标签"))
+  end
+  table.insert(strip,spacer(true))
+  if m.ext~="" then table.insert(strip,agent(m.mcp,true)) end
+  table.insert(strip,tool("menu","menu","plus","新建文件  ⌘N"))
+  table.insert(strip,tool("open.tab","open","folder","打开文件  ⌘O"))
+  return row({height=43,background="#edf2f2",padding_x=8,gap=3},strip)
+end
+
+local function actions(m)
+  if m.ext=="" or m.immersive then return ui.Div{} end
+  local left={tool("save","save","save","保存  ⌘S"),tool("save_as","save_as","save-as","另存为  ⇧⌘S")}
+  if m.ext~="pdf" then table.insert(left,tool("export","export","export","导出 PDF  ⌘E")) end
+  table.insert(left,vertical())
+  table.insert(left,tool("undo","undo","undo","撤销  ⌘Z",not m.undo))
+  table.insert(left,tool("redo","redo","redo","重做  ⇧⌘Z",not m.redo))
+  return row({height=49,padding_x=11}, {
+    row({gap=3},left), vertical(), spacer(),
+    tool("print","print","print","打印预览  ⌘P"),
+    tool("find","find","search","查找  ⌘F",false,m.finding)
+  })
+end
+
+local function status(m)
+  local s=m.status
+  if not s then return ui.Div{} end
+  local fit=m.ext=="pdf" or m.ext=="docx" or m.ext=="pptx"
+  local function scale(arg,name,tip,active)
+    return button("zoom."..arg,"zoom",arg,{width=29,height=26,justify_content="center",
+      background=active and mint or nil},{icon(name,17,active and green or sub)},shortcut(tip))
+  end
+  local zoom={
+    scale("out","minus","缩小  ⌘−"),
+    button("zoom.reset","zoom","reset",{width=54,height=26,justify_content="center"},
+      {text(s.zoom.."%",12.5,ink,500)},"重置为 100%"),
+    scale("in","plus","放大  ⌘+")
+  }
+  if fit then table.insert(zoom,scale("fit","fit","适应窗口",s.fit)) end
+  local available=m.width-(fit and 203 or 172)
+  local items,tip={},nil
+  if #s.areas==0 then
+    local description=m.ext:upper().."    ·    "..s.state.."      "..s.info
+    table.insert(items,text(description,12.5,sub,400,{width=available}))
+    if utf8.len(description)*13>available then tip=description end
+  else
+    local lines={}
+    for _,a in ipairs(s.areas) do
+      table.insert(lines,a.caption.."    "..a.english.."  "..a.color)
+    end
+    table.insert(lines,shortcut("按住 ⌘ 点击可取消单个选区，Esc 退出多选"))
+    tip=table.concat(lines,"\n")
+    table.insert(items,text(s.state.."   ·   "..#s.areas.." 个选区",12.5,sub,400,{width=138}))
+    local room=available-154
+    for i,a in ipairs(s.areas) do
+      local width=0
+      for _,c in utf8.codes(a.caption) do width=width+(c>127 and 13 or 8) end
+      if width+30+(i<#s.areas and 32 or 0)>room then
+        table.insert(items,text("+"..(#s.areas-i+1),12.5,sub))
+        break
+      end
+      table.insert(items,row({gap=6,width=width+27},{
+        ui.Div{style={width=10,height=10,border_radius=2,background=a.color}},
+        text(a.caption,12.5,ink,400,{width=width+3})
+      }))
+      room=room-width-27
+    end
+  end
+  local details=row({width=available,height=30},items)
+  details.id,details.tip="status.details",tip
+  return row({height=32,padding_x=16,background=white},{details,spacer(),row({gap=3},zoom)})
+end
+
+local function library(m)
+  if m.ext~="" or m.immersive then return ui.Div{} end
+  local w,h=m.width,m.height-(#m.tabs>0 and 43 or 0)
+  local dense=h<680
+  local margin=math.max(math.floor((w-1164)/2),w<940 and 25 or math.floor(w*0.047))
+  local width=w-2*margin
+  local gap=w<1000 and 9 or 13
+  local tile=math.floor((width-5*gap)/6)
+  local tiles={}
+  for i,f in ipairs(formats) do
+    local ext,name,c,bg,over=table.unpack(f)
+    local contents
+    if tile>=163 then
+      contents={doc(ext,34),col({gap=3,width=78},{text(name,14,ink,600),text(ext:upper(),11.5,c,500)})}
+    else
+      contents={doc(ext,26),text(name,13,ink,600)}
+    end
+    table.insert(tiles,button("new."..ext,"new",ext,{width=tile,height=dense and 68 or 85,gap=tile<141 and 6 or 12,
+        background=bg,hover_background=over,justify_content="center",border_radius=10},contents,"新建"..name))
+  end
+  local filters={}
+  for i,v in ipairs({{"clock","最近使用"},{"star","星标文件"},{"book","示例文件"}}) do
+    local active=m.section==i-1
+    table.insert(filters,button("section."..(i-1),"section",i-1,
+       {height=32,padding_x=w<950 and 9 or 13,gap=6,background=active and mint or nil,
+        hover_background=active and "#dcf2e9" or hover},
+       {icon(v[1],16,active and green or sub),text(v[2],13.5,active and green or sub,active and 600 or 400)}))
+  end
+  table.insert(filters,spacer())
+  if m.section==0 and m.filter=="" and #m.files>0 then
+    table.insert(filters,button("clear","clear",nil,{height=28,padding_x=8},{text("清空记录",12,sub)},"只清空最近使用记录"))
+  end
+  table.insert(filters,row({width=math.min(268,math.floor(width*0.30)),height=33,gap=8,padding_x=10,
+    border_width=1,border_color=line,border_radius=7,background="#fbfcfc"},
+    {icon("search",16,hint),ui.Input{id="search",value=m.filter,style={grow=true,height=22},onChange=function(v)issue("search",v)end},
+     m.filter~="" and button("reset","search","",{width=18,height=18,justify_content="center"},{icon("close",13)}) or ui.Div{}}))
+  local list={}
+  local typew=math.floor(width*.17)
+  local sizew=math.floor(width*.14)
+  local rowh=dense and 46 or math.max(52,math.min(63,math.floor((h-406)/6)))
+  local function column(s,w,c,sz) return text(s,sz or 13,c or sub,400,{width=w}) end
+  for _,v in ipairs(m.files) do
+    local example=m.section==2
+    local cmds={}
+    if example then
+      cmds={text("打开副本",12.5,green,500),icon("right",14,green)}
+    else
+      cmds={button("star."..v.id,"star",v.id,{height=29,width=29,justify_content="center"},
+        {icon(v.star and "star-on" or "star",16,v.star and "#d99836" or hint)},v.star and "取消星标" or "添加星标"),
+        button("forget."..v.id,"forget",v.id,{height=29,width=29,justify_content="center"},
+        {icon("close",15,hint)},m.section==0 and "从最近使用移除" or "取消星标")}
+    end
+    local file=button("file."..v.id,example and "example" or "file",example and v.ext or v.id,
+       {height=rowh,padding_x=13,border_radius=6,hover_background="#f4f8f7"},
+       {row({gap=12,grow=true},{doc(v.ext,24),text(v.name,14,v.available and ink or hint,500,{width=width-typew-sizew-164})}),
+        column(v.kind,typew),column(v.size,sizew,v.available and sub or "#bb5b50"),
+        row({width=88,gap=6,justify_content="end"},cmds)},v.name)
+    file.key=v.id
+    file.menu="file"
+    table.insert(list,file)
+    table.insert(list,rule())
+  end
+  if #list==0 then
+    local empty=m.filter~="" and "没有匹配的文件" or (m.section==1 and "在最近使用中点击星标即可收藏文件" or "打开或保存的文件会显示在这里")
+    table.insert(list,row({height=120,gap=9,justify_content="center"},{icon(m.filter~="" and "search" or "folder",21,hint),text(empty,14,sub)}))
+  end
+  local heading=row({height=dense and 58 or 77,gap=11},{
+    m.mac and #m.tabs==0 and ui.Div{style={width=math.max(0,81-margin),height=44,drag=true}} or ui.Div{},
+    icon("logo",34,green),text("轻办",23,ink,700),spacer(true),
+    agent(m.mcp,false),
+    tool("help","help","keyboard","快捷键  ⌘,"),
+    button("open","open",nil,{height=36,padding_x=16,gap=8,border_radius=7,background=green,hover_background="#056452"},
+        {icon("folder",17,white),text("打开文件",14,white,600)},shortcut("打开文件  ⌘O"))})
+  return col({grow=true,padding_x=margin,background=white},{
+    heading,rule(),
+    row({height=dense and 46 or 64,gap=8},{text("新建文件",16,ink,600),spacer(),
+       button("images","images",nil,{height=29,gap=6,padding_x=7},{icon("image",15,sub),text("图片转 PDF",12.5,sub,500)})}),
+    row({gap=gap},tiles),
+    ui.Div{style={height=dense and 16 or 35}},
+    row({gap=5,height=37},filters),
+    ui.Div{style={height=dense and 9 or 15}},
+    row({height=33,background="#f5f8f8",border_radius=5,padding_x=13},
+      {text("文件名",12,sub,500,{grow=true}),column("类型",typew,sub,12),column("大小",sizew,sub,12),ui.Div{style={width=88}}}),
+    col({grow=true,scroll=true,scroll_id="library."..m.section},list),
+    row({height=dense and 32 or 43,justify_content="center",gap=6},
+      {icon("drop",15,hint),text(shortcut("拖入文件，或按 ⌘ O 打开本地文件"),12,hint)})
+  })
+end
+
+local function menu()
+  local p=popup:get()
+  if not p then return ui.Div{} end
+  local m=body:get()
+  local items={}
+  local function add(label,cmd,arg,glyph)
+    table.insert(items,button("context."..cmd,cmd,arg,{height=32,padding_x=9,gap=9},
+      {icon(glyph,15),text(label,13)}))
+  end
+  if p.which=="tab" then
+    for _,t in ipairs(m.tabs) do
+      if t.id==p.id then
+        if not t.selected then add("切换到此标签","switch",t.id,"tabs") end
+        add("保存","save",t.id,"save")
+        add("另存为…","save_as",t.id,"save-as")
+        if t.path then add("复制文件路径","copy_tab",t.id,"copy") end
+        add("关闭标签","close",t.id,"close")
+      end
+    end
+  elseif p.which=="file" then
+    for _,v in ipairs(m.files) do
+      if v.id==p.id then
+        if m.section==2 then add("打开副本","example",v.ext,"folder")
+        else
+          add("打开文件","file",v.id,"folder")
+          add("复制文件路径","copy_file",v.id,"copy")
+          add(v.star and "取消星标" or "添加星标","star",v.id,"star")
+          if m.section==0 then add("从最近使用移除","forget",v.id,"close") end
+        end
+      end
+    end
+  end
+  return button("dismiss","",nil,{position="absolute",left=0,top=0,width=m.width,height=m.height,hover_background="#00000000"},{
+      col({position="absolute",top=math.max(5,math.min(p.y,m.height-32*#items-19)),left=math.min(p.x,m.width-189),
+         background=white,width=181,border_radius=9,border_width=1,border_color=line,shadow=true,padding=5},items)})
+end
+-- Keep transient workspace state separate from permissions and document data.
+local function dialog()
+  local m=body:get()
+  local info=m.dialog
+  if not info then return ui.Div{} end
+  local title=({new="新建文件",help="快捷键",close="保存更改？"})[info.kind]
+  local width=info.kind=="help" and 530 or (info.kind=="close" and 448 or 458)
+  local contents={row({height=32,gap=10},{
+    text(title,19,ink,650), spacer(),
+    tool("dialog.cancel","dialog_cancel","close","取消  Esc")
+  }),ui.Div{style={height=13}}}
+  local function add(node) table.insert(contents,node) end
+  if info.kind=="new" then
+    for _,f in ipairs(formats) do
+      local ext=f[1]
+      add(button("dialog.new."..ext,"dialog_new",ext,{height=46,padding_x=10,gap=13,hover_background=f[4]},
+        {doc(ext,26),text(f[2],14,ink,500),spacer(),text(ext:upper(),12,sub),icon("right",14,hint)}))
+    end
+    add(ui.Div{style={height=8}})
+    add(rule())
+    add(ui.Div{style={height=8}})
+    add(button("dialog.images","dialog_images",nil,{height=41,padding_x=13,gap=16},
+      {icon("image",20,green),text("图片转 PDF",14,green,500),spacer(),icon("right",14,hint)}))
+  elseif info.kind=="help" then
+    local keys={
+      {"打开文件 / 新建","⌘ O   /   ⌘ N"},{"保存 / 另存为","⌘ S   /   ⇧ ⌘ S"},
+      {"导出 PDF / 打印预览","⌘ E   /   ⌘ P"},{"撤销 / 重做","⌘ Z   /   ⇧ ⌘ Z"},
+      {"查找 / 匹配下一项","⌘ F   /   Enter"},{"表格定位 / 跳至数据边缘","⌘ G   /   ⌘ 方向键"},
+      {"放大 / 缩小","⌘ +   /   ⌘ −"},{"首页 / 切换标签","⌘ 0   /   ⌘ 1 – 9"},
+      {"关闭标签 / 退出","⌘ W   /   ⌘ Q"},{"加粗 / 斜体 / 下划线","⌘ B   /   ⌘ I   /   ⌘ U"},
+      {"Markdown 预览 / 编辑","⇧ ⌘ V"},{"全屏放映 / 窗口放映 / 退出","F5   /   ⇧ F5   /   Esc"},
+      {"上一步 / 下一步 / 跳过本页","←   /   →   /   Page Down"},
+      {"讲者窗口 / 隐藏讲者内容","P   /   H"},
+      {"控制条 / 播放或暂停 / 静音","C   /   K   /   M"},
+      {"放映时黑屏或恢复 / 跳到指定页","B   /   页码 + Enter"}
+    }
+    local line_height=math.max(18,math.min(25,math.floor((m.height-216)/#keys)))
+    for _,pair in ipairs(keys) do
+      add(row({height=line_height},{text(pair[1],13,ink),spacer(),text(shortcut(pair[2]),13,sub,500)}))
+    end
+    add(ui.Div{style={height=11}})
+    add(rule())
+    add(ui.Div{style={height=11}})
+    add(text("轻办 GPUI  "..info.version.."     ·     本地离线编辑",13,green,600))
+    add(ui.Div{style={height=6}})
+    add(text("Office 使用简化排版，复杂样式、图表和动画可能无法完整预览。",12,sub))
+    add(text("重要文件建议另存副本。PDF 支持页面整理和便签。",12,sub))
+    if info.media then add(text("媒体播放使用 FFmpeg（LGPLv2.1+），完整包附带源码与许可。",12,sub)) end
+  else
+    add(text(info.name,15,ink,600,{width=width-48}))
+    add(ui.Div{style={height=6}})
+    add(text("此文件有未保存的修改。放弃更改后将无法恢复。",13,sub))
+    add(ui.Div{style={height=26}})
+    add(row({gap=9,height=34},{
+      button("dialog.discard","dialog_discard",nil,{height=34,padding_x=10,hover_background="#fff0ef"},
+        {text("放弃更改",13,"#bf433d",500)}),spacer(),
+      button("dialog.back","dialog_cancel",nil,{height=34,padding_x=17,background="#f5f7f7",hover_background="#e8efed"},
+        {text("取消",13,ink,500)}),
+      button("dialog.save","dialog_save",nil,{height=34,padding_x=22,background=green,hover_background="#056452"},
+        {text("保存",13,white,600)})
+    }))
+  end
+  local card=button("dialog.card","",nil,{flex_direction="column",width=width,padding=23,
+     border_radius=13,shadow=true,background=white,hover_background=white},contents)
+  card.style.align_items="stretch"
+  return button("dialog.overlay","dialog_cancel",nil,{position="absolute",width=m.width,height=m.height,
+    justify_content="center",background="#132a354f",hover_background="#132a354f",border_radius=0},{card})
+end
+
+local function part(name,render) return ui.component{key=name,cache=true,render=render} end
+local app=ui.app{title="轻办",root=col({grow=true},{
+    part("documents",function() return header(chrome:get()) end),
+    part("commands",function() return actions(tools:get()) end),
+    part("library",function() return library(body:get()) end),
+    part("status",function() return status(footer:get()) end),
+    part("context",menu),
+    part("dialog",dialog)
+})}
+function app.present(m,update_tabs,update_tools,update_status,update_body)
+  if update_tabs then chrome:set(m) end
+  if update_tools then tools:set(m) end
+  if update_status then footer:set(m) end
+  if update_body then body:set(m) end
+  if m.modal or m.immersive then popup:set(false) end
+end
+function app.context(which,id,x,y)
+  popup:set({which=which,id=id,x=x,y=y})
+end
+function app.click(id,value)
+  request=nil
+  app.dispatch(id,value)
+  popup:set(false)
+  if request then return request[1],request[2] end
+end
+function app.dismiss() popup:set(false) end
+return app

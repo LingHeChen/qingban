@@ -1,0 +1,78 @@
+{
+  "counts": {
+    "pages": 232,
+    "notes": 37,
+    "hidden": 2,
+    "click_groups": 77,
+    "static_control_previews": 2,
+    "underlay_objects": 641,
+    "effects": 173,
+    "decks": 38,
+    "moved": 864,
+    "links": 19,
+    "empty_templates": 1
+  },
+  "effects": {
+    "Color": 1,
+    "Fly": 17,
+    "Appear": 9,
+    "Motion": 16,
+    "Wipe": 6,
+    "Fade": 97,
+    "Keyframes": 4,
+    "Split": 4,
+    "Transform": 3,
+    "Zoom": 16
+  },
+  "transitions": {
+    "Cut": 168,
+    "Morph": 3,
+    "Airplane": 1,
+    "Wipe": 16,
+    "Fade": 28,
+    "Dissolve": 1,
+    "Diamond": 1,
+    "Wheel": 4,
+    "Bars": 2,
+    "Blinds": 2,
+    "Newsflash": 1,
+    "Strips": 2,
+    "Plus": 1,
+    "Comb": 1,
+    "Push": 1
+  },
+  "fallbacks": {},
+  "authored": {
+    "decks": 9,
+    "pages": 99,
+    "saves_per_file": 2
+  },
+  "render": {
+    "pages": 232,
+    "click_groups": 77,
+    "animated_page_changes": 64,
+    "frames_with_template": 947,
+    "draws_with_template": 52040
+  },
+  "libreoffice": {
+    "decks": 38,
+    "visible_pages": 230,
+    "edits": {
+      "decks": 9,
+      "pdf_pages": 99,
+      "resaved": 9,
+      "cjk_font_checked": true
+    },
+    "visual": {
+      "visible_pages": 230,
+      "raster": [
+        240,
+        144
+      ],
+      "tile": 12,
+      "mean_cell_mae": 2.779114,
+      "median_cell_mae": 1.95081,
+      "max_cell_mae": 19.812008
+    }
+  }
+}

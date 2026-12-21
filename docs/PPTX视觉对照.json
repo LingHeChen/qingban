@@ -1,0 +1,1432 @@
+{
+  "before": {
+    "public35": {
+      "visible_pages": 211,
+      "raster": [
+        240,
+        144
+      ],
+      "tile": 12,
+      "mean_cell_mae": 5.102266,
+      "median_cell_mae": 2.444097,
+      "max_cell_mae": 132.21359
+    },
+    "datawhale3": {
+      "visible_pages": 19,
+      "raster": [
+        240,
+        144
+      ],
+      "tile": 12,
+      "mean_cell_mae": 17.372068,
+      "median_cell_mae": 4.460243,
+      "max_cell_mae": 107.687703
+    }
+  },
+  "after": {
+    "public35": {
+      "visible_pages": 211,
+      "raster": [
+        240,
+        144
+      ],
+      "tile": 12,
+      "mean_cell_mae": 2.50512,
+      "median_cell_mae": 1.930179,
+      "max_cell_mae": 12.282677
+    },
+    "datawhale3": {
+      "visible_pages": 19,
+      "raster": [
+        240,
+        144
+      ],
+      "tile": 12,
+      "mean_cell_mae": 5.821881,
+      "median_cell_mae": 4.460243,
+      "max_cell_mae": 19.812008
+    }
+  },
+  "pages": [
+    {
+      "file": "poi-themes.pptx",
+      "page": 7,
+      "before": 22.709356,
+      "after": 12.282677
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 3,
+      "before": 11.796402,
+      "after": 11.022531
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 1,
+      "before": 11.623592,
+      "after": 10.655363
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 7,
+      "before": 6.696277,
+      "after": 7.751977
+    },
+    {
+      "file": "lo-predefined-table-style.pptx",
+      "page": 1,
+      "before": 7.398476,
+      "after": 7.398476
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 13,
+      "before": 7.872242,
+      "after": 7.221364
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 1,
+      "before": 7.120206,
+      "after": 6.729331
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 26,
+      "before": 47.028154,
+      "after": 5.902874
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 11,
+      "before": 5.309037,
+      "after": 5.814767
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 6,
+      "before": 7.283719,
+      "after": 5.78615
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 16,
+      "before": 6.017361,
+      "after": 5.770255
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 13,
+      "before": 7.720959,
+      "after": 5.762336
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 14,
+      "before": 8.748891,
+      "after": 5.723438
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 12,
+      "before": 6.801495,
+      "after": 5.473717
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 16,
+      "before": 8.903877,
+      "after": 5.403385
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 7,
+      "before": 7.071316,
+      "after": 5.371171
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 12,
+      "before": 5.645833,
+      "after": 5.275251
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 2,
+      "before": 10.930276,
+      "after": 5.221904
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 28,
+      "before": 5.212606,
+      "after": 5.212606
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 24,
+      "before": 5.794136,
+      "after": 5.162336
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 15,
+      "before": 6.620525,
+      "after": 5.084317
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 28,
+      "before": 11.639159,
+      "after": 4.998071
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 11,
+      "before": 5.236439,
+      "after": 4.892718
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 18,
+      "before": 5.50978,
+      "after": 4.768499
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 4,
+      "before": 5.630015,
+      "after": 4.756057
+    },
+    {
+      "file": "lo-subtitle-animation-save.pptx",
+      "page": 1,
+      "before": 5.207784,
+      "after": 4.726505
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 26,
+      "before": 5.571306,
+      "after": 4.659848
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 12,
+      "before": 4.955372,
+      "after": 4.623765
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 16,
+      "before": 5.234095,
+      "after": 4.531674
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 3,
+      "before": 4.974904,
+      "after": 4.512182
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 6,
+      "before": 5.68506,
+      "after": 4.470669
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 22,
+      "before": 4.959684,
+      "after": 4.419898
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 10,
+      "before": 4.686931,
+      "after": 4.354572
+    },
+    {
+      "file": "poi-backgrounds.pptx",
+      "page": 3,
+      "before": 13.496431,
+      "after": 4.339622
+    },
+    {
+      "file": "poi-themes.pptx",
+      "page": 10,
+      "before": 3.339429,
+      "after": 4.252488
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 27,
+      "before": 4.855073,
+      "after": 4.207948
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 8,
+      "before": 5.280488,
+      "after": 4.145766
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 9,
+      "before": 4.685098,
+      "after": 4.08314
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 2,
+      "before": 4.799064,
+      "after": 4.079871
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 18,
+      "before": 4.743383,
+      "after": 4.066802
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 13,
+      "before": 5.065548,
+      "after": 4.058488
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 1,
+      "before": 29.399624,
+      "after": 4.049875
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 7,
+      "before": 5.085291,
+      "after": 3.928308
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 12,
+      "before": 15.735947,
+      "after": 3.913339
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 17,
+      "before": 4.425203,
+      "after": 3.912674
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 6,
+      "before": 4.844985,
+      "after": 3.899306
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 40,
+      "before": 3.870824,
+      "after": 3.870824
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 25,
+      "before": 4.91304,
+      "after": 3.853453
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 5,
+      "before": 4.640721,
+      "after": 3.850174
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 23,
+      "before": 4.803164,
+      "after": 3.834327
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 42,
+      "before": 3.82473,
+      "after": 3.82473
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 14,
+      "before": 4.178858,
+      "after": 3.807629
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 20,
+      "before": 4.538137,
+      "after": 3.80761
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 24,
+      "before": 4.487867,
+      "after": 3.805729
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 21,
+      "before": 4.484404,
+      "after": 3.787288
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 19,
+      "before": 4.431597,
+      "after": 3.765673
+    },
+    {
+      "file": "poi-keyframes.pptx",
+      "page": 15,
+      "before": 20.290287,
+      "after": 3.760841
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 8,
+      "before": 12.953202,
+      "after": 3.711863
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 9,
+      "before": 9.215336,
+      "after": 3.709655
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 5,
+      "before": 3.982764,
+      "after": 3.59918
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 17,
+      "before": 3.586767,
+      "after": 3.586767
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 28,
+      "before": 3.980826,
+      "after": 3.571788
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 10,
+      "before": 4.515133,
+      "after": 3.479176
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 8,
+      "before": 3.72664,
+      "after": 3.432533
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 4,
+      "before": 8.788667,
+      "after": 3.35352
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 19,
+      "before": 3.313609,
+      "after": 3.313609
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 12,
+      "before": 3.302459,
+      "after": 3.302459
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 5,
+      "before": 5.848939,
+      "after": 3.188436
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 27,
+      "before": 3.702459,
+      "after": 3.131308
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 33,
+      "before": 3.31467,
+      "after": 3.085802
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 21,
+      "before": 4.378212,
+      "after": 3.058218
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 9,
+      "before": 5.945399,
+      "after": 3.024971
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 5,
+      "before": 3.161622,
+      "after": 2.985272
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 6,
+      "before": 3.335639,
+      "after": 2.961227
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 5,
+      "before": 2.932321,
+      "after": 2.932321
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 4,
+      "before": 3.086873,
+      "after": 2.910446
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 10,
+      "before": 3.484172,
+      "after": 2.869859
+    },
+    {
+      "file": "poi-backgrounds.pptx",
+      "page": 4,
+      "before": 3.697531,
+      "after": 2.696383
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 3,
+      "before": 46.659076,
+      "after": 2.64863
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 37,
+      "before": 2.672338,
+      "after": 2.637133
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 10,
+      "before": 2.999171,
+      "after": 2.635947
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 4,
+      "before": 3.544435,
+      "after": 2.502373
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 24,
+      "before": 2.484182,
+      "after": 2.484182
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 8,
+      "before": 3.108121,
+      "after": 2.468654
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 1,
+      "before": 3.95543,
+      "after": 2.428781
+    },
+    {
+      "file": "lo-content-placeholder-cases.pptx",
+      "page": 4,
+      "before": 2.411478,
+      "after": 2.411478
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 14,
+      "before": 7.972213,
+      "after": 2.405932
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 27,
+      "before": 2.640905,
+      "after": 2.394618
+    },
+    {
+      "file": "lo-content-placeholder-cases.pptx",
+      "page": 1,
+      "before": 2.349151,
+      "after": 2.349151
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 38,
+      "before": 2.469223,
+      "after": 2.249759
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 35,
+      "before": 4.938281,
+      "after": 2.213262
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 20,
+      "before": 3.247338,
+      "after": 2.192998
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 15,
+      "before": 2.538339,
+      "after": 2.165365
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 24,
+      "before": 3.555179,
+      "after": 2.117911
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 14,
+      "before": 2.518461,
+      "after": 2.115654
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 32,
+      "before": 2.411246,
+      "after": 2.114545
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 2,
+      "before": 2.100473,
+      "after": 2.100473
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 2,
+      "before": 44.69429,
+      "after": 2.09891
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 36,
+      "before": 2.751013,
+      "after": 2.068306
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 26,
+      "before": 2.336198,
+      "after": 2.058941
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 4,
+      "before": 2.042805,
+      "after": 2.042805
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 10,
+      "before": 2.033584,
+      "after": 2.033584
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 2,
+      "before": 1.951784,
+      "after": 1.951784
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 30,
+      "before": 2.040586,
+      "after": 1.949836
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 20,
+      "before": 1.929861,
+      "after": 1.932755
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 16,
+      "before": 2.234115,
+      "after": 1.930179
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 8,
+      "before": 1.873727,
+      "after": 1.90597
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 21,
+      "before": 2.150617,
+      "after": 1.849884
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 18,
+      "before": 2.074817,
+      "after": 1.849132
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 8,
+      "before": 1.968866,
+      "after": 1.838831
+    },
+    {
+      "file": "poi-ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx",
+      "page": 9,
+      "before": 2.187963,
+      "after": 1.81767
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 22,
+      "before": 2.799209,
+      "after": 1.812973
+    },
+    {
+      "file": "lo-master-slides.pptx",
+      "page": 1,
+      "before": 1.812905,
+      "after": 1.812905
+    },
+    {
+      "file": "poi-aascu.org_hbcu_leadershipsummit_cooper_.pptx",
+      "page": 11,
+      "before": 3.325193,
+      "after": 1.806559
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 22,
+      "before": 1.878549,
+      "after": 1.804061
+    },
+    {
+      "file": "poi-themes.pptx",
+      "page": 8,
+      "before": 30.721576,
+      "after": 1.803607
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 7,
+      "before": 2.084095,
+      "after": 1.792718
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 12,
+      "before": 1.769801,
+      "after": 1.789738
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 23,
+      "before": 2.122811,
+      "after": 1.782735
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 39,
+      "before": 2.013677,
+      "after": 1.772724
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 25,
+      "before": 1.902749,
+      "after": 1.757841
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 34,
+      "before": 2.42773,
+      "after": 1.703221
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 1,
+      "before": 1.692785,
+      "after": 1.692785
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 15,
+      "before": 1.762432,
+      "after": 1.678607
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 11,
+      "before": 1.920631,
+      "after": 1.655584
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 4,
+      "before": 1.6125,
+      "after": 1.652623
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 7,
+      "before": 1.914583,
+      "after": 1.649537
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 31,
+      "before": 1.946074,
+      "after": 1.636449
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 19,
+      "before": 1.599074,
+      "after": 1.625386
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 5,
+      "before": 1.582002,
+      "after": 1.624701
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 14,
+      "before": 1.782803,
+      "after": 1.615876
+    },
+    {
+      "file": "lo-content-placeholder-cases.pptx",
+      "page": 3,
+      "before": 1.753337,
+      "after": 1.613002
+    },
+    {
+      "file": "poi-SampleShow.pptx",
+      "page": 2,
+      "before": 2.142014,
+      "after": 1.599942
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 41,
+      "before": 1.820158,
+      "after": 1.595583
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 29,
+      "before": 1.760156,
+      "after": 1.594184
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 3,
+      "before": 1.577373,
+      "after": 1.577373
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 2,
+      "before": 1.554167,
+      "after": 1.573013
+    },
+    {
+      "file": "lo-content-placeholder-cases.pptx",
+      "page": 2,
+      "before": 1.565442,
+      "after": 1.565442
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 45,
+      "before": 2.444097,
+      "after": 1.556597
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 11,
+      "before": 1.691676,
+      "after": 1.52717
+    },
+    {
+      "file": "lo-crop-position.pptx",
+      "page": 1,
+      "before": 1.59076,
+      "after": 1.518943
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 43,
+      "before": 1.778221,
+      "after": 1.516435
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 20,
+      "before": 1.678308,
+      "after": 1.51278
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 9,
+      "before": 1.737722,
+      "after": 1.493499
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 18,
+      "before": 1.421672,
+      "after": 1.488223
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 9,
+      "before": 1.429514,
+      "after": 1.467901
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 7,
+      "before": 1.42501,
+      "after": 1.463667
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 6,
+      "before": 1.427257,
+      "after": 1.427257
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 25,
+      "before": 1.5443,
+      "after": 1.426997
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 19,
+      "before": 1.541435,
+      "after": 1.424132
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 46,
+      "before": 1.414178,
+      "after": 1.414178
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 44,
+      "before": 1.398061,
+      "after": 1.398061
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 10,
+      "before": 1.368789,
+      "after": 1.383401
+    },
+    {
+      "file": "poi-2411-Performance_Up.pptx",
+      "page": 47,
+      "before": 1.382571,
+      "after": 1.382571
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 16,
+      "before": 1.288764,
+      "after": 1.283845
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 3,
+      "before": 1.455353,
+      "after": 1.278964
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 13,
+      "before": 1.256896,
+      "after": 1.277209
+    },
+    {
+      "file": "lo-table-list.pptx",
+      "page": 1,
+      "before": 1.240808,
+      "after": 1.263436
+    },
+    {
+      "file": "poi-themes.pptx",
+      "page": 9,
+      "before": 132.21359,
+      "after": 1.262712
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 11,
+      "before": 1.21467,
+      "after": 1.258092
+    },
+    {
+      "file": "poi-backgrounds.pptx",
+      "page": 2,
+      "before": 18.629215,
+      "after": 1.22662
+    },
+    {
+      "file": "poi-themes.pptx",
+      "page": 5,
+      "before": 1.211159,
+      "after": 1.211159
+    },
+    {
+      "file": "lo-group.pptx",
+      "page": 2,
+      "before": 2.890095,
+      "after": 1.195853
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 6,
+      "before": 1.155546,
+      "after": 1.192554
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 3,
+      "before": 1.208767,
+      "after": 1.167544
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 23,
+      "before": 1.738725,
+      "after": 1.087944
+    },
+    {
+      "file": "poi-placeholder-layout-color.pptx",
+      "page": 1,
+      "before": 1.072569,
+      "after": 1.072569
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 21,
+      "before": 1.013879,
+      "after": 1.050434
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 23,
+      "before": 0.959356,
+      "after": 0.990702
+    },
+    {
+      "file": "poi-themes.pptx",
+      "page": 4,
+      "before": 3.981298,
+      "after": 0.952025
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 15,
+      "before": 0.885311,
+      "after": 0.885311
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 22,
+      "before": 0.868509,
+      "after": 0.868509
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 1,
+      "before": 0.858275,
+      "after": 0.858275
+    },
+    {
+      "file": "poi-themes.pptx",
+      "page": 6,
+      "before": 12.583189,
+      "after": 0.82826
+    },
+    {
+      "file": "poi-themes.pptx",
+      "page": 3,
+      "before": 35.39349,
+      "after": 0.779061
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 14,
+      "before": 0.724769,
+      "after": 0.724769
+    },
+    {
+      "file": "poi-ececapstonespring2012.pptx",
+      "page": 17,
+      "before": 0.615336,
+      "after": 0.615336
+    },
+    {
+      "file": "lo-group.pptx",
+      "page": 1,
+      "before": 1.549566,
+      "after": 0.541464
+    },
+    {
+      "file": "poi-sample.pptx",
+      "page": 1,
+      "before": 1.303993,
+      "after": 0.490509
+    },
+    {
+      "file": "poi-sample.pptx",
+      "page": 2,
+      "before": 0.824421,
+      "after": 0.374653
+    },
+    {
+      "file": "lo-master-bg-color.pptx",
+      "page": 2,
+      "before": 0.333333,
+      "after": 0.333333
+    },
+    {
+      "file": "poi-themes.pptx",
+      "page": 2,
+      "before": 0.842101,
+      "after": 0.316966
+    },
+    {
+      "file": "poi-WithMaster.pptx",
+      "page": 1,
+      "before": 1.355073,
+      "after": 0.314381
+    },
+    {
+      "file": "poi-SampleShow.pptx",
+      "page": 1,
+      "before": 1.06495,
+      "after": 0.309095
+    },
+    {
+      "file": "poi-themes.pptx",
+      "page": 1,
+      "before": 1.07148,
+      "after": 0.305604
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 13,
+      "before": 0.714497,
+      "after": 0.237095
+    },
+    {
+      "file": "poi-ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx",
+      "page": 17,
+      "before": 0.712674,
+      "after": 0.235272
+    },
+    {
+      "file": "poi-WithMaster.pptx",
+      "page": 2,
+      "before": 1.102787,
+      "after": 0.192477
+    },
+    {
+      "file": "lo-picture-placeholder-one-layout.pptx",
+      "page": 1,
+      "before": 0.370312,
+      "after": 0.187355
+    },
+    {
+      "file": "lo-layout-clrmap-override.pptx",
+      "page": 1,
+      "before": 0.093162,
+      "after": 0.154601
+    },
+    {
+      "file": "lo-connector-shape-animations.pptx",
+      "page": 1,
+      "before": 0.132292,
+      "after": 0.132292
+    },
+    {
+      "file": "lo-anim-color-by-rgb.pptx",
+      "page": 1,
+      "before": 0.213156,
+      "after": 0.130864
+    },
+    {
+      "file": "poi-backgrounds.pptx",
+      "page": 1,
+      "before": 2.52283,
+      "after": 0.12825
+    },
+    {
+      "file": "lo-group-rot.pptx",
+      "page": 1,
+      "before": 0.129938,
+      "after": 0.094878
+    },
+    {
+      "file": "lo-animation-zero-values.pptx",
+      "page": 1,
+      "before": 0.388223,
+      "after": 0.081163
+    },
+    {
+      "file": "lo-MorphTransition.pptx",
+      "page": 3,
+      "before": 0.140779,
+      "after": 0.080363
+    },
+    {
+      "file": "lo-MorphTransition.pptx",
+      "page": 2,
+      "before": 0.117371,
+      "after": 0.055912
+    },
+    {
+      "file": "lo-MorphTransition.pptx",
+      "page": 4,
+      "before": 0.097936,
+      "after": 0.037519
+    },
+    {
+      "file": "lo-multiplelayoutfooter.pptx",
+      "page": 1,
+      "before": 0.00735,
+      "after": 0.00735
+    },
+    {
+      "file": "lo-MorphTransition.pptx",
+      "page": 1,
+      "before": 0.0,
+      "after": 0.0
+    },
+    {
+      "file": "lo-airplane-transition.pptx",
+      "page": 1,
+      "before": 0.0,
+      "after": 0.0
+    },
+    {
+      "file": "lo-hidden_group_shape.pptx",
+      "page": 1,
+      "before": 0.0,
+      "after": 0.0
+    },
+    {
+      "file": "lo-layout-own-background.pptx",
+      "page": 1,
+      "before": 0.0,
+      "after": 0.0
+    },
+    {
+      "file": "lo-master-and-eleven-layouts.pptx",
+      "page": 1,
+      "before": 0.0,
+      "after": 0.0
+    },
+    {
+      "file": "lo-master-bg-color.pptx",
+      "page": 1,
+      "before": 0.0,
+      "after": 0.0
+    },
+    {
+      "file": "lo-onemaster-twolayouts.pptx",
+      "page": 1,
+      "before": 0.0,
+      "after": 0.0
+    },
+    {
+      "file": "lo-onemaster-twolayouts.pptx",
+      "page": 2,
+      "before": 0.0,
+      "after": 0.0
+    },
+    {
+      "file": "lo-pres-with-notes.pptx",
+      "page": 1,
+      "before": 0.0,
+      "after": 0.0
+    },
+    {
+      "file": "lo-pres-with-notes.pptx",
+      "page": 2,
+      "before": 0.0,
+      "after": 0.0
+    },
+    {
+      "file": "py-sld-notes.pptx",
+      "page": 1,
+      "before": 0.0,
+      "after": 0.0
+    },
+    {
+      "file": "py-sld-notes.pptx",
+      "page": 2,
+      "before": 0.0,
+      "after": 0.0
+    },
+    {
+      "file": "dw-ch4.pptx",
+      "page": 4,
+      "before": 107.687703,
+      "after": 19.812008
+    },
+    {
+      "file": "dw-ch4.pptx",
+      "page": 3,
+      "before": 104.015451,
+      "after": 18.610677
+    },
+    {
+      "file": "dw-ch4.pptx",
+      "page": 2,
+      "before": 51.038802,
+      "after": 17.322396
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 7,
+      "before": 7.880334,
+      "after": 7.880334
+    },
+    {
+      "file": "dw-ch4.pptx",
+      "page": 1,
+      "before": 19.438744,
+      "after": 6.98206
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 10,
+      "before": 6.921489,
+      "after": 6.921489
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 5,
+      "before": 5.800048,
+      "after": 5.800048
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 2,
+      "before": 5.666088,
+      "after": 5.666088
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 3,
+      "before": 4.746181,
+      "after": 4.746181
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 4,
+      "before": 4.460243,
+      "after": 4.460243
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 9,
+      "before": 4.167892,
+      "after": 4.167892
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 11,
+      "before": 2.512751,
+      "after": 2.512751
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 6,
+      "before": 1.50272,
+      "after": 1.50272
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 13,
+      "before": 1.262413,
+      "after": 1.262413
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 1,
+      "before": 0.90544,
+      "after": 0.90544
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 8,
+      "before": 0.732388,
+      "after": 0.732388
+    },
+    {
+      "file": "dw-roc.pptx",
+      "page": 1,
+      "before": 0.694589,
+      "after": 0.694589
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 14,
+      "before": 0.436227,
+      "after": 0.436227
+    },
+    {
+      "file": "dw-ai-video.pptx",
+      "page": 12,
+      "before": 0.199797,
+      "after": 0.199797
+    }
+  ]
+}
