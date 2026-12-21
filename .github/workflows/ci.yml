@@ -28,6 +28,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test the temporary signing keychain without release credentials
+        run: bash scripts/release/check-keychain.sh
       - name: Set up Rust and Metal
         run: |
           test "$(uname -m)" = arm64

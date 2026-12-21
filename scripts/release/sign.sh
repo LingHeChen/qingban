@@ -1,7 +1,8 @@
 #!/bin/bash
 # This script runs only in the tag-protected environment on a fresh hosted Mac.
 # Never import the certificate into the user's login keychain.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "::error::Signing failed at ${BASH_SOURCE[0]##*/} line $LINENO" >&2' ERR
 set +x
 umask 077
 cd "$(dirname "$0")/../.."
@@ -14,33 +15,20 @@ case "${1:-}" in
   dmg) image="dist/$(python3 scripts/release/package.py filename)"; [[ -f $image && ! -L $image ]] ;;
   *) echo "usage: $0 app|dmg" >&2; exit 2 ;;
 esac
-stage=$(mktemp -d "$RUNNER_TEMP/qb-sign.XXXXXXXX")
-chain="$stage/release.keychain-db"
-cleanup() {
-  security delete-keychain "$chain" 2>/dev/null || true
-  rm -rf "$stage"
-}
-trap cleanup EXIT
-trap 'exit 1' INT TERM
-pass=$(openssl rand -hex 32)
-printf '%s' "$MACOS_P12_BASE64" | /usr/bin/base64 -D > "$stage/app.p12"
-unset MACOS_P12_BASE64
-security create-keychain -p "$pass" "$chain"
-security set-keychain-settings -lut 900 "$chain"
-security unlock-keychain -p "$pass" "$chain"
-security import "$stage/app.p12" -k "$chain" -P "$MACOS_P12_PASSWORD" -T /usr/bin/codesign >/dev/null
-unset MACOS_P12_PASSWORD
-rm "$stage/app.p12"
-security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$chain" >/dev/null
-unset pass
-identity=$(security find-identity -v -p codesigning "$chain" | \
+source scripts/release/keychain.sh
+install_signing_keychain
+signing_step 'Resolve the valid Developer ID Application for the expected team'
+identity=$(/usr/bin/security find-identity -v -p codesigning "$sign_chain" | \
   awk -v team="($MACOS_TEAM_ID)" '/"Developer ID Application: / && index($0,team) {print $2}')
 if [[ ! $identity =~ ^[0-9A-F]{40}$ ]]; then
   echo "Expected one valid Developer ID Application identity for the release team." >&2
   exit 1
 fi
+signing_step 'Verify identity visibility in the default search list'
+/usr/bin/security find-identity -v -p codesigning | grep -F "$identity" >/dev/null
 sign() {
-  codesign --force --timestamp --keychain "$chain" --sign "$identity" "$@"
+  signing_step "Timestamp and sign ${!#}"
+  sign_with_keychain "$identity" --timestamp "$@"
 }
 if [[ $1 == app ]]; then
   app='dist/轻办 GPUI.app'
@@ -48,8 +36,10 @@ if [[ $1 == app ]]; then
     [[ -L $lib ]] || sign --options runtime "$lib"
   done
   sign --options runtime "$app"
-  codesign --verify --strict --deep "$app"
+  signing_step 'Verify signature'
+  /usr/bin/codesign --verify --strict --deep "$app"
 else
   sign --identifier local.qingban.gpui.dmg "$image"
-  codesign --verify --strict "$image"
+  signing_step 'Verify signature'
+  /usr/bin/codesign --verify --strict "$image"
 fi
