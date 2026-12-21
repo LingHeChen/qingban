@@ -21,6 +21,7 @@ jobs:
     uses: ./.github/workflows/luau.yml
 
   build:
+    name: macOS · Build and test
     if: github.repository == 'LingHeChen/qingban' && github.ref_type == 'tag'
     runs-on: macos-15
     timeout-minutes: 100
@@ -68,6 +69,7 @@ jobs:
           retention-days: 2
 
   sign:
+    name: macOS · Developer ID and Apple notarization
     needs: [build, scripts]
     runs-on: macos-15
     timeout-minutes: 95

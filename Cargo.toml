@@ -21,7 +21,8 @@ dev-ui = []
 [dependencies]
 qingban = { package = "qingban-engine", path = "engine" }
 mlua = { version = "=0.12.3", features = ["luau", "error-send", "serde"] }
-gpui = "=0.2.2"
+# Our .rc includes the DPI-aware app manifest. GPUI must not add another RT_MANIFEST 1.
+gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "wayland", "x11"] }
 anyhow = "1"
 async-channel = "2.5"
 url = "2"

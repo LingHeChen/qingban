@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   windows:
+    name: x64 · MSVC
     runs-on: windows-2025
     timeout-minutes: 60
     env:

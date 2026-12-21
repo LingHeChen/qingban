@@ -18,9 +18,11 @@ jobs:
     uses: ./.github/workflows/luau.yml
 
   windows:
+    name: Windows
     uses: ./.github/workflows/windows.yml
 
-  test:
+  macos:
+    name: macOS 15 · Apple Silicon
     runs-on: macos-15
     timeout-minutes: 50
     env:
