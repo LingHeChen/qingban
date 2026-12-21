@@ -5,6 +5,7 @@ No self-hosted Actions runner, long-lived agent or Apple credentials in GitHub
 are required in relay mode. Nothing downloaded here is executed.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import tempfile
 import time
 
 import package as pkg
+import windows_package as windows
 
 REPO = "LingHeChen/qingban"
 
@@ -86,20 +88,29 @@ def download_release(run, destination):
     pkg.check(not release["draft"] and not release["prerelease"] and release["tag_name"] == tag,
               "需要对应标签的正式发布")
     filename = pkg.filename()
-    files = (filename, filename + ".sha256")
+    names = (filename, *windows.names())
+    files = [name + suffix for name in names for suffix in ("", ".sha256")]
+    published = {asset["name"]: asset["digest"] for asset in release["assets"]}
+    pkg.check(set(published) == set(files), "正式发布应包含三个安装包及三个校验文件")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         work = Path(tmp) / "public"
-        pkg.run("gh", "release", "download", tag, "-R", REPO, "-D", work,
-                "--pattern", files[0], "--pattern", files[1])
-        pkg.run("gh", "run", "download", str(run["id"]), "-R", REPO,
-                "-n", f"release-{run['run_attempt']}", "-D", Path(tmp) / "built")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            public_files = pool.submit(pkg.run, "gh", "release", "download", tag,
+                                       "-R", REPO, "-D", work)
+            built_files = pool.submit(pkg.run, "gh", "run", "download", str(run["id"]),
+                                      "-R", REPO, "-n", f"delivery-{run['run_attempt']}",
+                                      "-D", Path(tmp) / "built")
+            public_files.result()
+            built_files.result()
         for name in files:
             public = work / name
             built = Path(tmp) / "built" / name
             pkg.check(public.is_file() and not public.is_symlink() and built.is_file()
-                      and not built.is_symlink() and pkg.checksum(public) == pkg.checksum(built),
+                      and not built.is_symlink() and pkg.checksum(public) == pkg.checksum(built)
+                      and published[name] == "sha256:" + pkg.checksum(public),
                       f"公开文件与发布任务产物不同 {name}")
+        windows.verify(work)
         image = work / filename
         digest = pkg.checksum(image)
         pkg.check((work / files[1]).read_text() == f"{digest}  {filename}\n", "DMG 校验值不符")
@@ -108,13 +119,14 @@ def download_release(run, destination):
         pkg.run("spctl", "--assess", "--type", "open", "--context", "context:primary-signature", "-vv", image)
         pkg.check(not destination.exists(), f"交付目录已存在 {destination}")
         work.rename(destination)
-        print(f"交付文件 {destination / filename}  SHA-256 {digest}", flush=True)
+        for name in names:
+            print(f"交付文件 {destination / name}  SHA-256 {pkg.checksum(destination / name)}", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", default=os.environ.get("NOTARY_PROFILE"))
-    parser.add_argument("--download", type=Path, help="发布成功后复核公开文件并保存到新目录")
+    parser.add_argument("--download", type=Path, help="发布成功后复核两个平台的公开文件并保存到新目录")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--run", type=int, help="已开始的 GitHub Actions 运行编号")
     group.add_argument("--tag", action="store_true", help="发布当前 main 的 Cargo 版本")

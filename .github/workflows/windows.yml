@@ -2,7 +2,19 @@ name: Windows x64
 
 on:
   workflow_call:
+    inputs:
+      package:
+        type: boolean
+        default: false
+    outputs:
+      artifact:
+        value: ${{ jobs.windows.outputs.artifact }}
   workflow_dispatch:
+    inputs:
+      package:
+        type: boolean
+        description: 'Build and smoke-test both x64 packages'
+        default: true
 
 permissions:
   contents: read
@@ -33,6 +45,8 @@ jobs:
 
   windows:
     needs: media
+    outputs:
+      artifact: ${{ steps.packages.outputs.artifact-id }}
     name: x64 · MSVC
     runs-on: windows-2025
     timeout-minutes: 60
@@ -76,3 +90,33 @@ jobs:
           python -B scripts/check_mcp.py offline --binary "$env:QINGBAN_MCP_BINARY"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --workspace --features "dev-ui,media-ffmpeg,qingban-engine/analysis,qingban-engine/mcp" mcp_real_child_process -- --ignored --test-threads=1
+      - name: Build optimized Windows x64 with the static MSVC runtime
+        if: inputs.package
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --locked --profile compact --target x86_64-pc-windows-msvc --features media-ffmpeg
+      - name: Build the portable ZIP and per-user installer
+        if: inputs.package
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'nsis.zip'
+          curl.exe -fsSL --proto '=https' --retry 3 -o $zip https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8') {
+            throw 'Unexpected NSIS checksum'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP
+          $nsis = Join-Path $env:RUNNER_TEMP 'nsis-3.13/makensis.exe'
+          python -B scripts/release/windows_package.py --makensis $nsis --binary target/x86_64-pc-windows-msvc/compact/qingban-gpui.exe
+      - name: Start the app, verify MCP and test install, reinstall and uninstall
+        if: inputs.package
+        run: python -B scripts/release/windows_smoke.py
+      - name: Transfer verified installer, portable ZIP and SHA-256 files
+        if: inputs.package
+        id: packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-${{ github.run_attempt }}
+          path: dist/Qingban-*-windows-x64*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

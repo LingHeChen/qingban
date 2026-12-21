@@ -8,6 +8,15 @@
 
 使用 Apple 芯片和 macOS 13 或更高版本的 Mac 可下载 `Qingban-版本号-macOS-arm64.dmg`。打开映像，将「轻办」拖到「应用程序」文件夹，再推出映像。应用内含 Luau 和文档引擎，无需另装脚本运行时。新旧应用的显示名称相同。需要保留旧版时，请先给旧的「轻办.app」改名或在复制时选择保留两者。设置和最近文件列表仍各自保存。
 
+## 在 Windows 上安装
+
+Windows 10 / 11 x64 有两种下载方式，均未签名，系统可能显示「未知发布者」。请核对下载来源和同名的 `.sha256` 文件。
+
+- 安装版 `Qingban-版本号-windows-x64-setup.exe` 只为当前用户安装，不修改文件的默认打开方式。可从开始菜单启动「轻办」，在系统设置中卸载。
+- 免安装版 `Qingban-版本号-windows-x64.zip` 需要先完整解压，再打开 `Qingban.exe`。请保留同一目录中的 PDFium 和媒体 DLL。
+
+两种方式使用相同的可执行文件，设置保存在 `%LOCALAPPDATA%\QingbanGPUI`。如果同时保留原版，请按安装路径区分。新版请从下载页更新。
+
 ## 从源码试用
 
 [运行检查](https://github.com/LingHeChen/qingban/actions/workflows/ci.yml) · [发布流程](docs/发布.md) · [MITNC-1.0](LICENSE)
@@ -107,7 +116,7 @@ return qb.read(region)
 
 ## 从源码运行
 
-仓库包含编译需要的文档引擎、Luau 组件运行时、原生桥接代码、模板和测试。只需克隆这一份仓库。macOS 请安装 Rust 1.97、Xcode 和 Metal 工具链。Windows 目前只做过交叉编译检查，没有实机安装包。尚未提供 Linux 文档后端。
+仓库包含编译需要的文档引擎、Luau 组件运行时、原生桥接代码、模板和测试。只需克隆这一份仓库。macOS 请安装 Rust 1.97、Xcode 和 Metal 工具链。Windows x64 需要 Rust MSVC 工具链、Visual Studio C++ 构建工具和 Windows SDK。尚未提供 Linux 文档后端。
 
 | 目录 | 作用 |
 | --- | --- |
@@ -130,6 +139,14 @@ cargo run --locked --release -p qingban-engine --features analysis --bin qingban
 
 ## 打包
 
+### Windows
+
+[Windows 流程](.github/workflows/windows.yml) 可手动运行。在 `package` 选项打开时，流程会产出安装版、免安装版及对应 SHA-256 文件，并在临时 Windows 环境验证。发布标签触发的流程会等待两个平台都通过验证。
+
+Ubuntu 构建机使用 `scripts/build_ffmpeg_windows.sh` 从固定版本源码构建 Windows x64 动态库，依赖 `gcc-mingw-w64-x86-64-win32`。在 Windows 上将 `var/windows-media` 中的 6 个 DLL 复制到程序和测试程序旁。运行 `python scripts/release/pdfium.py target/debug/deps target/debug` 放置已校验的 PDFium，再用 `cargo run --locked --features media-ffmpeg` 启动。完整的打包参数和安装验证见[发布文档](docs/发布.md)。
+
+### macOS
+
 ```bash
 # 无需外部 FFmpeg 的基础包，仍有 MCP
 scripts/bundle.sh
@@ -151,7 +168,7 @@ scripts/bundle.sh --media
 scripts/archive.sh
 ```
 
-媒体版动态链接 FFmpeg，保留源码校验值、许可证和对应的构建脚本。`QB_FFMPEG_ARCHIVE` 可指向已有的同版源码 tar.xz。默认打包脚本从源码目录生成。小 ZIP 只放运行所需的应用，完整 ZIP 在应用旁附带源码和校验文件。两份 ZIP 的应用内容相同。**对外转交媒体版请使用含源码的完整包**。在 `dist/sizes.json` 中可查询实际字节数。
+媒体版动态链接 FFmpeg，保留源码校验值、许可证和对应的构建脚本。`QB_FFMPEG_ARCHIVE` 可指向已有的同版源码 tar.xz。默认打包脚本从源码目录生成。本地生成的 macOS 小 ZIP 只放运行所需的应用，完整 ZIP 在应用旁附带源码和校验文件。两份 ZIP 的应用内容相同。**对外转交媒体版请使用含源码的完整包**。在 `dist/sizes.json` 中可查询实际字节数。
 
 [Lua 5.4 基线的验证记录](docs/验证.md) 包括独立复算、原生窗口操作、包体对比和已知限制。
 
