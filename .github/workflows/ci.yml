@@ -3,7 +3,7 @@ name: macOS checks
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, experiment/luau]
   workflow_dispatch:
 
 permissions:
@@ -14,6 +14,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Luau scripts with the same compiler version as mlua
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fLsS --proto '=https' --retry 3 -o luau.zip \
+            https://github.com/luau-lang/luau/releases/download/0.748/luau-ubuntu.zip
+          echo 'e6905c04dbccaeff54ca4986b0017f125db5aa301bcb34d0446355cbfee5bc83  luau.zip' | sha256sum -c -
+          unzip -q luau.zip luau-analyze
+          chmod +x luau-analyze
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/luau-analyze" ui/*.luau ui/ui/*.luau engine/src/analysis/*.luau engine/examples/analysis/*.luau
+
   test:
     runs-on: macos-15
     timeout-minutes: 50

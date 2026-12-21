@@ -119,7 +119,8 @@ if __name__ == "__main__":
     parser.add_argument("--report", type=Path)
     parser.add_argument("--rows", type=int, default=300000)
     options = parser.parse_args()
-    if not 300000 <= options.rows <= 1048575:
-        parser.error("分页回归需要 300000 至 1048575 行数据")
+    minimum = 50000 if options.runner and not options.engine else 300000
+    if not minimum <= options.rows <= 1048575:
+        parser.error(f"此组测试需要 {minimum} 至 1048575 行数据")
     with tempfile.TemporaryDirectory(prefix="qingban-gpui-") as temporary:
         check(Path(temporary), options)

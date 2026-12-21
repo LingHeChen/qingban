@@ -1,6 +1,19 @@
+#[path = "engine/compile_luau.rs"]
+mod compile_luau;
+
 use std::{env, path::PathBuf};
 
 fn main() {
+    for source in [
+        "ui/ui/reactivity.luau",
+        "ui/ui/snapshot.luau",
+        "ui/ui/router.luau",
+        "ui/native-ui.luau",
+        "ui/ui.luau",
+        "ui/workspace.luau",
+    ] {
+        compile_luau::compile(source);
+    }
     println!("cargo:rerun-if-env-changed=QB_FFMPEG_DIR");
     if env::var_os("CARGO_FEATURE_MEDIA_FFMPEG").is_some()
         && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")

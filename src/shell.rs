@@ -1,9 +1,12 @@
-//! Lua controls the chrome. Reuse the project's reactive component/transaction
+//! Luau controls the chrome. Reuse the project's reactive component/transaction
 //! runtime and keep the host extensible for native document surfaces.
 use crate::editor::workspace::Model;
-use mlua::{Function, Lua, LuaSerdeExt, StdLib, Table};
+use mlua::{Function, Lua, LuaSerdeExt, StdLib, Table, chunk::ChunkMode};
 use serde::Deserialize;
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::HashMap,
+    rc::{Rc, Weak},
+};
 
 #[derive(Default, Debug, Deserialize)]
 #[serde(default)]
@@ -66,51 +69,146 @@ impl Node {
     }
 }
 
-// Keeping the source table alive rules out pointer reuse while a snapshot is cached.
-type Cache = HashMap<usize, (Table, Rc<Node>)>;
-fn read_node(
-    lua: &Lua,
-    t: Table,
-    prev: &Cache,
-    next: &mut Cache,
-    depth: usize,
-) -> mlua::Result<Rc<Node>> {
+// Pin the table to prevent pointer reuse. The weak reference keeps descendants
+// discoverable when an unchanged parent short-circuits a whole traversal.
+type Cache = HashMap<usize, (Table, Weak<Node>)>;
+fn read_node(lua: &Lua, t: Table, cache: &mut Cache, depth: usize) -> mlua::Result<Rc<Node>> {
     if depth > 64 {
         return Err(mlua::Error::runtime("界面组件嵌套过深"));
     }
     let key = t.to_pointer() as usize;
-    let n = if let Some((_, node)) = prev.get(&key) {
-        node.clone()
-    } else {
-        let children = t
-            .clone()
-            .sequence_values::<Table>()
-            .map(|item| read_node(lua, item?, prev, next, depth + 1))
-            .collect::<mlua::Result<_>>()?;
-        let string = |field| -> mlua::Result<String> {
-            Ok(t.get::<Option<String>>(field)?.unwrap_or_default())
-        };
-        Rc::new(Node {
-            component: t
-                .get::<Option<Table>>("__component_keys")?
-                .map(|keys| keys.get(1))
-                .transpose()?,
-            kind: string("kind")?,
-            id: string("id")?,
-            text: string("text")?,
-            icon: string("icon")?,
-            menu: string("menu")?,
-            key: t.get::<Option<usize>>("key")?.unwrap_or_default(),
-            tip: string("tip")?,
-            style: match t.get::<Option<Table>>("style")? {
-                Some(s) => lua.from_value(mlua::Value::Table(s))?,
-                None => Style::default(),
-            },
-            children,
-        })
+    if let Some((_, node)) = cache.get(&key)
+        && let Some(node) = node.upgrade()
+    {
+        return Ok(node);
+    }
+    let children = t
+        .clone()
+        .sequence_values::<Table>()
+        .map(|item| read_node(lua, item?, cache, depth + 1))
+        .collect::<mlua::Result<_>>()?;
+    let string = |field| -> mlua::Result<String> {
+        Ok(t.raw_get::<Option<String>>(field)?.unwrap_or_default())
     };
-    next.insert(key, (t, n.clone()));
+    let n = Rc::new(Node {
+        component: t
+            .raw_get::<Option<Table>>("__component_keys")?
+            .map(|keys| keys.raw_get(1))
+            .transpose()?,
+        kind: string("kind")?,
+        id: string("id")?,
+        text: string("text")?,
+        icon: string("icon")?,
+        menu: string("menu")?,
+        key: t.raw_get::<Option<usize>>("key")?.unwrap_or_default(),
+        tip: string("tip")?,
+        style: match t.raw_get::<Option<Table>>("style")? {
+            Some(s) => lua.from_value(mlua::Value::Table(s))?,
+            None => Style::default(),
+        },
+        children,
+    });
+    cache.insert(key, (t, Rc::downgrade(&n)));
     Ok(n)
+}
+
+macro_rules! embedded {
+    ($file:literal) => {
+        include_bytes!(concat!(env!("OUT_DIR"), "/ui/", $file, ".luauc")).as_slice()
+    };
+}
+
+/// Install an explicit, immutable module map. Neither open documents nor the
+/// process working directory participate in resolving a Luau import.
+fn workspace_env(lua: &Lua) -> mlua::Result<Table> {
+    let env = lua.create_table()?;
+    let globals = lua.globals();
+    for key in [
+        "assert",
+        "error",
+        "ipairs",
+        "pairs",
+        "next",
+        "select",
+        "tostring",
+        "tonumber",
+        "type",
+        "typeof",
+        "pcall",
+        "rawequal",
+        "setmetatable",
+        "math",
+        "string",
+        "table",
+        "utf8",
+    ] {
+        env.raw_set(key, globals.get::<mlua::Value>(key)?)?;
+    }
+    let modules = lua.create_table()?;
+    let loaded = modules.clone();
+    env.raw_set(
+        "require",
+        lua.create_function(move |_, path: String| {
+            let value = loaded.raw_get::<mlua::Value>(path.as_str())?;
+            if value.is_nil() {
+                return Err(mlua::Error::runtime(format!("未注册的界面模块 {path}")));
+            }
+            Ok(value)
+        })?,
+    )?;
+    // Luau pre-resolves imports from the thread globals, even for a chunk
+    // with a custom environment. Give both paths the same whitelist before
+    // sandbox() freezes it. In particular, never resolve a filesystem require.
+    lua.set_globals(env.clone())?;
+    lua.sandbox(true)?;
+    let validate = lua.create_function(|lua, root: Table| {
+        read_node(lua, root, &mut Cache::new(), 0).map(|_| ())
+    })?;
+    // Dependencies precede their users. The module table belongs to this VM,
+    // so failed hot reloads cannot change the active component graph.
+    for (name, bytes) in [
+        ("./ui/reactivity", embedded!("ui/reactivity")),
+        ("./ui/snapshot", embedded!("ui/snapshot")),
+        ("./ui/router", embedded!("ui/router")),
+        ("./native-ui", embedded!("native-ui")),
+        ("./ui", embedded!("ui")),
+    ] {
+        let module = lua
+            .load(bytes)
+            .set_mode(ChunkMode::Binary)
+            .set_environment(env.clone())
+            .set_name(format!("@ui/{}.luau", &name[2..]))
+            .call::<mlua::Value>(&validate)?;
+        modules.raw_set(name, module)?;
+    }
+    modules.set_readonly(true);
+    // Use the sandbox's read-through environment for the workspace entry
+    // point. FASTCALL assumes the full builtin set, so disable it here for
+    // both embedded and edited source. The framework retains its own env.
+    let entry = lua.globals();
+    entry.set_readonly(true);
+    entry.set_safeenv(false);
+    Ok(entry)
+}
+
+// Only our compiler can construct this value. Never deserialize bytecode
+// from the workspace file, a workbook or an MCP request.
+pub(crate) struct WorkspaceEdit(Vec<u8>);
+
+#[cfg(any(feature = "dev-ui", test))]
+impl WorkspaceEdit {
+    pub(crate) const MAX_BYTES: usize = 1024 * 1024;
+
+    pub(crate) fn compile(text: &str) -> mlua::Result<Self> {
+        if text.len() > Self::MAX_BYTES {
+            return Err(mlua::Error::runtime("工作区脚本超过 1 MiB"));
+        }
+        mlua::chunk::Compiler::new()
+            .set_optimization_level(1)
+            .set_debug_level(1)
+            .compile(text.trim_start_matches('\u{feff}'))
+            .map(Self)
+    }
 }
 
 pub struct Shell {
@@ -121,69 +219,39 @@ pub struct Shell {
     root: Rc<Node>,
     ticks: Rc<std::cell::Cell<u32>>,
 }
-const DEFAULT_UI: &str = include_str!("../ui/workspace.lua");
+
 impl Shell {
     pub fn new() -> mlua::Result<Self> {
-        Self::load(DEFAULT_UI)
+        Self::load(None)
     }
-    fn load(source: &str) -> mlua::Result<Self> {
+    fn load(edit: Option<&WorkspaceEdit>) -> mlua::Result<Self> {
         let lua = Lua::new_with(
-            StdLib::TABLE | StdLib::MATH | StdLib::STRING | StdLib::UTF8 | StdLib::PACKAGE,
+            StdLib::TABLE | StdLib::MATH | StdLib::STRING | StdLib::UTF8,
             mlua::LuaOptions::default(),
         )?;
-        // Load the reusable Lua components from the binary. This workspace has
-        // its own GPUI renderer and needs no demo windows or file loaders.
-        let package = lua.globals().get::<Table>("package")?;
-        let preload = package.get::<Table>("preload")?;
-        for (name, module) in [
-            ("native-ui", include_str!("../ui/native-ui.lua")),
-            ("ui", include_str!("../ui/ui.lua")),
-            ("ui.reactivity", include_str!("../ui/ui/reactivity.lua")),
-            ("ui.router", include_str!("../ui/ui/router.lua")),
-            ("ui.snapshot", include_str!("../ui/ui/snapshot.lua")),
-        ] {
-            preload.set(name, lua.load(module).set_name(name).into_function()?)?;
-        }
-        lua.globals().set(
-            "_validate_ui",
-            lua.create_function(|lua, root: Table| {
-                read_node(lua, root, &Cache::new(), &mut Cache::new(), 0).map(|_| ())
-            })?,
-        )?;
-        // Only the preloaded framework modules are needed by the workspace.
-        // Never resolve a module relative to an opened document or the CWD.
-        let globals = lua.globals();
-        globals.set(
-            "shortcut_label",
-            lua.create_function(|_, text: String| {
-                Ok(crate::editor::workspace::shortcut_label(&text))
-            })?,
-        )?;
-        let loaders = package.get::<Table>("searchers")?;
-        for index in 2..=loaders.raw_len() {
-            loaders.raw_set(index, mlua::Value::Nil)?;
-        }
-        for key in ["loadfile", "dofile", "load", "package"] {
-            globals.set(key, mlua::Value::Nil)?;
-        }
         lua.set_memory_limit(64 * 1024 * 1024)?;
         let ticks = Rc::new(std::cell::Cell::new(0_u32));
         let budget = ticks.clone();
-        lua.set_hook(
-            mlua::HookTriggers::new().every_nth_instruction(10_000),
-            move |_, _| {
-                budget.set(budget.get() + 1);
-                if budget.get() > 1000 {
-                    return Err(mlua::Error::runtime("界面脚本运行超限"));
-                }
-                Ok(mlua::VmState::Continue)
-            },
-        )?;
+        lua.set_interrupt(move |_| {
+            // An interrupt is a VM safepoint (call or loop backedge).
+            let n = budget.get();
+            if n >= 500_000 {
+                return Err(mlua::Error::runtime("界面脚本运行超限"));
+            }
+            budget.set(n + 1);
+            Ok(mlua::VmState::Continue)
+        });
+        let env = workspace_env(&lua)?;
+        let shortcut = lua.create_function(|_, text: String| {
+            Ok(crate::editor::workspace::shortcut_label(&text))
+        })?;
+        let bytes = edit.map_or(embedded!("workspace"), |edit| edit.0.as_slice());
         let app = lua
-            .load(source)
-            .set_mode(mlua::chunk::ChunkMode::Text)
-            .set_name("workspace.lua")
-            .eval::<Table>()?;
+            .load(bytes)
+            .set_mode(ChunkMode::Binary)
+            .set_name("@ui/workspace.luau")
+            .set_environment(env)
+            .call::<Table>(shortcut)?;
         for name in [
             "begin", "present", "snapshot", "advance", "finish", "click", "context", "dismiss",
             "rollback", "dispose",
@@ -199,11 +267,19 @@ impl Shell {
             ticks,
         })
     }
-    #[cfg(any(feature = "dev-ui", test))]
+    #[cfg(test)]
     pub(crate) fn reload(&mut self, source: &str, model: &Model) -> mlua::Result<()> {
+        self.reload_compiled(&WorkspaceEdit::compile(source)?, model)
+    }
+    #[cfg(any(feature = "dev-ui", test))]
+    pub(crate) fn reload_compiled(
+        &mut self,
+        edit: &WorkspaceEdit,
+        model: &Model,
+    ) -> mlua::Result<()> {
         // Validate in a new state. Never call into the document model or
         // replace the active handlers until its first frame succeeds.
-        let mut next = Self::load(source)?;
+        let mut next = Self::load(Some(edit))?;
         let root = next.present(model.clone())?;
         if ![
             "documents",
@@ -234,17 +310,17 @@ impl Shell {
             let out = update(self)?;
             for _ in 0..8 {
                 let snapshot = self.func("snapshot")?.call::<Table>(())?;
-                let mut next = Cache::new();
-                let root = read_node(&self.lua, snapshot, &self.cache, &mut next, 0)?;
+                let root = read_node(&self.lua, snapshot, &mut self.cache, 0)?;
                 if !self.func("advance")?.call::<bool>(())? {
                     self.func("finish")?.call::<()>(())?;
                     self.root = root;
-                    self.cache = next;
                     return Ok(out);
                 }
             }
             Err(mlua::Error::runtime("界面生命周期未稳定"))
         })();
+        // Drop obsolete or rejected tables only after committing the root.
+        self.cache.retain(|_, (_, node)| node.strong_count() != 0);
         if result.is_err() {
             self.ticks.set(0);
             self.func("rollback")?.call::<()>(())?;

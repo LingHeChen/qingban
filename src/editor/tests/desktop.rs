@@ -18,7 +18,7 @@ fn count_text(frame: &DocumentFrame, label: &str) -> usize {
 }
 
 #[test]
-fn every_kind_can_be_created_by_lua_saved_and_read_by_the_engine() {
+fn every_kind_can_be_created_by_luau_saved_and_read_by_the_engine() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::new();
     h.size = vec2(830., 555.);
@@ -51,7 +51,7 @@ fn every_kind_can_be_created_by_lua_saved_and_read_by_the_engine() {
 }
 
 #[test]
-fn lua_reuses_unmodified_chrome_but_rebinds_current_actions() {
+fn luau_reuses_unmodified_chrome_but_rebinds_current_actions() {
     let mut h = Harness::new();
     h.run(Command::Example(Kind::Sheet));
     let (mut shell, first) = h.shell();
@@ -178,7 +178,7 @@ fn stale_file_sizes_and_shifted_indexes_cannot_retarget_a_context_action() {
 
 #[cfg(feature = "mcp")]
 #[test]
-fn lua_dialog_commands_have_no_authority_in_mcp_settings() {
+fn luau_dialog_commands_have_no_authority_in_mcp_settings() {
     let mut h = Harness::new();
     h.activate("mcp");
     for cmd in [
@@ -205,19 +205,36 @@ fn hot_reload_preserves_document_history_and_rejects_invalid_replacements() {
     let (mut shell, root) = h.shell();
     assert!(root.find("home").is_some());
     let model = h.app.model(1160, 774);
-    let source = include_str!("../../../ui/workspace.lua");
+    let source = include_str!("../../../ui/workspace.luau");
     let changed = source.replace("text(\"首页\",13", "text(\"主页\",13");
     assert_ne!(source, changed);
+    let changed = format!(
+        r#"
+        local version: number = 1
+        version += 1
+        assert(version == 2 and require('./native-ui') == require('./ui'))
+        assert(io == nil and os == nil and debug == nil and package == nil)
+        assert(_G == nil and getfenv == nil and setfenv == nil and loadstring == nil)
+        assert(rawset == nil and getmetatable == nil and dofile == nil and loadfile == nil)
+        assert(not pcall(function() return rawset({{}}, 'key', 1) end))
+        assert(not pcall(function() return getmetatable('') end))
+        assert(not pcall(require, '../Cargo.toml'))
+        assert(not pcall(function() table.insert = nil end))
+        assert(not pcall(function() leaked = 1 end))
+        {changed}"#
+    );
     shell.reload(&changed, &model).unwrap();
     let next = shell.present(model.clone()).unwrap();
     assert_eq!(next.find("home").unwrap().label(), "主页");
     for wrong in [
-        "not valid Lua!",
+        "not valid Luau!",
         "return {}",
         "while true do end",
         "return require('unregistered-file')",
+        "return require('./../../workspace')",
         "return os.execute('')",
         "return io.open('')",
+        &" ".repeat(1024 * 1024 + 1),
     ] {
         assert!(shell.reload(wrong, &model).is_err());
         assert!(Rc::ptr_eq(&next, &shell.present(model.clone()).unwrap()));
@@ -232,6 +249,97 @@ fn hot_reload_preserves_document_history_and_rejects_invalid_replacements() {
     h.app.action(&h.ctx, &cmd, &arg);
     h.idle();
     assert_eq!(h.word().lines[0].text, "仍在编辑的中文");
+}
+
+#[test]
+fn luau_nested_mount_rollback_retains_old_events_and_cleans_up_once() {
+    let h = Harness::new();
+    let (mut shell, _) = h.shell();
+    let model = h.app.model(1160, 774);
+    let source = r#"
+        local ui = require("./native-ui")
+        local mode, title = ui.state("ready"), ui.state("loading")
+        local events: {string} = {}
+        local function record(event: string) table.insert(events, event) end
+        local function child(name: string)
+            return ui.component{
+                key=name, cache=true,
+                render=function() return ui.Button{id=name,text=title:get(),onClick=function()
+                    mode:set("hidden")
+                end} end,
+                onMount=function()
+                    record("mount " .. name)
+                    title:set(name)
+                    if name == "bad" then error("mount failed") end
+                    return function() record("clean " .. name) end
+                end,
+                onUnmount=function() record("unmount " .. name) end
+            }
+        end
+        local ready, bad = child("ready"), child("bad")
+        local function empty() return ui.Div{} end
+        local row = {}
+        for _,key in ipairs({"documents","commands","library","context","dialog"}) do
+            table.insert(row, ui.component{key=key,cache=true,render=empty})
+        end
+        table.insert(row, ui.component{key="status",cache=true,render=function()
+            local view = mode:get()
+            return ui.Row{
+                ui.Button{id="fail",onClick=function() mode:set("bad") end},
+                ui.Button{id="show",onClick=function() mode:set("ready") end},
+                if view=="ready" then ready elseif view=="bad" then bad else ui.Div{}
+            }
+        end})
+        local app = ui.app{root=ui.Column(row)}
+        function app.present() end
+        function app.context() end
+        function app.dismiss() end
+        function app.click(id, value)
+            if id == "trace" then return mode:get(), table.concat(events, ",") end
+            app.dispatch(id, value)
+            return mode:get(), title:get()
+        end
+        return app"#;
+    shell.reload(source, &model).unwrap();
+    let first = shell.present(model.clone()).unwrap();
+    assert_eq!(first.find("ready").unwrap().text, "ready");
+    // A no-op transaction reuses the entire root. The next child update
+    // must still be able to find each unchanged descendant in the cache.
+    assert_eq!(shell.click("trace", "").unwrap().1, "mount ready");
+    assert!(Rc::ptr_eq(&first, &shell.present(model.clone()).unwrap()));
+    assert!(
+        shell
+            .click("fail", "")
+            .unwrap_err()
+            .to_string()
+            .contains("mount failed")
+    );
+    assert!(Rc::ptr_eq(&first, &shell.present(model.clone()).unwrap()));
+    assert_eq!(
+        shell.click("trace", "").unwrap(),
+        ("ready".into(), "mount ready,mount bad,unmount bad".into())
+    );
+    assert_eq!(
+        shell.click("ready", "").unwrap(),
+        ("hidden".into(), "ready".into())
+    );
+    assert!(shell.click("ready", "").is_err());
+    assert!(
+        shell
+            .present(model.clone())
+            .unwrap()
+            .find("ready")
+            .is_none()
+    );
+    shell.click("show", "").unwrap();
+    assert_eq!(
+        shell.click("trace", "").unwrap().1,
+        "mount ready,mount bad,unmount bad,clean ready,unmount ready,mount ready"
+    );
+    assert!(Rc::ptr_eq(
+        part(&first, "documents"),
+        part(&shell.present(model).unwrap(), "documents")
+    ));
 }
 
 fn native_input(
@@ -387,7 +495,7 @@ fn native_page_change_updates_toolbar_and_highlight_without_mouse_motion() {
 }
 
 #[test]
-fn native_paste_then_lua_save_in_same_frame_writes_the_new_text() {
+fn native_paste_then_luau_save_in_same_frame_writes_the_new_text() {
     let mut h = Harness::new();
     h.activate("new.docx");
     let dir = tempfile::tempdir().unwrap();

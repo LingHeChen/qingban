@@ -1,4 +1,4 @@
-//! Narrow boundary between the application and its Lua view. Document bodies,
+//! Narrow boundary between the application and its Luau view. Document bodies,
 //! grants, native paths, large sheets and mutable history stay in Rust.
 use super::*;
 use serde::Serialize;

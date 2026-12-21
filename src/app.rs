@@ -22,7 +22,7 @@ pub struct View {
     layout: crate::controls::CanvasContext,
     shell: Shell,
     #[cfg(feature = "dev-ui")]
-    next_ui: Option<String>,
+    next_ui: Option<mlua::Result<crate::shell::WorkspaceEdit>>,
     parts: std::collections::HashMap<String, Entity<render::Chrome>>,
     surface: Rc<RefCell<Surface>>,
     input: input::Input,
@@ -104,7 +104,7 @@ impl View {
         let parent = cx.weak_entity();
         let search = cx.new(|cx| TextInput::new(parent, "search".into(), String::new(), cx));
         let editor = editor::App::new(&layout);
-        let shell = Shell::new().expect("内置 Lua 界面无法加载");
+        let shell = Shell::new().expect("内置 Luau 界面无法加载");
         #[cfg(feature = "dev-ui")]
         development::watch(cx);
         Self {
@@ -157,7 +157,7 @@ impl View {
         match self.shell.click(id, value) {
             Ok((cmd, arg)) => {
                 if self.trace {
-                    eprintln!("[lua] {id} -> {cmd}");
+                    eprintln!("[luau] {id} -> {cmd}");
                 }
                 self.input.command(cmd, arg);
             }

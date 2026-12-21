@@ -46,17 +46,18 @@ fn tools() -> Value {
             "grant_id":grant,"source":area,"sheet":{"oneOf":[{"type":"string"},{"type":"integer","minimum":1}]},
             "header":{"type":"integer","minimum":1,"description":"授权区域内从 1 开始。选区默认无表头，整本默认首行为表头。"},"preview":count
         }),&["grant_id"],true),
-        schema("run_analysis","以只读 Lua 查询调用本机并行算子。选区如 return qb.read('蓝色'):agg({total=sum('D')})。整本如 return qb.read('data',{sheet=1,header=1}):agg({n=count()})。详细语法见 analysis_help。",json!({
+        schema("run_analysis","以只读 Luau 查询调用本机并行算子。选区如 return qb.read('蓝色'):agg({total=sum('D')})。整本如 return qb.read('data',{sheet=1,header=1}):agg({n=count()})。详细语法见 analysis_help。",json!({
             "grant_id":grant,"selections":selection_list("可选。仅用已授权的这些颜色或编号执行本次查询。用 qb.read('selection') 对齐起止行一致的区域，此时不可读 data 或其他选区。"),
             "script":{"type":"string","maxLength":65536},"preview":count
         }),&["grant_id","script"],true),
         schema("release_access","释放此工作簿的授权句柄。用户开启的完全控制仅由用户关闭或连接断开结束。",json!({"grant_id":grant}),&["grant_id"],false),
-        schema("analysis_help","读取轻办 Lua 查询语法、颜色选区示例及访问限制。无需表格授权。",json!({}),&[],true)
+        schema("analysis_help","读取轻办 Luau 查询语法、颜色选区示例及访问限制。无需表格授权。",json!({}),&[],true)
     ]})
 }
 fn help() -> Value {
     json!({
         "flow":GUIDE,
+        "language":"Luau 源码，最多 64 KiB。可加类型注解。长编号用带引号的字符串，列类型设为 text，避免浮点数舍入。",
         "source":"只允许 qb.read(alias[,options])。selection 的 alias 为 s1 或颜色，保留原始列字母，包含首行数据。同一起止行的多选区可用 selection 作为 alias 按行合并，只包含获准列。若只比较部分颜色，在 run_analysis 参数 selections 里列出这些颜色，查询仅可用这些选区。workbook 用 data，默认活动表和第 1 行表头。header 相对输入从 1 开始。columns={'A','B'} 只读指定列。types={A='text'} 可保留前导零。",
         "examples":[
             "return qb.read('selection'):calculate('差额','D','-','F'):filter(col('差额'):ne(0))",

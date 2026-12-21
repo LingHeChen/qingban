@@ -406,7 +406,7 @@ fn check_desktop_binary(full: bool) {
         let data = rpc(
             5,
             "tools/call",
-            json!({"name":"run_analysis","arguments":{"grant_id":id,"script":"return qb.read('蓝色'):agg({s=sum('A')})"}}),
+            json!({"name":"run_analysis","arguments":{"grant_id":id,"script":"local color: string = '蓝色'\nreturn qb.read(color):agg({s=sum('A')})"}}),
         );
         assert_eq!(
             data["structuredContent"]["reports"]["result"]["preview"][0]["s"],
@@ -741,9 +741,9 @@ fn mcp_full_control_can_limit_one_analysis_and_stop_when_mcp_is_disabled() {
     assert_eq!(summary["n"], 3);
     assert_eq!(summary["gap"].as_f64(), Some(170.0));
 
-    // Keep the distributed Skill's actual Lua in sync with this desktop example.
+    // Execute the same Luau example that ships in the Skill.
     let skill = include_str!("../../../skills/qingban-analysis/SKILL.md");
-    let (_, example) = skill.split_once("```lua\n").unwrap();
+    let (_, example) = skill.split_once("```luau\n").unwrap();
     let (example, _) = example.split_once("\n```").unwrap();
     let checked = d
         .tool(

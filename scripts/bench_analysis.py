@@ -12,7 +12,8 @@ CASES = {
     "unique": ('t:group_by("order_id"):agg({n=count(), cents=sum("amount_cents")})'
                ':agg({groups=count(), n=sum("n"), cents=sum("cents")})'),
 }
-SETUP = """local t=qb.read("data", {types={amount_cents="int"}})
+SETUP = """local source: string = "data"
+local t=qb.read(source, {types={amount_cents="int"}})
 local ok=t:filter(col("status"):eq("ok"))
 return """
 

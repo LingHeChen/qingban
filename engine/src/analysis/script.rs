@@ -1,16 +1,13 @@
-//! Lua compiles a bounded, declarative plan. Rust reads data only after
-//! the Lua state has been dropped. Only the host resolves a source alias.
+//! Luau compiles a bounded, declarative plan. Rust reads data only after
+//! the Luau state has been dropped. Only the host resolves a source alias.
 use super::{
     group::{Measure, Op},
     source::{SheetRef, Source},
     table::{Argument, Predicate},
 };
 use anyhow::{Context, Result, bail, ensure};
-use mlua::{HookTriggers, Lua, StdLib, Table, Value, VmState, chunk::ChunkMode};
-use std::{
-    collections::BTreeMap,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use mlua::{Lua, StdLib, Table, Value, VmState, chunk::ChunkMode};
+use std::{cell::Cell, collections::BTreeMap};
 
 #[derive(Debug)]
 pub struct Plan {
@@ -74,12 +71,18 @@ fn options(t: &Table) -> Result<Source> {
     Ok(src)
 }
 fn predicate(t: Table) -> Result<Predicate> {
+    // A Luau numeric literal is a double. Beyond this boundary the digits
+    // may already be rounded, even when mlua can convert the result to i64.
+    const MAX_SAFE: u64 = (1 << 53) - 1;
     let col = t.raw_get("column")?;
     let op = t.raw_get("test")?;
     let arg = match t.raw_get::<Value>("arg")? {
         Value::String(s) => Argument::Constant(s.to_str()?.to_string()),
-        Value::Integer(n) => Argument::Constant(n.to_string()),
-        Value::Number(f) if f.is_finite() => Argument::Constant(f.to_string()),
+        Value::Integer(n) if n.unsigned_abs() <= MAX_SAFE => Argument::Constant(n.to_string()),
+        Value::Number(f) if f.abs() <= MAX_SAFE as f64 => Argument::Constant(f.to_string()),
+        Value::Integer(_) | Value::Number(_) => {
+            bail!("数值不是有限数或已超出 Luau 精确整数范围，请给长编号加引号")
+        }
         Value::Table(c) => Argument::Column(c.raw_get("column")?),
         Value::Nil => Argument::None,
         _ => bail!("筛选条件需要数字、字符串或 col(列名)"),
@@ -180,20 +183,21 @@ pub fn compile(script: &str) -> Result<BTreeMap<String, Plan>> {
         Default::default(),
     )?;
     lua.set_memory_limit(16 * 1024 * 1024)?;
-    let ticks = AtomicUsize::new(0);
-    lua.set_hook(
-        HookTriggers::new().every_nth_instruction(10_000),
-        move |_, _| {
-            if ticks.fetch_add(1, Ordering::Relaxed) >= 250 {
-                return Err(mlua::Error::runtime(
-                    "脚本超过指令预算，请用批量算子代替逐行循环",
-                ));
-            }
-            Ok(VmState::Continue)
-        },
-    )?;
+    // Luau checks interrupts at calls and loop backedges, not every N instructions.
+    // The plan VM is short-lived and does not expose pcall or the host loader.
+    let remaining = Cell::new(150_000_u32);
+    lua.set_interrupt(move |_| {
+        let Some(left) = remaining.get().checked_sub(1) else {
+            return Err(mlua::Error::runtime(
+                "脚本超过指令预算，请用批量算子代替逐行循环",
+            ));
+        };
+        remaining.set(left);
+        Ok(VmState::Continue)
+    });
     let env = lua
-        .load(include_str!("api.lua"))
+        .load(include_bytes!(concat!(env!("OUT_DIR"), "/src/analysis/api.luauc")).as_slice())
+        .set_mode(ChunkMode::Binary)
         .set_name("qingban-api")
         .eval::<Table>()?;
     let globals = lua.globals();
@@ -203,13 +207,26 @@ pub fn compile(script: &str) -> Result<BTreeMap<String, Plan>> {
     ] {
         env.set(name, globals.get::<Value>(name)?)?;
     }
-    let root = lua
-        .load(script.trim_start_matches('\u{feff}'))
-        .set_name("analysis.lua")
+    // Luau resolves imports against the thread globals at load time. Restrict
+    // them too, then freeze the API (including qb) and the standard libraries.
+    lua.set_globals(env.clone())?;
+    lua.sandbox(true)?;
+    // A Luau FASTCALL can invoke a builtin such as rawset without looking
+    // up its name in a safeenv. Never assume a complete stdlib for input.
+    env.set_safeenv(false);
+    let script = script.trim_start_matches('\u{feff}');
+    let source = lua
+        .load(script)
+        .set_name("analysis.luau")
         .set_mode(ChunkMode::Text)
-        .set_environment(env)
-        .eval::<Table>()
-        .context("Lua 需要返回一个查询计划，请在末尾写 return 查询")?;
+        .set_environment(env);
+    // eval first tries to compile "return <input>". Avoid compiling twice
+    // for statements, while keeping the original expression shorthand.
+    let root = match script.split_whitespace().next() {
+        Some("return" | "local" | "for" | "while" | "repeat" | "do") => source.call::<Table>(()),
+        _ => source.eval::<Table>(),
+    }
+    .context("Luau 需要返回一个查询计划，请在末尾写 return 查询")?;
     let mut budget = 256;
     if let Value::String(_) = root.raw_get::<Value>("op")? {
         return Ok(BTreeMap::from([(

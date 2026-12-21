@@ -1,0 +1,3 @@
+{
+  "globals": ["qb", "col", "count", "sum", "avg", "min", "max"]
+}

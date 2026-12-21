@@ -75,7 +75,8 @@ def session(binary, profile, discover=False):
                 assert info["serverInfo"]["name"] == "qingban"
                 proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
             assert {v["name"] for v in rpc("tools/list")["tools"]} == EXPECTED
-            assert tool("analysis_help")
+            language = tool("analysis_help")["language"]
+            assert "Luau" in language and "64 KiB" in language
             yield tool
         finally:
             proc.stdin.close()

@@ -1,9 +1,26 @@
--- The Lua tree owns the workspace. Documents never cross this boundary.
-local ui = require("native-ui")
-local shortcut = shortcut_label
+--!strict
+-- The Luau tree owns the workspace. Documents never cross this boundary.
+-- Keep this contract aligned with src/editor/workspace.rs. File contents,
+-- raw paths and authorization handles never enter the UI model.
+type Tab = {id: number, name: string, ext: string, dirty: boolean, selected: boolean, path: boolean}
+type FileInfo = {id: number, name: string, ext: string, kind: string, size: string, star: boolean, available: boolean}
+type Selection = {caption: string, color: string, english: string}
+type Footer = {state: string, info: string, zoom: number, fit: boolean, areas: {Selection}}
+type Dialog = {kind: "new" | "help" | "close", name: string, version: string, media: boolean}
+type Model = {
+  mac: boolean, width: number, height: number, tabs: {Tab}, ext: string,
+  undo: boolean, redo: boolean, finding: boolean, mcp: string, section: number,
+  filter: string, files: {FileInfo}, modal: boolean, status: Footer?, dialog: Dialog?, immersive: boolean,
+}
+local ui = require("./native-ui")
+type Node = ui.Node
+type Style = ui.Style
+type Popup = {which: string, id: number, x: number, y: number}
+type Argument = number | string | nil
+local shortcut: (string) -> string = ...
 local ink, sub, hint, line = "#172d32", "#607378", "#88999d", "#e4ebeb"
 local green, mint, hover, white = "#087963", "#e5f5ee", "#f1f5f5", "#ffffff"
-local formats = {
+local formats: {{string}} = {
   {"docx","文字文档","#3675d2","#edf4ff","#dfedff"},
   {"xlsx","电子表格","#118062","#e6f6ed","#d7efe3"},
   {"pptx","演示文稿","#d76b34","#fff1e5","#ffe7d4"},
@@ -11,16 +28,16 @@ local formats = {
   {"md","Markdown","#695ab6","#f1eefd","#e9e3fd"},
   {"csv","CSV 表格","#227e96","#e5f5f8","#d8eef3"}
 }
-local types = {}
+local types: {[string]: {string}} = {}
 for _, f in ipairs(formats) do types[f[1]]=f end
-local function text(s,sz,c,w,extra)
-  local style=extra or {}
+local function text(s: string, sz: number, c: string?, w: number?, extra: Style?): Node
+  local style: Style = extra or {}
   style.font_size, style.color, style.font_weight = sz,c or ink,w or 400
   return ui.Text{text=s,style=style}
 end
-local function icon(name,sz,color)
+local function icon(name: string, sz: number, color: string?): Node
   if name=="logo" then
-    local layers={style={width=sz,height=sz}}
+    local layers: Node = {style={width=sz,height=sz}}
     for i,c in ipairs({"#143d38","#087a68","#4cb399"}) do
       layers[i]=ui.Image{icon="logo-"..i,style={position="absolute",width=sz,height=sz,color=c}}
     end
@@ -28,24 +45,24 @@ local function icon(name,sz,color)
   end
   return ui.Image{icon=name,style={width=sz,height=sz,color=color or sub}}
 end
-local function doc(ext,size) return icon("file-"..ext,size,types[ext][3]) end
-local function spacer(drag) return ui.Div{style={grow=true,drag=drag}} end
-local function rule() return ui.Div{style={height=1,background=line}} end
-local function vertical() return ui.Div{style={width=1,height=18,background=line}} end
-local function row(style,kids)
+local function doc(ext: string, size: number): Node return icon("file-"..ext,size,types[ext][3]) end
+local function spacer(drag: boolean?): Node return ui.Div{style={grow=true,drag=drag}} end
+local function rule(): Node return ui.Div{style={height=1,background=line}} end
+local function vertical(): Node return ui.Div{style={width=1,height=18,background=line}} end
+local function row(style: Style, kids: Node): Node
   style.align_items="center"
   kids.style=style
   return ui.Row(kids)
 end
-local function col(style,kids)
+local function col(style: Style, kids: Node): Node
   kids.style=style
   return ui.Column(kids)
 end
-local request
-local function issue(command,arg)
+local request: {string}? = nil
+local function issue(command: string, arg: Argument)
   request={command,tostring(arg or "")}
 end
-local function button(id,cmd,arg,style,kids,tip)
+local function button(id: string, cmd: string, arg: Argument, style: Style, kids: Node, tip: string?): Node
   style.align_items="center"
   style.flex_direction=style.flex_direction or "row"
   style.hover_background = style.hover_background or hover
@@ -54,27 +71,31 @@ local function button(id,cmd,arg,style,kids,tip)
   kids.onClick=function() if not style.disabled then issue(cmd,arg) end end
   return ui.Button(kids)
 end
-local function tool(id,cmd,name,tip,disabled,selected)
+local function tool(id: string, cmd: string, name: string, tip: string, disabled: boolean?, selected: boolean?): Node
   return button(id,cmd,nil,{width=33,height=32,disabled=disabled,
     justify_content="center",background=selected and mint or nil},
     {icon(name,18,disabled and "#bdc9cc" or (selected and green or "#394c50"))},shortcut(tip))
 end
 
-local popup, footer = ui.state(false), ui.state(false)
-local chrome, body, tools = ui.state(false), ui.state(false), ui.state(false)
-local function agent(state,compact)
+local popup = ui.state(nil :: Popup?)
+local chrome = ui.state(nil :: Model?)
+local body = ui.state(nil :: Model?)
+local tools = ui.state(nil :: Model?)
+local footer = ui.state(nil :: Model?)
+local function agent(state: string, compact: boolean): Node
   if state=="hidden" then return ui.Div{} end
   local active=state~="off"
-  local label=({trusted="完全控制",granted="已授权",on="MCP 已开启",off="MCP"})[state]
+  local labels: {[string]: string} = {trusted="完全控制",granted="已授权",on="MCP 已开启",off="MCP"}
+  local label = labels[state]
   local c=state=="trusted" and "#b4581c" or (active and green or sub)
   return button("mcp","mcp",nil,{height=31,padding_x=10,gap=6,
     background=active and (state=="trusted" and "#fff1e2" or mint) or (not compact and "#f3f6f6" or nil)},
     {icon("plug",15,c), text(label,12.5,c,500)},"MCP 连接与只读权限")
 end
 
-local function header(m)
+local function header(m: Model)
   if m.immersive or #m.tabs==0 then return ui.Div{} end
-  local strip={button("home","home",nil,{padding_x=12,gap=7,height=34,
+  local strip: Node = {button("home","home",nil,{padding_x=12,gap=7,height=34,
     background=m.ext=="" and white or nil},{icon("home",17,green),text("首页",13,green,600)},shortcut("首页  ⌘0"))}
   local count=#m.tabs
   local selected=1
@@ -112,9 +133,9 @@ local function header(m)
   return row({height=43,background="#edf2f2",padding_x=8,gap=3},strip)
 end
 
-local function actions(m)
+local function actions(m: Model)
   if m.ext=="" or m.immersive then return ui.Div{} end
-  local left={tool("save","save","save","保存  ⌘S"),tool("save_as","save_as","save-as","另存为  ⇧⌘S")}
+  local left: Node = {tool("save","save","save","保存  ⌘S"),tool("save_as","save_as","save-as","另存为  ⇧⌘S")}
   if m.ext~="pdf" then table.insert(left,tool("export","export","export","导出 PDF  ⌘E")) end
   table.insert(left,vertical())
   table.insert(left,tool("undo","undo","undo","撤销  ⌘Z",not m.undo))
@@ -126,15 +147,15 @@ local function actions(m)
   })
 end
 
-local function status(m)
+local function status(m: Model)
   local s=m.status
   if not s then return ui.Div{} end
   local fit=m.ext=="pdf" or m.ext=="docx" or m.ext=="pptx"
-  local function scale(arg,name,tip,active)
+  local function scale(arg: string, name: string, tip: string, active: boolean?): Node
     return button("zoom."..arg,"zoom",arg,{width=29,height=26,justify_content="center",
       background=active and mint or nil},{icon(name,17,active and green or sub)},shortcut(tip))
   end
-  local zoom={
+  local zoom: Node = {
     scale("out","minus","缩小  ⌘−"),
     button("zoom.reset","zoom","reset",{width=54,height=26,justify_content="center"},
       {text(s.zoom.."%",12.5,ink,500)},"重置为 100%"),
@@ -142,11 +163,12 @@ local function status(m)
   }
   if fit then table.insert(zoom,scale("fit","fit","适应窗口",s.fit)) end
   local available=m.width-(fit and 203 or 172)
-  local items,tip={},nil
+  local items: Node = {}
+  local tip: string? = nil
   if #s.areas==0 then
     local description=m.ext:upper().."    ·    "..s.state.."      "..s.info
     table.insert(items,text(description,12.5,sub,400,{width=available}))
-    if utf8.len(description)*13>available then tip=description end
+    if (utf8.len(description) or #description)*13>available then tip=description end
   else
     local lines={}
     for _,a in ipairs(s.areas) do
@@ -175,7 +197,7 @@ local function status(m)
   return row({height=32,padding_x=16,background=white},{details,spacer(),row({gap=3},zoom)})
 end
 
-local function library(m)
+local function library(m: Model)
   if m.ext~="" or m.immersive then return ui.Div{} end
   local w,h=m.width,m.height-(#m.tabs>0 and 43 or 0)
   local dense=h<680
@@ -183,19 +205,16 @@ local function library(m)
   local width=w-2*margin
   local gap=w<1000 and 9 or 13
   local tile=math.floor((width-5*gap)/6)
-  local tiles={}
+  local tiles: Node = {}
   for i,f in ipairs(formats) do
     local ext,name,c,bg,over=table.unpack(f)
-    local contents
-    if tile>=163 then
-      contents={doc(ext,34),col({gap=3,width=78},{text(name,14,ink,600),text(ext:upper(),11.5,c,500)})}
-    else
-      contents={doc(ext,26),text(name,13,ink,600)}
-    end
+    local contents: Node = if tile>=163 then
+      {doc(ext,34),col({gap=3,width=78},{text(name,14,ink,600),text(ext:upper(),11.5,c,500)})}
+    else {doc(ext,26),text(name,13,ink,600)}
     table.insert(tiles,button("new."..ext,"new",ext,{width=tile,height=dense and 68 or 85,gap=tile<141 and 6 or 12,
         background=bg,hover_background=over,justify_content="center",border_radius=10},contents,"新建"..name))
   end
-  local filters={}
+  local filters: Node = {}
   for i,v in ipairs({{"clock","最近使用"},{"star","星标文件"},{"book","示例文件"}}) do
     local active=m.section==i-1
     table.insert(filters,button("section."..(i-1),"section",i-1,
@@ -211,22 +230,20 @@ local function library(m)
     border_width=1,border_color=line,border_radius=7,background="#fbfcfc"},
     {icon("search",16,hint),ui.Input{id="search",value=m.filter,style={grow=true,height=22},onChange=function(v)issue("search",v)end},
      m.filter~="" and button("reset","search","",{width=18,height=18,justify_content="center"},{icon("close",13)}) or ui.Div{}}))
-  local list={}
+  local list: Node = {}
   local typew=math.floor(width*.17)
   local sizew=math.floor(width*.14)
   local rowh=dense and 46 or math.max(52,math.min(63,math.floor((h-406)/6)))
-  local function column(s,w,c,sz) return text(s,sz or 13,c or sub,400,{width=w}) end
+  local function column(s: string, w: number, c: string?, sz: number?): Node return text(s,sz or 13,c or sub,400,{width=w}) end
   for _,v in ipairs(m.files) do
     local example=m.section==2
-    local cmds={}
-    if example then
-      cmds={text("打开副本",12.5,green,500),icon("right",14,green)}
+    local cmds: Node = if example then
+      {text("打开副本",12.5,green,500),icon("right",14,green)}
     else
-      cmds={button("star."..v.id,"star",v.id,{height=29,width=29,justify_content="center"},
+      {button("star."..v.id,"star",v.id,{height=29,width=29,justify_content="center"},
         {icon(v.star and "star-on" or "star",16,v.star and "#d99836" or hint)},v.star and "取消星标" or "添加星标"),
         button("forget."..v.id,"forget",v.id,{height=29,width=29,justify_content="center"},
         {icon("close",15,hint)},m.section==0 and "从最近使用移除" or "取消星标")}
-    end
     local file=button("file."..v.id,example and "example" or "file",example and v.ext or v.id,
        {height=rowh,padding_x=13,border_radius=6,hover_background="#f4f8f7"},
        {row({gap=12,grow=true},{doc(v.ext,24),text(v.name,14,v.available and ink or hint,500,{width=width-typew-sizew-164})}),
@@ -267,9 +284,9 @@ end
 local function menu()
   local p=popup:get()
   if not p then return ui.Div{} end
-  local m=body:get()
-  local items={}
-  local function add(label,cmd,arg,glyph)
+  local m=assert(body:get())
+  local items: Node = {}
+  local function add(label: string, cmd: string, arg: string | number, glyph: string)
     table.insert(items,button("context."..cmd,cmd,arg,{height=32,padding_x=9,gap=9},
       {icon(glyph,15),text(label,13)}))
   end
@@ -302,16 +319,16 @@ local function menu()
 end
 -- Keep transient workspace state separate from permissions and document data.
 local function dialog()
-  local m=body:get()
+  local m=assert(body:get())
   local info=m.dialog
   if not info then return ui.Div{} end
   local title=({new="新建文件",help="快捷键",close="保存更改？"})[info.kind]
   local width=info.kind=="help" and 530 or (info.kind=="close" and 448 or 458)
-  local contents={row({height=32,gap=10},{
+  local contents: Node = {row({height=32,gap=10},{
     text(title,19,ink,650), spacer(),
     tool("dialog.cancel","dialog_cancel","close","取消  Esc")
   }),ui.Div{style={height=13}}}
-  local function add(node) table.insert(contents,node) end
+  local function add(node: Node) table.insert(contents,node) end
   if info.kind=="new" then
     for _,f in ipairs(formats) do
       local ext=f[1]
@@ -364,35 +381,40 @@ local function dialog()
   end
   local card=button("dialog.card","",nil,{flex_direction="column",width=width,padding=23,
      border_radius=13,shadow=true,background=white,hover_background=white},contents)
-  card.style.align_items="stretch"
+  assert(card.style).align_items="stretch"
   return button("dialog.overlay","dialog_cancel",nil,{position="absolute",width=m.width,height=m.height,
     justify_content="center",background="#132a354f",hover_background="#132a354f",border_radius=0},{card})
 end
 
-local function part(name,render) return ui.component{key=name,cache=true,render=render} end
-local app=ui.app{title="轻办",root=col({grow=true},{
-    part("documents",function() return header(chrome:get()) end),
-    part("commands",function() return actions(tools:get()) end),
-    part("library",function() return library(body:get()) end),
-    part("status",function() return status(footer:get()) end),
+local function part(name: string, render: () -> Node): Node return ui.component{key=name,cache=true,render=render} end
+local runtime=ui.app{title="轻办",root=col({grow=true},{
+    part("documents",function() return header(assert(chrome:get())) end),
+    part("commands",function() return actions(assert(tools:get())) end),
+    part("library",function() return library(assert(body:get())) end),
+    part("status",function() return status(assert(footer:get())) end),
     part("context",menu),
     part("dialog",dialog)
 })}
-function app.present(m,update_tabs,update_tools,update_status,update_body)
+local app = {
+  begin=runtime.begin, snapshot=runtime.snapshot, advance=runtime.advance,
+  finish=runtime.finish, rollback=runtime.rollback, dispose=runtime.dispose,
+}
+function app.present(m: Model, update_tabs: boolean, update_tools: boolean, update_status: boolean, update_body: boolean)
   if update_tabs then chrome:set(m) end
   if update_tools then tools:set(m) end
   if update_status then footer:set(m) end
   if update_body then body:set(m) end
-  if m.modal or m.immersive then popup:set(false) end
+  if m.modal or m.immersive then popup:set(nil) end
 end
-function app.context(which,id,x,y)
+function app.context(which: string, id: number, x: number, y: number)
   popup:set({which=which,id=id,x=x,y=y})
 end
-function app.click(id,value)
+function app.click(id: string, value: string)
   request=nil
-  app.dispatch(id,value)
-  popup:set(false)
+  runtime.dispatch(id,value)
+  popup:set(nil)
   if request then return request[1],request[2] end
+  return nil, nil
 end
-function app.dismiss() popup:set(false) end
+function app.dismiss() popup:set(nil) end
 return app

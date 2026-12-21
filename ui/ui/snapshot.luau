@@ -1,4 +1,4 @@
--- Resolve descriptions once per update. GPUI never calls Lua while painting.
+-- Resolve descriptions once per update. GPUI never calls Luau while painting.
 local interactive = {Button=true, Input=true, Slider=true, Toggle=true, Table=true}
 local private = {model=true, onClick=true, onChange=true, onRowClick=true}
 local accepted = {
@@ -13,10 +13,10 @@ local function validate(node, path)
         end
     end
     for name,kinds in pairs(accepted) do
-        if node[name] ~= nil then
+        if node[name] ~= nil and (not kinds[node.kind] or type(node[name]) ~= 'function') then
             local property = path..' ('..node.kind..' '..node.id..').'..name
-            assert(kinds[node.kind], property..' is not supported by this control')
-            assert(type(node[name])=='function', property..' expects a function')
+            if not kinds[node.kind] then error(property..' is not supported by this control') end
+            error(property..' expects a function')
         end
     end
     if node.model ~= nil then
@@ -33,12 +33,12 @@ local function new_index()
     return {ids={}, components={}, order={}}
 end
 local function add_component(index, key, spec)
-    assert(not index.components[key], 'duplicate component key: '..key)
+    if index.components[key] then error('duplicate component key: '..key) end
     index.components[key] = spec
     index.order[#index.order+1] = key
 end
 local function add_id(index, id, node)
-    assert(not index.ids[id], 'duplicate id: '..id)
+    if index.ids[id] then error('duplicate id: '..id) end
     index.ids[id] = node
 end
 
@@ -149,14 +149,14 @@ return function(ui, detach_constant)
                 validate(value, path)
                 if value.id then add_id(index, value.id, event_handler(value)) end
             end
-            out = {}
+            out = table.create(#value)
             for i,v in ipairs(value) do
                 out[i] = resolve(v, seen, index, path..'['..i..']')
                 assert(out[i] ~= nil, 'UI child cannot resolve to nil')
             end
             for k,v in pairs(value) do
                 if type(k)~='number' and not (value.kind and private[k]) then
-                    out[k] = resolve(v, seen, index, path)
+                    out[k] = if type(v) == 'table' then resolve(v, seen, index, path) else v
                 end
             end
             if value.kind == 'Toggle' then

@@ -15,11 +15,12 @@ description: 用轻办（Qingban）MCP 分析用户已打开的 XLSX 或 CSV。�
 ## 在轻办内计算
 
 - 用 `inspect_workbook` 带 `grant_id`、`preview=0` 核对结构。选区用 `source` 指定颜色或 ID，整本用 `sheet` 指定工作表。仅需核实样本时用 `read_selection` 读取单块的少量行。`projected=true` 时按可见顺序处理，`source_rows` 可能截断，勿按地址补齐隐藏行。
-- 调用 `run_analysis`，传 `grant_id` 和只读 Lua `script`。处理指定选区时另传 `selections` 限制本次计算，即使已开完全控制也照做。选区首行默认是数据，列名沿用原列字母，确有表头才设 `header=1`。同起止行用 `qb.read('selection')` 横向对齐，未选列不会加入。起止行不同就用 `qb.read('蓝色')` 等分别读取，按业务键匹配或分别汇总，不能按位置硬拼。
+- 调用 `run_analysis`，传 `grant_id` 和只读 Luau `script`。处理指定选区时另传 `selections` 限制本次计算，即使已开完全控制也照做。选区首行默认是数据，列名沿用原列字母，确有表头才设 `header=1`。同起止行用 `qb.read('selection')` 横向对齐，未选列不会加入。起止行不同就用 `qb.read('蓝色')` 等分别读取，按业务键匹配或分别汇总，不能按位置硬拼。
 - 例子适用于蓝色 D2:D8 为应收、橙色 E2:E8 为实收，两列都是两位小数且不含表头。传 `selections=["蓝色","橙色"]`，脚本如下。`n` 包括单侧为空的差异，`paired` 只统计双方均有值的差异，`gap` 只合计后者的应收减实收。
 
-```lua
-local t = qb.read('selection',{types={D='decimal:2',E='decimal:2'}})
+```luau
+local region: string = 'selection'
+local t = qb.read(region,{types={D='decimal:2',E='decimal:2'}})
 return t:filter(col('D'):different(col('E')))
         :calculate('差额','D','-','E')
         :agg({n=count(),paired=count('差额'),gap=sum('差额')})

@@ -41,8 +41,8 @@ return function(ui, record_write)
         epoch = epoch + 1
         if batch_depth > 0 then pending[source] = true else propagate(source) end
     end
-    local pack_args = table.pack or function(...) return { n = select('#', ...), ... } end
-    local unpack_args = table.unpack or unpack
+    local pack_args = table.pack
+    local unpack_args = table.unpack
     function ui.batch(fn, ...)
         assert(type(fn) == 'function', 'batch expects function')
         batch_depth = batch_depth + 1
@@ -69,7 +69,7 @@ return function(ui, record_write)
         end
         return state
     end
-    function ui.computed(fn)
+    local function make_computed(fn)
         assert(type(fn) == 'function', 'computed expects function')
         return { __computed = fn, version = 0, subscribers = subscribers(), dirty = true }
     end
@@ -123,11 +123,7 @@ return function(ui, record_write)
             computed.forced = false
             computed.running = true
             local ok, result
-            if _profile_compute then
-                ok, result = pcall(_profile_compute, computed.__computed)
-            else
-                ok, result = pcall(computed.__computed)
-            end
+            ok, result = pcall(computed.__computed)
             local dependencies = collecting
             collecting = parent
             computed.running = false
@@ -175,7 +171,6 @@ return function(ui, record_write)
         get = function(self) return evaluate(self) end,
         dispose = function(self) return ui.dispose(self) end,
     } }
-    local make_computed = ui.computed
     function ui.computed(fn) return setmetatable(make_computed(fn), computed_mt) end
     -- A private component memo with no inputs can never be invalidated
     -- explicitly. Remove the read from the enclosing collection before that

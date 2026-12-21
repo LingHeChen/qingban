@@ -1,5 +1,6 @@
--- 运行示例见 docs/analysis.md。编号保留前导零，金额保留两位小数。
-local orders = qb.read("orders", {
+-- 运行示例见 README.md。编号保留前导零，金额保留两位小数。
+local source: string = "orders"
+local orders = qb.read(source, {
     columns = {"订单号", "活动", "应收", "实收"},
     types = {["订单号"]="text", ["应收"]="decimal:2", ["实收"]="decimal:2"}
 })

@@ -1,3 +1,26 @@
+-- This describes the native controls exposed to a typed workspace.
+export type Style = {
+    width: number?, height: number?, grow: boolean?, padding: number?, padding_x: number?, gap: number?,
+    background: string?, hover_background: string?, border_radius: number?, border_width: number?,
+    border_color: string?, font_size: number?, font_weight: number?, color: string?,
+    align_items: ("center" | "stretch")?, justify_content: ("center" | "end" | "space-between")?,
+    flex_direction: ("row" | "column")?, drag: boolean?, scroll: boolean?, scroll_id: string?,
+    shadow: boolean?, position: "absolute"?, left: number?, top: number?, disabled: boolean?,
+}
+export type Node = {
+    [number]: Node,
+    kind: string?, id: string?, text: string?, icon: string?, menu: string?, key: number?,
+    tip: string?, value: string?, style: Style?, gap: number?,
+    onClick: (() -> ())?, onChange: ((string) -> ())?,
+    __component: Component?,
+}
+export type Component = {
+    key: string, render: () -> Node, cache: boolean?,
+    onMount: (() -> (() -> ())?)?, onUnmount: (() -> ())?,
+}
+export type State<T> = {get: (State<T>) -> T, set: (State<T>, T) -> ()}
+
+local validate: ({})->() = ...
 -- Both public entry points use this application, graph and transaction boundary.
 local ui = {}
 local named_states, transaction = {}, nil
@@ -7,9 +30,9 @@ local function record_write(state, old)
     revision = revision + 1
     if transaction and not transaction.writes[state] then transaction.writes[state] = {old} end
 end
-local _, detach_constant = require('ui.reactivity')(ui, record_write)
+local _, detach_constant = require('./ui/reactivity')(ui, record_write)
 local make_state = ui.state
-function ui.state(value, key)
+function ui.state<T>(value: T, key: string?): State<T>
     local state = make_state(value)
     if key ~= nil then
         assert(type(key)=='string' and key~='', 'state key must be a non-empty string')
@@ -26,20 +49,24 @@ function ui.binding(fn)
 end
 
 for _,kind in ipairs{'Div','Text','Image','Button','Input','Slider','Canvas','Group','Circle','Rect','Path','Toggle','Table'} do
-    ui[kind] = function(props) props = props or {}; props.kind = kind; return props end
+    ui[kind] = function(props: Node?): Node
+        local node: Node = props or {}
+        node.kind = kind
+        return node
+    end
 end
-local function container(props, direction)
+local function container(props: Node, direction: "row" | "column"): Node
     props = props or {}
     props.style = props.style or {}
     if props.gap ~= nil then props.style.gap = props.gap end
     props.style.flex_direction = direction
     return ui.Div(props)
 end
-function ui.Column(props) return container(props, 'column') end
-function ui.Row(props) return container(props, 'row') end
+function ui.Column(props: Node): Node return container(props, 'column') end
+function ui.Row(props: Node): Node return container(props, 'row') end
 function ui.page(page) assert(type(page.setup)=='function', 'page.setup required'); return page end
 function ui.route(route) return route end
-function ui.component(spec)
+function ui.component(spec: Component | (() -> Node)): Node
     if type(spec)=='function' then return spec() end
     assert(type(spec)=='table' and type(spec.key)=='string' and spec.key~='', 'component requires a stable key')
     assert(type(spec.render)=='function', 'component requires render')
@@ -49,8 +76,8 @@ function ui.component(spec)
     return {__component=spec}
 end
 
-local resolve, cacheable, leaf_changes = require('ui.snapshot')(ui, detach_constant)
-local make_router = require('ui.router')
+local resolve, cacheable, leaf_changes = require('./ui/snapshot')(ui, detach_constant)
+local make_router = require('./ui/router')
 
 local function dispatch(node, value)
     if node.kind == 'Toggle' then
@@ -93,15 +120,16 @@ function ui.app(spec)
     local router, prepared, prepared_at
     if spec.routes then
         router = make_router(ui, spec, function(page)
-            -- A direct Lua navigation has no Rust transaction around it.
+            -- A direct Luau navigation has no Rust transaction around it.
             if not transaction then
                 local candidate = resolve(page.root)
-                _validate_ui(candidate.root)
+                validate(candidate.root)
                 return function()
                     stage(candidate, page.scope)
                     prepared, prepared_at = candidate.root, revision
                 end
             end
+            return nil
         end)
     end
     local function snapshot()
@@ -132,6 +160,7 @@ function ui.app(spec)
             if not ok then errors[#errors+1]=name..' ['..component.key..']: '..tostring(result); return nil end
             return result
         end
+        return nil
     end
     local function mount(component, errors)
         local cleanup=call_hook(component, 'onMount', errors)
@@ -149,7 +178,7 @@ function ui.app(spec)
         call_hook(entry.component, 'onUnmount', errors)
     end
     return {
-        title=spec.title or (router and router:current().title) or 'Lua UI',
+        title=spec.title or (router and router:current().title) or 'Luau UI',
         width=spec.width or 660, height=spec.height or 900,
         snapshot=snapshot, update=update, router=router, is_snapshot_cacheable=cacheable,
         export_state=function()

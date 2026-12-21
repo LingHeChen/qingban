@@ -1,6 +1,11 @@
+#[cfg(feature = "engine")]
+mod compile_luau;
+
 use std::{env, path::PathBuf};
 
 fn main() {
+    #[cfg(feature = "engine")]
+    compile_luau::compile("src/analysis/api.luau");
     let os = env::var("CARGO_CFG_TARGET_OS").expect("target OS");
     if os == "windows" {
         return;

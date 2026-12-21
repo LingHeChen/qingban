@@ -1,4 +1,4 @@
-//! A separate native window. The audience frame and the Lua shell never see
+//! A separate native window. The audience frame and the Luau shell never see
 //! a copy of the notes. Only discrete slide changes invalidate these previews.
 use super::*;
 use crate::controls::{CanvasContext, Delta, Event, Key, Modifiers, Rect, pos2, vec2};

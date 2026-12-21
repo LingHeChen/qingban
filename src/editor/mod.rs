@@ -738,7 +738,7 @@ impl App {
         None
     }
     fn modal(&mut self, ctx: &CanvasContext) {
-        // The two permission dialogs stay entirely in Rust. Lua never receives
+        // The two permission dialogs stay entirely in Rust. Luau never receives
         // a pending request, a grant or an action that could approve access.
         #[cfg(feature = "mcp")]
         if let Some(prompt @ (Prompt::Agent | Prompt::Access)) = self.prompt {
@@ -791,7 +791,7 @@ impl App {
             self.draw_print(ctx);
             return;
         }
-        // Lua overlays own the pointer and keyboard until a choice is made.
+        // Luau overlays own the pointer and keyboard until a choice is made.
         // Disabling the document widgets here would surrender the active
         // TextField cursor on every frame, even when the user presses Cancel.
         if self.has_dialog() {

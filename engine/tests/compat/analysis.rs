@@ -61,7 +61,7 @@ fn real_example_multi_report_and_safe_export() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = include_bytes!("../../assets/example.csv");
     fs::write(tmp.path().join("源.csv"), source).unwrap();
-    let script = root.join("examples/analysis/reconcile.lua");
+    let script = root.join("examples/analysis/reconcile.luau");
     let args = [
         "run",
         script.to_str().unwrap(),
@@ -201,6 +201,39 @@ fn arithmetic_filter_and_null_semantics() {
 }
 
 #[test]
+fn luau_source_runs_with_a_read_only_query_environment() {
+    let d = csv("号,值\n甲,1\n乙,2\n丙,3\n");
+    let script = r#"
+        local n: number = 1
+        n += 1
+        assert(io == nil and os == nil and debug == nil and require == nil)
+        assert(_G == nil and getfenv == nil and setfenv == nil and loadstring == nil)
+        assert(rawset == nil and getmetatable == nil and setmetatable == nil)
+        assert(pcall == nil and xpcall == nil and loadfile == nil and dofile == nil)
+        return qb.read('a'):limit(if n > 0 then n else 1)"#;
+    let r = success(run(d.path(), script, &[]));
+    assert_eq!(r["results"]["result"]["rows"], 2);
+    let r = success(run(d.path(), "qb.read('a'):limit(1)", &[]));
+    assert_eq!(r["results"]["result"]["rows"], 1);
+    for bad in ["qb.read = nil", "string.sub = nil", "leaked = 1"] {
+        let script = format!("{bad}\nreturn qb.read('a')");
+        error(run(d.path(), &script, &[]), "readonly");
+    }
+    // Exercise actual calls as well as lookups. Luau compiles common builtins
+    // differently when their result is consumed directly.
+    for expr in [
+        "rawset({}, 'key', 1)",
+        "rawget({}, 'key')",
+        "getmetatable(qb.read('a'))",
+        "setmetatable({}, {})",
+    ] {
+        let script = format!("local value = {expr}\nreturn qb.read('a')");
+        error(run(d.path(), &script, &[]), "attempt to call");
+    }
+    error(run(d.path(), &" ".repeat(1024 * 1024 + 1), &[]), "1 MiB");
+}
+
+#[test]
 fn typing_projection_and_overflow_are_explicit() {
     let d = csv("id,v,k\n9007199254740992,1.2345,0\n9007199254740993,1.1,1\n");
     let r = success(run(
@@ -213,6 +246,20 @@ fn typing_projection_and_overflow_are_explicit() {
         r["results"]["result"]["preview"][0]["id"],
         "9007199254740992"
     );
+    let r = success(run(
+        d.path(),
+        "return qb.read('a',{types={id='text'}}):filter(col('id'):eq('9007199254740993'))",
+        &[],
+    ));
+    assert_eq!(r["results"]["result"]["rows"], 1);
+    assert_eq!(
+        r["results"]["result"]["preview"][0]["id"],
+        "9007199254740993"
+    );
+    for n in ["9007199254740993", "-9007199254740993", "1e30"] {
+        let script = format!("return qb.read('a'):filter(col('id'):eq({n}))");
+        error(run(d.path(), &script, &[]), "精确整数范围");
+    }
     error(
         run(
             d.path(),

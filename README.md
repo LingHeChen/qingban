@@ -1,26 +1,26 @@
-# 轻办 GPUI
+# 轻办 GPUI · Luau 试验分支
 
-独立的轻办桌面版。工作区使用 Lua 5.4 和 mlua，窗口、文本输入、控件、文档画布与媒体画面使用 GPUI。文档读写、排版数据、历史记录、打印和本机分析继续使用轻办的 Rust 引擎。日常编辑可以离线使用，应用没有内置模型、聊天入口或 API 密钥配置。
+**从源码试用**　`experiment/luau` 将工作区和数据分析一起迁到 Luau，`main` 保留 Lua 5.4。这个分支只跑检查，没有发布安装包。[试用步骤、实测与兼容性](docs/Luau.md)
+
+独立的轻办桌面版。工作区使用 Luau 0.748 和 mlua 0.12.3，窗口、文本输入、控件、文档画布与媒体画面使用 GPUI。文档读写、排版数据、历史记录、打印和本机分析继续使用轻办的 Rust 引擎。日常编辑可以离线使用，应用没有内置模型、聊天入口或 API 密钥配置。
 
 ## 在 Mac 上试用
 
-[下载 macOS 版](https://github.com/LingHeChen/qingban/releases) · [运行检查](https://github.com/LingHeChen/qingban/actions/workflows/ci.yml) · [发布流程](docs/发布.md) · [MITNC-1.0](LICENSE)
+[运行检查](https://github.com/LingHeChen/qingban/actions/workflows/ci.yml) · [发布流程](docs/发布.md) · [MITNC-1.0](LICENSE)
 
-正式发布的安装包适用于 Apple 芯片、macOS 13 及以上。打开磁盘映像，把「轻办 GPUI」拖入「应用程序」。它使用独立的应用标识和设置目录，可以与原版轻办共存。首次正式发布前，可按[源码运行](#从源码运行)的说明试用。
+Apple 芯片的 Mac 上安装 Rust 1.97、Xcode 和 Metal 工具链后，在仓库根目录运行以下命令。它会用独立的设置目录打开内置的工作簿和空白文档。修改 `ui/workspace.luau` 中的「首页」文字并保存即可观察热更新。
+
+```bash
+QINGBAN_GPUI_PROFILE="$PWD/var/try-luau" cargo run --locked --release --features dev-ui -- --example xlsx --new docx
+```
 
 [演讲练习](examples/演讲练习.pptx) · [放映练习](examples/放映练习.pptx) · [数据整理](examples/数据整理样例.xlsx)
 
-下面的命令适用于在仓库根目录完成本地构建的开发者。
+试用演示文稿和数据整理时也可以直接打开仓库样本。内嵌视频播放需要 [媒体后端](#打包)。
 
 ```bash
-open "dist/轻办 GPUI.app"
-# 如果希望不写入日常使用记录，另开一份隔离实例
-open -n --env QINGBAN_GPUI_PROFILE="$PWD/var/try" \
-  "dist/轻办 GPUI.app" --args --example xlsx --example docx
-# 用独立样例试放映和数据整理
-open -n --env QINGBAN_GPUI_PROFILE="$PWD/var/try-samples" \
-  "dist/轻办 GPUI.app" --args "$PWD/examples/放映练习.pptx" \
-  "$PWD/examples/数据整理样例.xlsx"
+QINGBAN_GPUI_PROFILE="$PWD/var/try-samples" cargo run --locked --release --features dev-ui -- \
+  "$PWD/examples/放映练习.pptx" "$PWD/examples/数据整理样例.xlsx"
 ```
 
 - 首页可新建六种文件、打开本地文件、拖放、搜索最近记录、加星、打开示例副本或将图片合为 PDF。移除记录不会删除文件。
@@ -85,14 +85,15 @@ cargo run --locked --release -p qingban-engine --example slide_rehearsal -- var/
 
 ## 本机 MCP
 
-发布构建保留了 MCP，默认关闭。只需要离线编辑时保持关闭即可。需要外部工具读取数据时，在右上角 **MCP** 面板启用本机服务并复制 Codex 或通用 JSON 配置。配置项名为 `qingban_gpui`，命令指向当前应用的 `Contents/MacOS/QingbanGPUI`，参数为 `["--mcp"]`。搬动应用后应重新复制配置。客户端和桌面实例需使用同一配置目录。
+默认构建保留了 MCP，默认关闭。只需要离线编辑时保持关闭即可。需要外部工具读取数据时，在右上角 **MCP** 面板启用本机服务并复制 Codex 或通用 JSON 配置。配置项名为 `qingban_gpui`，命令指向当前可执行文件，源码模式下通常是 `target/release/qingban-gpui`，参数为 `["--mcp"]`。搬动应用后应重新复制配置。客户端和桌面实例需使用同一配置目录。
 
 1. 打开「报名对账明细.csv」示例，按 ⌘G 输入 `D2:D8,E2:E8,G2:G5`。也可按住 ⌘ 追加选区。
 2. 外部客户端调用 `list_workbooks` 核对颜色与坐标，通过 `request_access` 申请蓝色和橙色两个选区。桌面确认后，凭本连接返回的 `grant_id` 进行 `inspect_workbook`、`read_selection` 或 `run_analysis`。
 3. 在 `run_analysis` 中传入 `selections = ["蓝色","橙色"]`，使用下面的查询比对应收和实收。预期 3 笔差异，合计 170。使用 `analysis_help` 查看更多算子，使用 `release_access` 结束普通授权。
 
-```lua
-return qb.read("selection")
+```luau
+local region: string = "selection"
+return qb.read(region)
   :calculate("差额", "D", "-", "E")
   :filter(col("差额"):ne(0))
   :agg({n=count(), gap=sum("差额")})
@@ -102,26 +103,26 @@ return qb.read("selection")
 
 ## 从源码运行
 
-仓库包含编译需要的文档引擎、Lua 组件运行时、原生桥接代码、模板和测试。只需克隆这一份仓库。macOS 请安装 Rust 1.97、Xcode 和 Metal 工具链。Windows 目前只做过交叉编译检查，没有实机安装包。尚未提供 Linux 文档后端。
+仓库包含编译需要的文档引擎、Luau 组件运行时、原生桥接代码、模板和测试。只需克隆这一份仓库。macOS 请安装 Rust 1.97、Xcode 和 Metal 工具链。Windows 目前只做过交叉编译检查，没有实机安装包。尚未提供 Linux 文档后端。
 
 | 目录 | 作用 |
 | --- | --- |
 | `engine/` | 文档读写、打印、数据整理、批处理分析及媒体后端，基于轻办 0.5.0 的引擎 |
-| `ui/native-ui.lua`、`ui/ui/` | 来自 mlua + GPUI 原型的组件、响应式状态、事务、快照与生命周期 |
-| `ui/workspace.lua` | 首页、标签、通用命令栏、状态栏、菜单与常用对话框 |
+| `ui/native-ui.luau`、`ui/ui/` | 来自 mlua + GPUI 原型的组件、响应式状态、事务、快照与生命周期 |
+| `ui/workspace.luau` | 首页、标签、通用命令栏、状态栏、菜单与常用对话框 |
 | `src/app`、`src/controls`、`src/editor` | GPUI 视图、输入、绘制、格式编辑器和权限面板 |
 
 ```bash
-git clone https://github.com/LingHeChen/qingban.git
+git clone --branch experiment/luau https://github.com/LingHeChen/qingban.git
 cd qingban
 cargo run --locked --release -- --example xlsx --new md
 cargo run --locked --release --features dev-ui -- --example docx
 # 可选批处理客户端，单独构建，不进入应用包
 cargo run --locked --release -p qingban-engine --features analysis --bin qingban-data \
-  -- run engine/examples/analysis/reconcile.lua --input orders=engine/assets/example.csv
+  -- run engine/examples/analysis/reconcile.luau --input orders=engine/assets/example.csv
 ```
 
-开发模式约每 450 ms 检查本地 `ui/workspace.lua`。新脚本先在独立 Lua 状态中试渲染，通过后切换。编辑中的正文、撤销栈和工作簿继续由 Rust 持有。默认发布版内置脚本，关闭文件监听。标签栏、命令栏和状态栏按变更独立缓存，文档区域用 GPUI 直接绘制。文档内容、MCP 请求和授权句柄不会作为 Lua 界面代码执行。
+开发模式约每 100 ms 检查本地 `ui/workspace.luau`。新脚本在后台编译，随后在独立的 Luau 状态中试渲染，通过后切换。编辑中的正文、撤销栈和工作簿继续由 Rust 持有。默认发布版内置脚本，关闭文件监听。标签栏、命令栏和状态栏按变更独立缓存，文档区域用 GPUI 直接绘制。文档内容、MCP 请求和授权句柄不会作为 Luau 界面代码执行。
 
 ## 打包
 
@@ -148,11 +149,11 @@ scripts/archive.sh
 
 媒体版动态链接 FFmpeg，保留源码校验值、许可证和对应的构建脚本。`QB_FFMPEG_ARCHIVE` 可指向已有的同版源码 tar.xz。默认打包脚本从源码目录生成。小 ZIP 只放运行所需的应用，完整 ZIP 在应用旁附带源码和校验文件。两份 ZIP 的应用内容相同。**对外转交媒体版请使用含源码的完整包**。在 `dist/sizes.json` 中可查询实际字节数。
 
-[测试步骤与测量结果](docs/验证.md) 包括独立复算、原生窗口操作、包体对比和已知限制。
+[Lua 5.4 基线的验证记录](docs/验证.md) 包括独立复算、原生窗口操作、包体对比和已知限制。
 
 
 ## 许可
 
 本仓库自有代码和示例使用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。这是带特定主体排除条款的源码可用许可，允许其他使用者按条款商用。完整条款以 LICENSE 为准。[上游模板](https://github.com/the-shop/mitnc/tree/c60939f0d38bcd3368c16680de33d2cf96adb87a)。
 
-GPUI、mlua、Lua、FFmpeg、字体和其他第三方作品继续遵循各自的原始许可。见 [notices](notices)、[字体许可](engine/assets/windows/NotoSansSC-OFL.txt) 和应用的 `Contents/Resources/Notices`。测试清单指向外部项目的样本，样本版权归各权利人所有。
+GPUI、mlua、Luau、FFmpeg、字体和其他第三方作品继续遵循各自的原始许可。见 [notices](notices)、[字体许可](engine/assets/windows/NotoSansSC-OFL.txt) 和应用的 `Contents/Resources/Notices`。测试清单指向外部项目的样本，样本版权归各权利人所有。

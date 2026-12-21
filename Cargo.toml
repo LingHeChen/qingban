@@ -20,7 +20,7 @@ dev-ui = []
 
 [dependencies]
 qingban = { package = "qingban-engine", path = "engine" }
-mlua = { version = "=0.12.3", features = ["lua54", "vendored", "error-send", "serde"] }
+mlua = { version = "=0.12.3", features = ["luau", "error-send", "serde"] }
 gpui = "=0.2.2"
 anyhow = "1"
 async-channel = "2.5"
@@ -37,6 +37,9 @@ unicode-segmentation = "1"
 
 [target.'cfg(windows)'.dependencies]
 same-file = "1"
+
+[build-dependencies]
+mlua = { version = "=0.12.3", features = ["luau"] }
 
 [profile.dev]
 debug = 0

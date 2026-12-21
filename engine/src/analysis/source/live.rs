@@ -1,5 +1,5 @@
 //! Desktop input. The host binds each input to an already open sheet or
-//! a frozen rectangle of its visible rows. No file path comes from Lua.
+//! a frozen rectangle of its visible rows. No file path comes from Luau.
 use super::*;
 pub(super) mod memory;
 use crate::office::sheet::{COLS, Coord, ROWS, Sheet, column};

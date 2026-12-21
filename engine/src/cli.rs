@@ -20,7 +20,7 @@ const USAGE: &str = r#"轻办数据分析 · qingban-data
 
   qingban-data inspect <文件.csv|文件.xlsx> [--sheet 表名或序号] [--header 行号]
       [--encoding utf8|gbk] [--delimiter ','|';'|'|'|tab] [--preview 行数]
-  qingban-data run <脚本.lua|-> --input 别名=文件 [--input 别名=文件 ...]
+  qingban-data run <脚本.luau|-> --input 别名=文件 [--input 别名=文件 ...]
       [--output 新文件.csv] [--report 报表名] [--preview 行数] [--threads 线程数] [--repeat 次数]
       [--cache-dir 本地缓存目录]
 
@@ -48,12 +48,12 @@ fn read_script(path: &str) -> Result<String> {
     let file: Box<dyn Read> = if path == "-" {
         Box::new(io::stdin())
     } else {
-        Box::new(File::open(path).context("无法打开 Lua 脚本")?)
+        Box::new(File::open(path).context("无法打开 Luau 脚本")?)
     };
     let mut text = String::new();
     file.take(1024 * 1024 + 1)
         .read_to_string(&mut text)
-        .context("请使用 UTF-8 编码的 Lua 脚本")?;
+        .context("请使用 UTF-8 编码的 Luau 脚本")?;
     Ok(text)
 }
 fn parse(cmd: &str, mut args: impl Iterator<Item = String>) -> Result<Job> {

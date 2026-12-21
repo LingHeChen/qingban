@@ -13,7 +13,7 @@ pub fn show(ui: &mut Pane, t: &mut Tab) -> Command {
     let status = Rect::from_min_size(r.left_bottom() - vec2(0., 32.), vec2(r.width(), 32.));
     let mut canvas = Rect::from_min_max(bar.left_bottom(), status.right_top());
     ui.painter().rect_filled(canvas, 0, WORK);
-    // The outer document actions are GPUI buttons, positioned by the Lua shell.
+    // The outer document actions are GPUI buttons, positioned by the Luau shell.
     let mut tools = Rect::from_min_max(
         bar.left_top() + vec2(workspace::TOOLBAR_LEFT, 2.),
         bar.right_bottom() - vec2(workspace::TOOLBAR_RIGHT, 2.),
@@ -58,7 +58,7 @@ pub fn show(ui: &mut Pane, t: &mut Tab) -> Command {
     let p = ui.painter();
     line(p, bar.left_bottom(), bar.right_bottom(), LINE);
     line(p, status.left_top(), status.right_top(), LINE);
-    // Only the short display summary crosses into Lua. The workbook,
+    // Only the short display summary crosses into Luau. The workbook,
     // filter index and editing state stay with the document controller.
     v.status = info;
     cmd

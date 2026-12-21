@@ -26,7 +26,7 @@ impl Render for Tip {
     }
 }
 
-// Documents have their own repaint cadence. The fixed-height Lua components
+// Documents have their own repaint cadence. The fixed-height Luau components
 // can reuse GPUI's entire prepaint/paint/dispatch recording while the document
 // scrolls, plays a video or blinks its cursor. Do not cache the scrolling
 // library or its native input handler inside one of these views.
