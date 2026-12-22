@@ -42,7 +42,7 @@ impl Word {
         let xml = pkg.xml(PART)?;
         let doc = Document::parse(&xml)?;
         let body = child(doc.root_element(), "body").context("没有正文")?;
-        let paragraphs: Vec<_> = body.descendants().filter(|&n| paragraph(n)).collect();
+        let paragraphs: Vec<_> = body_paragraphs(body).collect();
         ensure!(
             paragraphs.len() == self.lines.len(),
             "文档含复杂段落，无法安全调整表格"

@@ -270,3 +270,34 @@ pub(super) fn transformed(
 
 mod morph;
 pub(super) use morph::morph;
+
+/// A document has its own background. Two-cell anchors may also impose
+/// different horizontal/vertical scales after a column width change.
+pub(in crate::editor) fn embedded(
+    ui: &mut Pane,
+    rect: Rect,
+    obj: &qingban::office::DrawingObject,
+    v: &mut View,
+) {
+    let [width, height] = obj.size();
+    let scale = (rect.width() / width).min(rect.height() / height);
+    if !scale.is_finite() || scale <= 0. {
+        return;
+    }
+    let layer = Layer {
+        page: rect,
+        scale,
+        stretch: rect.size() / vec2(width, height) / scale,
+        active: false,
+        sample: None,
+    };
+    let mut clip = sub(ui, rect, "embedded-drawing");
+    layer.object(
+        &mut clip,
+        v,
+        obj.shape(),
+        None,
+        Box2::new(rect),
+        [0., 0., width, height],
+    );
+}

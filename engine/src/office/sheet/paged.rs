@@ -407,12 +407,15 @@ impl Paged {
         output: &mut dyn Write,
         book: &Book,
         index: usize,
+        drawing: Option<&str>,
     ) -> Result<()> {
         self.ensure(ROWS, &AtomicBool::new(false))?;
         let tail = self.tail.get().context("工作表数据区不完整")?;
         let rows = self.rows.read().unwrap();
         if tail.data.is_empty() {
-            output.write_all(sheet.xml(&tail.envelope, ids, book, index)?.as_bytes())?;
+            output.write_all(
+                drawings::attach(sheet.xml(&tail.envelope, ids, book, index)?, drawing)?.as_bytes(),
+            )?;
             return Ok(());
         }
         let doc = Document::parse(&tail.envelope)?;
@@ -505,7 +508,12 @@ impl Paged {
             output.write_all(rendered.as_bytes())?;
         }
         copy_until(pos, tail.data.end, output)?;
-        output.write_all(&tail.envelope.as_bytes()[tail.data.start as usize..])?;
+        if drawing.is_some() {
+            let envelope = drawings::attach(tail.envelope.clone(), drawing)?;
+            output.write_all(&envelope.as_bytes()[tail.data.start as usize..])?;
+        } else {
+            output.write_all(&tail.envelope.as_bytes()[tail.data.start as usize..])?;
+        }
         Ok(())
     }
 }

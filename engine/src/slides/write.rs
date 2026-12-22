@@ -4,6 +4,7 @@ impl Deck {
     pub fn bytes(&self) -> Result<Vec<u8>> {
         ensure!(!self.slides.is_empty(), "至少保留一页");
         let mut changes = Changes::new();
+        let owners = frame::owners(self);
         let xml = self.pkg.xml(PART)?;
         let doc = Document::parse(&xml)?;
         let list = child(doc.root_element(), "sldIdLst").context("没有幻灯片目录")?;
@@ -90,7 +91,19 @@ impl Deck {
                     );
                 }
             }
-            let result = render_slide(slide, &src, &media_ids, &mut |pic| {
+            let frames = frame::prepare(
+                slide,
+                &src,
+                &mut frame::Store {
+                    owner: &path,
+                    pkg: &self.pkg,
+                    refs: &mut refs,
+                    types: &mut types,
+                    changes: &mut changes,
+                    owners: &owners,
+                },
+            )?;
+            let result = render_slide(slide, &src, &media_ids, &frames, &mut |pic| {
                 count += 1;
                 while types.contains(&format!("media/qbp{count}."))
                     || refs.contains(&format!("rIdQBP{count}"))
@@ -175,6 +188,7 @@ fn render_slide(
     slide: &Slide,
     src: &str,
     media_ids: &HashMap<usize, (String, String)>,
+    frames: &HashMap<usize, String>,
     store: &mut impl FnMut(&Picture) -> Result<String>,
 ) -> Result<String> {
     let stripped = slide.strip_edited_builds(src)?;
@@ -229,7 +243,12 @@ fn render_slide(
                 ensure!(shape.shape_id() != 0, "媒体对象缺少编号");
                 playback_updates.push((shape.shape_id().to_string(), m.clone()));
             }
-            added = splice::rewrite(n, original, shape)?;
+            added = splice::rewrite(
+                n,
+                original,
+                shape,
+                frames.get(&shape_index).map(String::as_str),
+            )?;
         } else {
             next = next.checked_add(1).context("对象编号超出范围")?;
             let next = if shape.shape_id() != 0 {
@@ -251,7 +270,9 @@ fn render_slide(
                     esc(&shape.design.name)
                 }
             };
-            if let Some(m) = &shape.media {
+            if let Some(data) = frames.get(&shape_index) {
+                added = frame::frame_xml(shape, next, data);
+            } else if let Some(m) = &shape.media {
                 let pr = shape_pr("rect", "");
                 let ids = media_ids.get(&shape_index).context("媒体关系缺失")?;
                 let poster = shape.image.as_ref().map(&mut *store).transpose()?;

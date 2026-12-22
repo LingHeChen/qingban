@@ -21,9 +21,10 @@ case "$profile" in
 esac
 source scripts/release-env.sh
 cargo build --profile "$profile" --locked "$@"
-output="$PWD/dist/轻办.app"
-mkdir -p "$PWD/dist"
-stage=$(mktemp -d "$PWD/dist/.bundle.XXXXXX")
+output=$(python3 -B scripts/release/package.py app-path)
+mkdir -p "$(dirname "$output")"
+[[ ! -L "$output" && ! -L "$(dirname "$output")" ]]
+stage=$(mktemp -d "$(dirname "$output")/.bundle.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 bundle="$stage/轻办.app"
 exe="$bundle/Contents/MacOS/Qingban"

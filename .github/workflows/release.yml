@@ -27,17 +27,19 @@ jobs:
     with:
       package: true
 
-  build:
-    name: macOS · Build and test
+  macos:
+    name: macOS · Build, test, sign and notarize
+    needs: scripts
     if: github.repository == 'LingHeChen/qingban' && github.ref_type == 'tag'
     runs-on: macos-15
-    timeout-minutes: 100
+    timeout-minutes: 195
+    environment: macos-release
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
       RUSTUP_TOOLCHAIN: 1.97.0
     outputs:
       dmg: ${{ steps.check.outputs.dmg }}
-      artifact: ${{ steps.upload.outputs.artifact-id }}
+      artifact: ${{ steps.signed.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,7 +47,10 @@ jobs:
           fetch-depth: 0
       - name: Check release version and source
         id: check
+        env:
+          MODE: ${{ vars.MACOS_NOTARY_MODE }}
         run: |
+          [[ "$MODE" == relay || "$MODE" == hosted ]]
           test "$(uname -m)" = arm64
           test "$GITHUB_REF_NAME" = "v$(python3 scripts/release/package.py version)"
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
@@ -61,44 +66,8 @@ jobs:
           scripts/bundle.sh --media
           python3 scripts/check_mcp.py offline
           python3 scripts/release/package.py preflight
-          ditto -c -k --keepParent --norsrc "dist/轻办.app" dist/application.zip
-      - name: Transfer the exact tested app and FFmpeg sources
-        id: upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: build-${{ github.run_attempt }}
-          path: |
-            dist/application.zip
-            dist/FFmpeg-source.tar.xz
-            dist/FFmpeg-source.tar.xz.sha256
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 2
-
-  sign:
-    name: macOS · Developer ID and Apple notarization
-    needs: [build, scripts]
-    runs-on: macos-15
-    timeout-minutes: 95
-    environment: macos-release
-    outputs:
-      artifact: ${{ steps.signed.outputs.artifact-id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact }}
-          merge-multiple: true
-          path: dist
-      - name: Check release inputs and prepare DMG tools
-        env:
-          MODE: ${{ vars.MACOS_NOTARY_MODE }}
+      - name: Prepare DMG tools
         run: |
-          [[ "$MODE" == relay || "$MODE" == hosted ]]
-          ditto -x -k dist/application.zip dist
-          python3 scripts/release/package.py preflight
           python3 -m venv "$RUNNER_TEMP/dmg"
           "$RUNNER_TEMP/dmg/bin/python" -m pip install --require-hashes --only-binary=:all: -r scripts/release/requirements.txt
       - name: Sign FFmpeg libraries and app with Developer ID
@@ -135,7 +104,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notary-dmg-${{ github.run_attempt }}
-          path: dist/${{ needs.build.outputs.dmg }}
+          path: dist/${{ steps.check.outputs.dmg }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -153,15 +122,15 @@ jobs:
         with:
           name: release-${{ github.run_attempt }}
           path: |
-            dist/${{ needs.build.outputs.dmg }}
-            dist/${{ needs.build.outputs.dmg }}.sha256
+            dist/${{ steps.check.outputs.dmg }}
+            dist/${{ steps.check.outputs.dmg }}.sha256
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
 
   publish:
     name: Publish verified macOS and Windows downloads
-    needs: [build, sign, windows]
+    needs: [macos, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -169,20 +138,20 @@ jobs:
     steps:
       - name: Confirm both platform jobs produced artifacts
         env:
-          MAC: ${{ needs.sign.outputs.artifact }}
+          MAC: ${{ needs.macos.outputs.artifact }}
           WIN: ${{ needs.windows.outputs.artifact }}
         run: |
           [[ "$MAC" =~ ^[0-9]+$ && "$WIN" =~ ^[0-9]+$ && "$MAC" != "$WIN" ]]
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.sign.outputs.artifact }},${{ needs.windows.outputs.artifact }}
+          artifact-ids: ${{ needs.macos.outputs.artifact }},${{ needs.windows.outputs.artifact }}
           merge-multiple: true
           path: dist
       - name: Verify the six release files and their origin
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          DMG: ${{ needs.build.outputs.dmg }}
+          DMG: ${{ needs.macos.outputs.dmg }}
         working-directory: dist
         run: |
           set -euo pipefail
@@ -214,15 +183,16 @@ jobs:
           test "${#files[@]}" = 6
           mkdir check
           cat > notes.md <<'EOF'
-          ## Word 排版与打印
+          ## 表格、图表与 SmartArt
 
-          - 修复部分 DOCX 和旧版 DOC 表单丢失页眉图片、横线和表格列宽的问题。改进中文混排、行距、合并单元格和跨页表格，减少日期换行和多出空白页的情况。
-          - 改进空白单元格的点击、填写和撤销，保留原有字体和段落样式。打开旧版 DOC 后可另存为 DOCX，保留原件。
-          - 改进多栏、编号、目录、脚注、页码、图片绕排和打印预览。部分公式和图表以只读方式显示。字体缺失或复杂排版仍可能有差异，打印前请核对。[排版验证说明](https://github.com/LingHeChen/qingban/blob/v0.6.5/docs/DOCX验证.md)
+          - 在演示文稿中插入和编辑表格，支持粘贴单元格区域、增删行列、合并与拆分。
+          - 演示、文档和电子表格共用图表与 SmartArt 编辑功能，提供 19 类图表和 28 种布局。可从连续单元格区域创建图表，在大纲里调整节点。部分复杂布局和三维效果仍有差异，详见[图形兼容性](https://github.com/LingHeChen/qingban/blob/v0.6.6/docs/图形兼容性.md)。
+          - 改进旧版 PPT 表格、XLS 图表导入，修复深层嵌套文档可能导致的崩溃和调整 SmartArt 大纲时图片丢失的问题。
+          - 在「MCP 连接与权限」中预览或复制安装提示词，让可信 Agent 配置公开的轻办分析技能和本机轻办 MCP。复制不会开启本机服务或授予表格权限。
 
           ## 更新方式
 
-          使用 GPUI 0.6.4 时，可在首页点「检查更新」。增量包在[个人站](https://fuyaten.online/#work/qingban)上线后即可下载。保存所有文档后再点「重启安装」。使用 0.6.3 或更早版本，或没有适用的增量包时，请下载下方的完整安装包。
+          0.6.5 用户可在[个人站](https://fuyaten.online/#work/qingban)更新包上线后，在首页点「检查更新」，保存文档后重启安装。其他版本或没有适用增量包时，请使用下方完整安装包。
 
           ## 安装轻办
 

@@ -1,0 +1,1090 @@
+{
+  "lo-3d-bar-label.docx": {
+    "sha256": "54ebfd32bf809e4370a682914428721df8cbb738c9f075c0055e743936ade62c",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/3d-bar-label.docx"
+  },
+  "lo-Bar_horizontal_cone.docx": {
+    "sha256": "ffc2669d8d1809a69fe8851b5a5f90147a40bf2e8dd60afc491407056918cac8",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/Bar_horizontal_cone.docx"
+  },
+  "lo-ChartDataTable.xlsx": {
+    "sha256": "3918d82089afe76c8da7f5263de79444712b47584378923589aac8f91cf0e93c",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/ChartDataTable.xlsx"
+  },
+  "lo-DataTable-MultipleLegendEntriesForOneDataSeries.xlsx": {
+    "sha256": "29564553bc14dc5480766e311f00666e006206c7b5867553629a5d1bcf2ecbaf",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/DataTable-MultipleLegendEntriesForOneDataSeries.xlsx"
+  },
+  "lo-EmbeddedExcelChart.docx": {
+    "sha256": "475e994c539d028de601c26972a15ac40bbcd2448979cff5a6a62513cd1e93cf",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlexport/data/EmbeddedExcelChart.docx"
+  },
+  "lo-ExternalRefChart.xlsx": {
+    "sha256": "fd697c16302bf5e00aa29a47069d7eb5bb2e8cc7e1d4b752d198230b9452814f",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sc/qa/unit/data/xlsx/ExternalRefChart.xlsx"
+  },
+  "lo-Horizontal_Organization_Chart.pptx": {
+    "sha256": "2b0e10e3da36b7813a5ee16ec101ad56e7a5b9b215ec1a00dd6b2d4787c6c1ec",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/Horizontal_Organization_Chart.pptx"
+  },
+  "lo-MSO_Custom_Leader_Line.docx": {
+    "sha256": "21f12bb859898e8ffc55281bc2523008c0e2c68c01f832e43b63bde9f22565d5",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/MSO_Custom_Leader_Line.docx"
+  },
+  "lo-PieChartDataLabels.docx": {
+    "sha256": "52c3ddfc080a7cdcdb86e9db55807831b97cf5f155d9df087adcd356919f2374",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/PieChartDataLabels.docx"
+  },
+  "lo-SimpleHistogram.xlsx": {
+    "sha256": "dfe40e742cf92aad408273d17bb0733e1571c309678ec3a3148e10e45a946e56",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/SimpleHistogram.xlsx"
+  },
+  "lo-TableStyleTest.xlsx": {
+    "sha256": "48293a9961176b34a6cb0f8a44c4e76dcafccab241b64d12a6446827e5380cee",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sc/qa/unit/data/xlsx/TableStyleTest.xlsx"
+  },
+  "lo-WPC_tdf158348_shape_text_in_table_cell.docx": {
+    "sha256": "fb09a1dda88c9ba45e600a205f36471e950e1998a988e11c51fe0fca8862daef",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/oox/qa/unit/data/WPC_tdf158348_shape_text_in_table_cell.docx"
+  },
+  "lo-WPC_tdf48610_Textbox_with_table_inside.docx": {
+    "sha256": "d0246eb2884dce656f46bd42f69c391cbcd76eb0c2a2d672b232a67e28f5f8e4",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/oox/qa/unit/data/WPC_tdf48610_Textbox_with_table_inside.docx"
+  },
+  "lo-add_series_secondary_axis.xlsx": {
+    "sha256": "cf37447121b7fd51067de07b04030f9f3167d0fb54936a3b8953402f1a837a4f",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/add_series_secondary_axis.xlsx"
+  },
+  "lo-area-chart-labels.docx": {
+    "sha256": "a280a2c89285b1acbd4942bf44dcb389bcc6a6cbe1fad641d7cc41e93432338e",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/area-chart-labels.docx"
+  },
+  "lo-axis_title_default_rotation.xlsx": {
+    "sha256": "dac92ed1fd00c48806b2c5dbdbec06567c5c28b37c853c9201ada525cb0b50c9",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/axis_title_default_rotation.xlsx"
+  },
+  "lo-axis_title_rotated.xlsx": {
+    "sha256": "b5f7066b9d31246c0fb7322b897d137fcfa4732f28778812c84f565c256bca38",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/axis_title_rotated.xlsx"
+  },
+  "lo-axis_title_rotation.xlsx": {
+    "sha256": "e7fc1a1a030618de4bc678a004935d13d652ffee131161431b5a4149ac165023",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/axis_title_rotation.xlsx"
+  },
+  "lo-bar-chart-labels.docx": {
+    "sha256": "9e60968bbf9860d657d79b0105670ef5089041168bc3d63855920e395905b92e",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/bar-chart-labels.docx"
+  },
+  "lo-barChartRotation.docx": {
+    "sha256": "fca21740627b6211e19f431245cb6a6d7cfd9fa829818d4dfa9ea2c0cecc5a8e",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/barChartRotation.docx"
+  },
+  "lo-barOfPieChart.xlsx": {
+    "sha256": "4baf42c7703e502ea000b7662bee1e5eea1964ace1fd49791be2fe920d8b30ab",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/barOfPieChart.xlsx"
+  },
+  "lo-barOfPieChart2.xlsx": {
+    "sha256": "00a235ef6241be17f5fba9688bf24591b1dc3956a855f6b7909cb9fb29f0b615",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/barOfPieChart2.xlsx"
+  },
+  "lo-bar_chart_simple.xlsx": {
+    "sha256": "2c2f1fbb1dd58e4cdfe375a4ea8d40409f9f39e02c6b6ea7129fe39992f4570b",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/bar_chart_simple.xlsx"
+  },
+  "lo-barchart_outend.xlsx": {
+    "sha256": "a7b9df4896443eaca9348efce134434fab04d5db29523cab49783a107fb4d889",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/barchart_outend.xlsx"
+  },
+  "lo-barchart_totalsrow.xlsx": {
+    "sha256": "138a055ceb0234e7a09b83d7d385c2873b0ed019be437a96e67aa2b1e700d776",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/barchart_totalsrow.xlsx"
+  },
+  "lo-bubble_chart_simple.xlsx": {
+    "sha256": "a852d9d520177739ea09427ef5677c82c011ce69f5bbebfdde4e7cd5bf0bd770",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/bubble_chart_simple.xlsx"
+  },
+  "lo-bubblechart.docx": {
+    "sha256": "cc2e100d52ab3ff24c86848b2c90a9b2b6dbd6356cb07aa09a5b6e041334988a",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/bubblechart.docx"
+  },
+  "lo-chart-area-style-background.xlsx": {
+    "sha256": "5bc92a4dbaf186deda475a0f1350791d9374b997c0367593053df9843fa6b901",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/chart-area-style-background.xlsx"
+  },
+  "lo-chart-area-style-border.xlsx": {
+    "sha256": "744c9484f03974ab7de1599698fbdc0d8ce4f441d06c42d39f9d427af1efed49",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/chart-area-style-border.xlsx"
+  },
+  "lo-chart-auto-background.xlsx": {
+    "sha256": "81c10e8f61d67f0586e9840beb46282e2498a5a41a12455cc02cbeb6d9a924b7",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/chart-auto-background.xlsx"
+  },
+  "lo-chart-data-label-char-color.docx": {
+    "sha256": "9cefc8ebec5d518ef3e34e9ea8441b08e1087f701da3113cc0047d0cad36bf89",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/oox/qa/unit/data/chart-data-label-char-color.docx"
+  },
+  "lo-chart-dupe.docx": {
+    "sha256": "1bd2003ef64e8e5f1fe77d673a71f3185b646686e25494090015e01594f43548",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlexport/data/chart-dupe.docx"
+  },
+  "lo-chart-hatch-fill.xlsx": {
+    "sha256": "833b3ea83e7a71c92c712b0af8afe46615157c600284399487a40868b54db533",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/chart-hatch-fill.xlsx"
+  },
+  "lo-chart-in-footer.docx": {
+    "sha256": "79680f48b0365e48d532b7e712fc3e292b3867d147e80b7e68365b1912c722aa",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlexport/data/chart-in-footer.docx"
+  },
+  "lo-chart-prop.docx": {
+    "sha256": "8743d336c0c6f99947756d6f41b0a4d9b93ec46bc2e3f1a5f5ac90d3ce1e683c",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlexport/data/chart-prop.docx"
+  },
+  "lo-chart-series-different-lengths.docx": {
+    "sha256": "ad47678b4bc37c8a461341a2470f456126805c2b3b3856135ddd954d63099ec3",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/chart-series-different-lengths.docx"
+  },
+  "lo-chart-size.docx": {
+    "sha256": "3ff36705fd033b17d9869bbbd8ca4cdf9845e2cc92255406cc317eb2368f1350",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlexport/data/chart-size.docx"
+  },
+  "lo-chart-text-can-overlap.xlsx": {
+    "sha256": "7eab189d9fb1d3f1eaccb2c20c1b8149fb8cff206dc5df0908fae3228145f684",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/chart-text-can-overlap.xlsx"
+  },
+  "lo-chart.docx": {
+    "sha256": "222628bcdb587c232e968d6aa1ba0a70dfd80845a4a2b8050316ec9d142ad33f",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/chart.docx"
+  },
+  "lo-chart.xlsx": {
+    "sha256": "d663eced296e125f8361c7e56241bc92e9c82e47d0fdb11645dfc190f289528c",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/chart.xlsx"
+  },
+  "lo-chart_hyperlink.xlsx": {
+    "sha256": "b6dc58cd4e3d357e429ffc1cf16cdea1bf909593f1fc8d939f0a5fbac8218b08",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sc/qa/unit/data/xlsx/chart_hyperlink.xlsx"
+  },
+  "lo-chart_label_text_break.xlsx": {
+    "sha256": "4594b6365c97ce9fd988590c51f5b4a3d7ac443db5b8cd153c375d01a00d9d37",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/chart_label_text_break.xlsx"
+  },
+  "lo-chart_pie2007.xlsx": {
+    "sha256": "770ded2ab083983cb66d086ce69b46415bf81a9f2156e89e1c078c07cdd3d71c",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/chart_pie2007.xlsx"
+  },
+  "lo-chart_pt_color_bg1.pptx": {
+    "sha256": "11b8fbd9710c79a9e0d7bc466f27a071dc7a8f0de3078eaf79e7967af46d5c1e",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/chart_pt_color_bg1.pptx"
+  },
+  "lo-chart_title.xlsx": {
+    "sha256": "4db87f036e68122eb7175110044acb3cd4d572b25289a4dc8d42033033cddad3",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/chart_title.xlsx"
+  },
+  "lo-chart_with_name_range.xlsx": {
+    "sha256": "16accb64a96a46c2479706795196b294c2e1f022adad8a55c08d5c68f7302e81",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/chart_with_name_range.xlsx"
+  },
+  "lo-clustered-bar-chart-labels.docx": {
+    "sha256": "44d0341f190ef1469ac9f0540f38da8090bc788436d344c259f393e109279da6",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/clustered-bar-chart-labels.docx"
+  },
+  "lo-color_funnel.xlsx": {
+    "sha256": "146266cbba8dd47199b8d0119b8d5b6dcc0a6b761c20cc4f47932c43cb971c1a",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/color_funnel.xlsx"
+  },
+  "lo-column-style.xlsx": {
+    "sha256": "ce3f69fd3e5ee8a90cc72eaea6d9034b608b16f6153fcefc2d8e1c5002982a58",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sc/qa/unit/data/xlsx/column-style.xlsx"
+  },
+  "lo-combined_chart_secondary_axis.xlsx": {
+    "sha256": "0015009fc38d458ebea94b3720d5633a8c9074a927313867595967fe588ae6e9",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/combined_chart_secondary_axis.xlsx"
+  },
+  "lo-cool14390_chart_external_ref.xlsx": {
+    "sha256": "0ac3210e287dac97ac9449543305272c8d46d984167b68d6ddf5b636b3de938c",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sc/qa/unit/data/xlsx/cool14390_chart_external_ref.xlsx"
+  },
+  "lo-custom_data_label.xlsx": {
+    "sha256": "a06388ace087fa829a2fb2cd967950106ca54cb7f321cece2dbc0b4487f369d9",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/custom_data_label.xlsx"
+  },
+  "lo-data_label.xlsx": {
+    "sha256": "8ab83989c98e0f5330feac6b3cd607963a220f261c0368ff0708469edf5509ba",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/data_label.xlsx"
+  },
+  "lo-data_labels_fill_color.xlsx": {
+    "sha256": "7dfe226ac3eb2a50bc55839882e633dd069ef58d58b8d9f6d1aae1f833e18c19",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/data_labels_fill_color.xlsx"
+  },
+  "lo-deleted_data_labels.xlsx": {
+    "sha256": "e0ef43eb4392b153eabb04c11ed0620e8f4500f1c96b89eeb0fa4fc5cbb24603",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/deleted_data_labels.xlsx"
+  },
+  "lo-doughnut-chart-labels.docx": {
+    "sha256": "5d865da68839de3f9bdccde10e660ae94fa27a901fbb4e9efa2ec1591c42feb4",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/doughnut-chart-labels.docx"
+  },
+  "lo-doughnutChart.docx": {
+    "sha256": "1309cf2dbad88a3a7b35d12d62bfdaf84bb1ba9862ad6ce2fc15b50c9543155a",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/doughnutChart.docx"
+  },
+  "lo-drawinglayer-pic-pos.docx": {
+    "sha256": "e0b3c4c37aefb988a71be3f51e0920c0bd503b50731fef8d1315a5f577591ebf",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlexport/data/drawinglayer-pic-pos.docx"
+  },
+  "lo-drawingml-flipv.docx": {
+    "sha256": "21453fa5e14af894ac3659c66eed5047b75232f02d357653ce24757dd6420314",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlexport/data/drawingml-flipv.docx"
+  },
+  "lo-empty_chart.xlsx": {
+    "sha256": "8a6daff78d286bddae7555d875912e07d8092f3043efd70ebadcdccdfb6dc06a",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/empty_chart.xlsx"
+  },
+  "lo-fdo78290_Combination_Chart_Marker_x.docx": {
+    "sha256": "5ef6ce938f76139837d961de1c06573c35a7877f1e343a9ef23b22f695ef9c87",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/fdo78290_Combination_Chart_Marker_x.docx"
+  },
+  "lo-fdo78290_Line_Chart_Marker_x.docx": {
+    "sha256": "c6f71f8268895a7933606e637d594a16b646f097c2f93553324af157cc9d359f",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/fdo78290_Line_Chart_Marker_x.docx"
+  },
+  "lo-fdo78290_Scatter_Chart_Marker_x.docx": {
+    "sha256": "41a6ef7ea59d6388d9fdb1eb7e60dc480ffeb9042dac81677ba4cc844c3b2834",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/fdo78290_Scatter_Chart_Marker_x.docx"
+  },
+  "lo-floating-table-section-columns.docx": {
+    "sha256": "a998eddac7ced1b3519661356d5006dcafbf8873947b72a517d930f77cab3a4e",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlimport/data/floating-table-section-columns.docx"
+  },
+  "lo-funnel-label-options.xlsx": {
+    "sha256": "479745fef9364b3755c37fdb13b7f75a0dd3f22390f4a29b9af9a4afcf2e71d3",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/funnel-label-options.xlsx"
+  },
+  "lo-funnel1.xlsx": {
+    "sha256": "d3dbb6c78a650d51d2d42e1c1daed23e84be58d0193134e51898a5485e38adf5",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/funnel1.xlsx"
+  },
+  "lo-inline-formula-text-mode.docx": {
+    "sha256": "bd3bc66e050f6622250100464a95755c9c057e04eb11e4cbabc5b0597ac2adf9",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlimport/data/inline-formula-text-mode.docx"
+  },
+  "lo-invertIfNeg_bubble.xlsx": {
+    "sha256": "e3966923b40b0f3440827eae7358dc31af99c656c9760cb1c75c0b6c28a69783",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/invertIfNeg_bubble.xlsx"
+  },
+  "lo-line-chart-label-default-placement.docx": {
+    "sha256": "ec6212c301a99f1ea74eb409de501856aa1c83758b814e6efdab77e15984f452",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/line-chart-label-default-placement.docx"
+  },
+  "lo-line-rotation.docx": {
+    "sha256": "936bae72ddaee74edf7d2a405702854ef8e0d2d4d3975a05394d85aca6c7f724",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlimport/data/line-rotation.docx"
+  },
+  "lo-line-vertical-rotation.docx": {
+    "sha256": "86ef5b5b3fc8805c21eec01b942ad07c5e1a8ba0889340f44040a9a6fc491118",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/oox/qa/unit/data/line-vertical-rotation.docx"
+  },
+  "lo-line-wps-only.docx": {
+    "sha256": "e7d811ebad124268e60ceaba409224b6a54f0b7f7e31092b5f6acaa71d60d9d8",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlimport/data/line-wps-only.docx"
+  },
+  "lo-ole-anchor.docx": {
+    "sha256": "75a99107b62904204e9741e62d9b6d010cdafa7cdbe84d5c0db95c6e40df6b8f",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlimport/data/ole-anchor.docx"
+  },
+  "lo-pareto-gapwidth.xlsx": {
+    "sha256": "9835a85a0003b0e74a1c1c2a6044a1297c9695c33ecc09f2edac4daf1be767d4",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/pareto-gapwidth.xlsx"
+  },
+  "lo-paretoLine.xlsx": {
+    "sha256": "46f96c30f6de3a0bcd8a990d950854bc696aec5a7d2c1c4d051836b4f9c733ac",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/paretoLine.xlsx"
+  },
+  "lo-paretoline-test.xlsx": {
+    "sha256": "844e01282580ebf1ad68056c0e9ac4218261fccf00db0aa877c4ec52fb07b741",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/paretoline-test.xlsx"
+  },
+  "lo-pieChartRotation.docx": {
+    "sha256": "bee59944662aa1dcadd6cffc9e360232a83ed370ce408bb9c86e5c8677e77ced",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/pieChartRotation.docx"
+  },
+  "lo-pieOfPieChart.xlsx": {
+    "sha256": "7d3363fef6e63574bd317aad786c39af0570e7b0957d0bffaa206f2bf1ad6407",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/pieOfPieChart.xlsx"
+  },
+  "lo-pieOfPieChart2.xlsx": {
+    "sha256": "60ae5248cd26cc83a6922d9955007ebff0e77ed8593e9382c22fd513d89456b6",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/pieOfPieChart2.xlsx"
+  },
+  "lo-pie_chart_datapoint_explosion.xlsx": {
+    "sha256": "362150ac19673a8829bcdb5a5a93a4934cbc5bdbd5fe45f71cbfadd3fa4dc36c",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/pie_chart_datapoint_explosion.xlsx"
+  },
+  "lo-piechart_deleted_legend_entry.docx": {
+    "sha256": "5e62bfd50b689dfa9d8c37db1c973fc3c30bf0cdb6bcaabb0f8fff7957ddc0fd",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/piechart_deleted_legend_entry.docx"
+  },
+  "lo-piechart_deleted_legendentry.xlsx": {
+    "sha256": "865627ad47e00e58c60428082a060a759a24b91b8ccb6013826da04452366c18",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/piechart_deleted_legendentry.xlsx"
+  },
+  "lo-piechart_legend.xlsx": {
+    "sha256": "66b9c4a1ce83b6d6bd8d666fbfcf73c1391dd87c3f81e9908bfb8a564809cfd8",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/piechart_legend.xlsx"
+  },
+  "lo-piechart_outside.xlsx": {
+    "sha256": "984717a353cf94414c05a2aa9214292ae8b0d3b43fd097f84b12dc53016084b6",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/piechart_outside.xlsx"
+  },
+  "lo-pivot_dark1.xlsx": {
+    "sha256": "f0e8cb1efb1f689af282821c586522597c952c495e6db6c4f5ea2e7448f6f517",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sc/qa/unit/data/xlsx/pivot_dark1.xlsx"
+  },
+  "lo-predefined-table-style.pptx": {
+    "sha256": "f3711fb2c44295c7d93ae92e5a5458af14a49e049ace24cc6fc64a3e3c0018bc",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/predefined-table-style.pptx"
+  },
+  "lo-queryTableExport.xlsx": {
+    "sha256": "b665ed05b9ed01d98ca6b01c080d91a9cbe1b9bf805cc53ef640bb95c89f64ce",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sc/qa/unit/data/xlsx/queryTableExport.xlsx"
+  },
+  "lo-radar-chart-labels.docx": {
+    "sha256": "8892b6e8ab08b1087f4856e9a048097af8289a3dd00b707967d5bbe8eda45dc9",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/radar-chart-labels.docx"
+  },
+  "lo-scatter-chart-text-x-values.docx": {
+    "sha256": "2fc8702a5c24cc6af148d1a129cac100a75625fba6eef52a2419f72d66d8b560",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/scatter-chart-text-x-values.docx"
+  },
+  "lo-secondary_axis_title_default_rotation.xlsx": {
+    "sha256": "08d9d76112aa7938db8422d86f18e833e05361af27d92b9ca67e1aaba4d5cdec",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/secondary_axis_title_default_rotation.xlsx"
+  },
+  "lo-smartart-accent-process.pptx": {
+    "sha256": "17e6753da5141ca7cfc8f6771429b66b40b5b33269c3a61a2e4c7c6f29dae786",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-accent-process.pptx"
+  },
+  "lo-smartart-autoTxRot.pptx": {
+    "sha256": "7c5e882567fbe88bdbd7afd7b021008c427216e55f4c5058b480074032d4635e",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-autoTxRot.pptx"
+  },
+  "lo-smartart-autofit-sync.pptx": {
+    "sha256": "589ffe1c7dfbd8eb8473021b780a80c6114133fcfb3b1464c5e3ac44f70c59e4",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-autofit-sync.pptx"
+  },
+  "lo-smartart-background-drawingml-fallback.pptx": {
+    "sha256": "ee60357bcf324a099d796347ecb3ab64ce1f4849be3c0d8e1027e75c3eff6a36",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-background-drawingml-fallback.pptx"
+  },
+  "lo-smartart-background.pptx": {
+    "sha256": "55b034bcc0f484a49fd0ae2d98c277d2c31f249cfe4758b500ec29de824a4f6c",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-background.pptx"
+  },
+  "lo-smartart-bullet-list.pptx": {
+    "sha256": "482c2b4b1a146220e76b14bd31b1c9e6168c91194f7f3088df444ac2060a3e3e",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-bullet-list.pptx"
+  },
+  "lo-smartart-center-cycle.pptx": {
+    "sha256": "8d755ff2fc88e0ff6cff0c25f995bade7a58dbec472687ad52877d7989de43ea",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-center-cycle.pptx"
+  },
+  "lo-smartart-chevron.pptx": {
+    "sha256": "a6a9011c6d7b542a91dfcc1e6ba4c2e7d468f027b8ceab9663882b0f77efdf08",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-chevron.pptx"
+  },
+  "lo-smartart-children.pptx": {
+    "sha256": "ab9b0d6ae65f411716e4f0e6784782d75f3110a1cbc8c691a35a3095ee178a08",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-children.pptx"
+  },
+  "lo-smartart-cnt.pptx": {
+    "sha256": "42363e3ed1f8c0f06ec566de4de0177b998f4433b260d17a1bca29b3a565ceb3",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-cnt.pptx"
+  },
+  "lo-smartart-composite-infer-right.pptx": {
+    "sha256": "c1069e41469ba37bdef0cf5752151f52ce614287c0fc62a466fe8fcf04c01179",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-composite-infer-right.pptx"
+  },
+  "lo-smartart-continuous-block-process.pptx": {
+    "sha256": "62c931df23533946fb51d8257bfb34c7a1f123206af36d6b1cdcc1fa1df511b3",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-continuous-block-process.pptx"
+  },
+  "lo-smartart-cycle-matrix.pptx": {
+    "sha256": "48f18cdc8bac44bd07bd36eddacac33397f41f1b4ab9ced27663c028fff227f1",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-cycle-matrix.pptx"
+  },
+  "lo-smartart-cycle.pptx": {
+    "sha256": "11b660611f00e297661a663a0904d7247fbbe173caa67ee36dbad68b1dfd9e0c",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-cycle.pptx"
+  },
+  "lo-smartart-data-follow.pptx": {
+    "sha256": "860b23834bdc0f8073092d04fbc049449f234e555d5772d4f9025e4b449bc0b6",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-data-follow.pptx"
+  },
+  "lo-smartart-dir.pptx": {
+    "sha256": "f4022c7b06b9bcfabd4a763719172a97647b4e585135a6ece29003ba96414d54",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-dir.pptx"
+  },
+  "lo-smartart-font-size.pptx": {
+    "sha256": "7aba5a399337fc0b6f45b5a340cb32f5ade07142487f2663dd01fe320e1886f3",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-font-size.pptx"
+  },
+  "lo-smartart-hierarchy-turned-root.pptx": {
+    "sha256": "9fb9788727b497f2428a1700b6619e274fd6e0776b99677a0446f885bbc6274b",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-hierarchy-turned-root.pptx"
+  },
+  "lo-smartart-hierarchy3-two-parents.pptx": {
+    "sha256": "483e1d70dc7d3a9955a4e83b8b0ed2ad28b4fa8708b90e19fd7ed7676b231cce",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-hierarchy3-two-parents.pptx"
+  },
+  "lo-smartart-hprocess9-four-nodes.pptx": {
+    "sha256": "33b282ab3c1a167e959834d97670d4902f3847f291c7b8460a7db5826d698899",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-hprocess9-four-nodes.pptx"
+  },
+  "lo-smartart-increasing-arrows-margins.pptx": {
+    "sha256": "6717bdcd07335941d085f283ff5c68f3ab0f1cab4a67f9b58f87feca64ad34e9",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-increasing-arrows-margins.pptx"
+  },
+  "lo-smartart-interopgrabbag.pptx": {
+    "sha256": "ef7450d6f0588fb5b81e9c570b01bb4cde930f3beb7aaa70e267643997cdb14b",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-interopgrabbag.pptx"
+  },
+  "lo-smartart-linear-rule-vert.pptx": {
+    "sha256": "6c742f4d18c4de4af78c4854f49394ea1c0761d2e834590b64c90c6d5b15330d",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-linear-rule-vert.pptx"
+  },
+  "lo-smartart-linear-rule.pptx": {
+    "sha256": "91c0c8598059d06331b5a5db3a0b3503b8f37e9ce0e164c978a48d5cdafed570",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-linear-rule.pptx"
+  },
+  "lo-smartart-maxdepth.pptx": {
+    "sha256": "6dd884dd5865f5f51260d5fd3b07257d1cec1b229f39f962d84d8f1b167483ae",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-maxdepth.pptx"
+  },
+  "lo-smartart-missing-bullet.pptx": {
+    "sha256": "3057c76a2ed4e0995a209873ced2a56b8bb56437ecce62c31caf18eafb688ddb",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-missing-bullet.pptx"
+  },
+  "lo-smartart-multidirectional.pptx": {
+    "sha256": "d1e608a650dd52a219c530df66dceb824da625dcbb94062df2bf8348369b2876",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-multidirectional.pptx"
+  },
+  "lo-smartart-org-chart.pptx": {
+    "sha256": "7a457c32c73efed6244cf79e184994a2f2a0cb65901f6ce4f3dfcd22dbcf4ac1",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-org-chart.pptx"
+  },
+  "lo-smartart-org-chart2.pptx": {
+    "sha256": "e09fe90dd306496aa5b856daf036748ce3267994118faccec6b2153d942ba9ec",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-org-chart2.pptx"
+  },
+  "lo-smartart-picture-strip.pptx": {
+    "sha256": "6424c0c3dd8a19884365cf9d7c8bf2e24963fc9233afb4846345ea52cb9978d0",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-picture-strip.pptx"
+  },
+  "lo-smartart-preserve.pptx": {
+    "sha256": "e11d9ab15a806c4e2e659014535831f645c787f071ddeccf930e751497579139",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-preserve.pptx"
+  },
+  "lo-smartart-pyramid-1child.pptx": {
+    "sha256": "38aef336872cb79e3e4bfa313f511db85c6f60d19118ec63dc3aa8d25c1ae3cc",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-pyramid-1child.pptx"
+  },
+  "lo-smartart-recursion.pptx": {
+    "sha256": "e1e55d4e3d31079ec552aa55d881773997e41c7a177724a3990f5d3b4eaa8d5d",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-recursion.pptx"
+  },
+  "lo-smartart-relids-main-namespace.pptx": {
+    "sha256": "3c9366f59c544377a074628aa0217b071f104a70afa6dc8420eaa0dc9906065b",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-relids-main-namespace.pptx"
+  },
+  "lo-smartart-rightoleftblockdiagram.pptx": {
+    "sha256": "e5ccf6cc6c4aeb9faa4aa9facfa9cb9635246131545b212d7980c7845e9f8bc5",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-rightoleftblockdiagram.pptx"
+  },
+  "lo-smartart-rotation.pptx": {
+    "sha256": "f170b07db0203a12d3ff869d1e7e31c638816c3738606862ff012686894163d9",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-rotation.pptx"
+  },
+  "lo-smartart-rotation2.pptx": {
+    "sha256": "489a00825c38a00c17a457411e033ea4fde500c28f6f28477f52e6353417ef0e",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-rotation2.pptx"
+  },
+  "lo-smartart-shared-shape-paragraphs.pptx": {
+    "sha256": "d1ab9005b9adc46de3f20ca3b8ff813b1c2a344c127b862a3ce82418ab19c314",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-shared-shape-paragraphs.pptx"
+  },
+  "lo-smartart-snake-rows.pptx": {
+    "sha256": "1c9e0d9e75ad4b25b8cf4073c07473bb92a97fcf59f451d4f9d7d9f45202ebf2",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-snake-rows.pptx"
+  },
+  "lo-smartart-tdf134221.pptx": {
+    "sha256": "761ff09c0d29efa8ed013a34c1deb4b0acfe3006a7c84f06f7d42eea53567725",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-tdf134221.pptx"
+  },
+  "lo-smartart-text.pptx": {
+    "sha256": "2e38dd189152e2bcf2f368a71495a02747b818087063ed46d9720fd708f2b0ec",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-text.pptx"
+  },
+  "lo-smartart-vertical-block-list.pptx": {
+    "sha256": "c2922783b786935b7b21c1a03e0547d02ab8412e4684ab874c7e64e750e5794c",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-vertical-block-list.pptx"
+  },
+  "lo-smartart-vertical-box-list.pptx": {
+    "sha256": "3004536746aed2f7e0715eb4af05fe52db10cb445354c8d717dcdf4eb7c96d43",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart-vertical-box-list.pptx"
+  },
+  "lo-smartart.docx": {
+    "sha256": "41f67ce46a753c0762e885546782f786d2bda9815c4263ecbae0e713816d787d",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlexport/data/smartart.docx"
+  },
+  "lo-smartart1.pptx": {
+    "sha256": "373232744581a3c91375b9ea4a48cc91fe18994f7f6d0b5004a489564e108866",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/smartart1.pptx"
+  },
+  "lo-smoothed_series.xlsx": {
+    "sha256": "27d955c3faa274d5217f7a145b787850038a00c4f00c85e7eeee80527378b918",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/smoothed_series.xlsx"
+  },
+  "lo-smoothed_series2007.xlsx": {
+    "sha256": "17770f1ce46ee2035545c6635a1ae336ef2858b8772149426713df46520212cf",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/smoothed_series2007.xlsx"
+  },
+  "lo-strict-smartart.docx": {
+    "sha256": "2d0889010bb046687afce0344c3ec573c17200971d0dfae8a31447280cf86b74",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlexport/data/strict-smartart.docx"
+  },
+  "lo-strict_chart.xlsx": {
+    "sha256": "d50e8647c9dffd3226eb3e038ba859a70bf3a423ca84974dedd9aeecc9f3d88f",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/strict_chart.xlsx"
+  },
+  "lo-table-list.pptx": {
+    "sha256": "45bbdf87ec5bcf7d27ccd4edc0e5fc4e11f24b5b15a08a8596e1ca52a25aba49",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/table-list.pptx"
+  },
+  "lo-tableBorderLineStyle.pptx": {
+    "sha256": "137e3b9c380f965bb2650d6760f7c4d7c32f2b64ec3bc64c8150e9281363386f",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/tableBorderLineStyle.pptx"
+  },
+  "lo-table_width.docx": {
+    "sha256": "4c748aab78206fcff4428d0b329679a70ad3a201a677a266ada72fdf660fc682",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlimport/data/table_width.docx"
+  },
+  "lo-tablerefsnamed.xlsx": {
+    "sha256": "1a61f21a603403444587f695434cdd52c4777a0b71c827ea5a8db67afe1a3860",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sc/qa/unit/data/xlsx/tablerefsnamed.xlsx"
+  },
+  "lo-tablescale.pptx": {
+    "sha256": "e1480512808fbf1703fe79403795ba1f567b1d3801541cbfb4a60d40643cf8c9",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/tablescale.pptx"
+  },
+  "lo-tdf104792-smart-art-animation.pptx": {
+    "sha256": "285146ebe9a20b73c34556d5e4c933f084882d88d54512f2b8528680cc182742",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/tdf104792-smart-art-animation.pptx"
+  },
+  "lo-tdf115558_footnote_chart.docx": {
+    "sha256": "83608298c589f24cce3776832b798c775ef0cd5d47c9cec6edb5926da8f2b8f5",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/tdf115558_footnote_chart.docx"
+  },
+  "lo-tdf132302_SmartArt_rightArrow.pptx": {
+    "sha256": "87c36c601e14acd106ceb92a1c1b4142a74cd1a799b426144774566348a81366",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/tdf132302_SmartArt_rightArrow.pptx"
+  },
+  "lo-tdf135184RoundLineCap.xlsx": {
+    "sha256": "1039f426846b1cc48004a6a99a2b3017a7a0dab54cd095b2ac0a405ceb2bf6fa",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/tdf135184RoundLineCap.xlsx"
+  },
+  "lo-tdf135184RoundLineCap2.xlsx": {
+    "sha256": "d14e902c83decbdba577573e0bbf2da2638af45b7ec984c443eb7aca45d52d37",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/tdf135184RoundLineCap2.xlsx"
+  },
+  "lo-tdf135953_SmartArt_textposition.pptx": {
+    "sha256": "b7594024d05b7ca5eb1e0052ffd7e45d9369c3a4c8c7b373ca991f237683707d",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/tdf135953_SmartArt_textposition.pptx"
+  },
+  "lo-tdf141969-font_in_table_with_style.docx": {
+    "sha256": "228ff51fb994b04b38160cdf34087fdddbd50d422bb788e7153c0b24e3c49233",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlimport/data/tdf141969-font_in_table_with_style.docx"
+  },
+  "lo-tdf144092-tableHeight.pptx": {
+    "sha256": "408052578efa225fa43ead4bfa6f2ad947355b55b2b1710dc2f75a629f948893",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/tdf144092-tableHeight.pptx"
+  },
+  "lo-tdf145528_SmartArt_Matrix.pptx": {
+    "sha256": "ea1fa9f4dcd2bccf785bb4f4d36e501b8294bdc59efabeee1c68aea43241d955",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/tdf145528_SmartArt_Matrix.pptx"
+  },
+  "lo-tdf149551_SmartArt_Gear.pptx": {
+    "sha256": "c1d2823c0928c852ae8cb78ca3cb1140197d91848199849e1888e28d24a6548d",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/tdf149551_SmartArt_Gear.pptx"
+  },
+  "lo-tdf149551_SmartArt_Pie.pptx": {
+    "sha256": "dc345e8cfbd608548c231d3a15d7218e5f2da92f1d2f4617d2fdc34d031cf0cd",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/tdf149551_SmartArt_Pie.pptx"
+  },
+  "lo-tdf149551_SmartArt_Pyramid.pptx": {
+    "sha256": "4248055695134f2b542d63a7bbc702df8b45d2f7c5f725b57c91588d2d367594",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/tdf149551_SmartArt_Pyramid.pptx"
+  },
+  "lo-tdf149551_SmartArt_Venn.pptx": {
+    "sha256": "bf97f5478f8d18407c0fe5ba0d3c3cd3927ef737c2073f26060b9c8f1ecf3432",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/tdf149551_SmartArt_Venn.pptx"
+  },
+  "lo-tdf151518_SmartArtTextLocation.docx": {
+    "sha256": "e18264529bb077d91e213a146a542e106df6e831dd3e936baa1aaa2131c8a9b8",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/oox/qa/unit/data/tdf151518_SmartArtTextLocation.docx"
+  },
+  "lo-tdf151818_SmartartThemeFontColor.xlsx": {
+    "sha256": "379aece9fa1610bed5c9a84af406b5c3808249a9139addc3d0b36e5608c2ff77",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sc/qa/unit/data/xlsx/tdf151818_SmartartThemeFontColor.xlsx"
+  },
+  "lo-tdf161607PieChartLeaderLinesColorWidth.xlsx": {
+    "sha256": "801fcd09c2ded879c389cb05ec8236392af65c791642defc7472b190c007fc5d",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/tdf161607PieChartLeaderLinesColorWidth.xlsx"
+  },
+  "lo-tdf163727_histogram_roundtrip_multi_chart.xlsx": {
+    "sha256": "204111ed368f1f3922705c0a8c1176069ccaa888e9324b52e1608d5be6a4c309",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/tdf163727_histogram_roundtrip_multi_chart.xlsx"
+  },
+  "lo-tdf163727_histogram_underflow_overflow.xlsx": {
+    "sha256": "eae06f9cf985eb1c3e6bc70fbc1aef1fc4d012ec6a3de0f9a272c310d0a393c3",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/tdf163727_histogram_underflow_overflow.xlsx"
+  },
+  "lo-tdf168755_anim_on_SmartArt.pptx": {
+    "sha256": "bfc1f1c500129215275800865e9e68d467dddf473d9dbcd13e0fe36270a005b6",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sd/qa/unit/data/pptx/tdf168755_anim_on_SmartArt.pptx"
+  },
+  "lo-tdf54095_SmartArtThemeTextColor.docx": {
+    "sha256": "7b2dce54389583321d715b7f9ed14694617eac82ca91d72f047234bc5dfa0dbe",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/oox/qa/unit/data/tdf54095_SmartArtThemeTextColor.docx"
+  },
+  "lo-tdf75573_lostTable.docx": {
+    "sha256": "f21fc316c5726fc6e86bb5ab1fefd2e2c31c0dc5ace342bc2d1220980788c0ba",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sw/qa/extras/ooxmlimport/data/tdf75573_lostTable.docx"
+  },
+  "lo-tdf83671_SmartArt_import.xlsx": {
+    "sha256": "e713a591e918b57da4c41dcec4a168e82ee6d02b5eca423ec2a1fb8598370fd9",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/sc/qa/unit/data/xlsx/tdf83671_SmartArt_import.xlsx"
+  },
+  "lo-tdfPieNumFormat.xlsx": {
+    "sha256": "ff6dd753b8dcadae997b621df8a0181c6eeafac734f3920aa66c040435d6a24a",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/tdfPieNumFormat.xlsx"
+  },
+  "lo-test3DAreaChartZAxis.xlsx": {
+    "sha256": "3f40dc9e8f0a91c65e6b07c662fe06a6d68d639d5dc3051bda8fef46b15ceb2a",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/test3DAreaChartZAxis.xlsx"
+  },
+  "lo-testAreaChartLoad.docx": {
+    "sha256": "8f2dfc9080c1af69756abf6a57aaed0274e4de6efc7269e4a9cd1ced808ad6c4",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/testAreaChartLoad.docx"
+  },
+  "lo-testBarChart.docx": {
+    "sha256": "0b508b08daeb7b6ba664415147d7180ec88b62ecc21d74a0ff466b5adfaecc21",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/testBarChart.docx"
+  },
+  "lo-testBarChartDataPointPropDOCX.docx": {
+    "sha256": "a1edca25992d536ff224b9568f8b01c3629138b4c1f9dab7667d8a153fd2b4ea",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/testBarChartDataPointPropDOCX.docx"
+  },
+  "lo-testBarChartDataPointPropXLSX.xlsx": {
+    "sha256": "a77bd52b409392912ee841f2c64dd689f262b9406aa520b7a56acc7c90ab90df",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/testBarChartDataPointPropXLSX.xlsx"
+  },
+  "lo-testChartDataTable.docx": {
+    "sha256": "6603e0793e83b9d3be6e4918a69ecf936b055cfd6873d325df99971b81626abc",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/testChartDataTable.docx"
+  },
+  "lo-testChartTitlePropertiesBitmapFill.docx": {
+    "sha256": "96b3d772b0a8a25d2d28c59b1c0bdae47cd75c7c30fcc2786966155b3ea245c1",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/testChartTitlePropertiesBitmapFill.docx"
+  },
+  "lo-testChartTitlePropertiesBitmapFill.xlsx": {
+    "sha256": "1c7f11ebedeebe40d4fc6f3dfbbb068c571597bf9dd0595496e6678b15a346eb",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/testChartTitlePropertiesBitmapFill.xlsx"
+  },
+  "lo-testChartTitlePropertiesColorFill.docx": {
+    "sha256": "f952d917a81c556e10d599ff0703cd9816f97278f166e2de28667734a9f31106",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/testChartTitlePropertiesColorFill.docx"
+  },
+  "lo-testChartTitlePropertiesColorFill.xlsx": {
+    "sha256": "a9b41bbacc366480a0cb3de3b319dd5bbdf8d8941aef0be59247e912861da3b3",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/testChartTitlePropertiesColorFill.xlsx"
+  },
+  "lo-testChartTitlePropertiesGradientFill.docx": {
+    "sha256": "661f3cd72751453940c830e2fa8bc516a61399868fb2a404e79b7dd518870d7f",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/testChartTitlePropertiesGradientFill.docx"
+  },
+  "lo-testChartTitlePropertiesGradientFill.xlsx": {
+    "sha256": "367f7b9a94307b9696fe63ce5be68c1f57f899395faba3b4e61a2000c0e831cd",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/testChartTitlePropertiesGradientFill.xlsx"
+  },
+  "lo-testCombinedChartAxis.xlsx": {
+    "sha256": "1eb3e6f4efffb9776eb52e3590189d6801d0f9410158bd51654acaaf58177a44",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/testCombinedChartAxis.xlsx"
+  },
+  "lo-testCustomlabeltext.docx": {
+    "sha256": "5ee64837e119e6ce2e8b86029a11a3a16f8870499b9712e010a822bd6a0e6e79",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/testCustomlabeltext.docx"
+  },
+  "lo-testDataseriesOverlapStackedChart.xlsx": {
+    "sha256": "aab7586a465aca492d58655a9eb30e5fdd96b9cf0afae60a441d6e6ba25ed6dd",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/testDataseriesOverlapStackedChart.xlsx"
+  },
+  "lo-testErrorBarProp.xlsx": {
+    "sha256": "d42c1ec97f6ff5e64c62a2bf6587da03b785bfb5946b90fbf7678eafef0caec9",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/testErrorBarProp.xlsx"
+  },
+  "lo-testMultilevelCategoryAxis.docx": {
+    "sha256": "ba37d11dcde01e023c0df21f246047eb399fe9c308e3221a067e779e8e0dc62c",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/testMultilevelCategoryAxis.docx"
+  },
+  "lo-testMultipleChart.docx": {
+    "sha256": "0d9c4f6c4ce5f46dc71a721bed53b6c5324cbf942f7766e37f1bdb059ecf369e",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/testMultipleChart.docx"
+  },
+  "lo-testSeriesIdxOrder.docx": {
+    "sha256": "1ef1d7ce99850ebd360750cd9665d60505bd6fe0dc48d85e91eaa42a0ee5ef93",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/testSeriesIdxOrder.docx"
+  },
+  "lo-testStockChart.docx": {
+    "sha256": "0a98fd5f6def5e17763eab6d6177473bb9fa2cd8ac95c603dd6351a7a790c534",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/testStockChart.docx"
+  },
+  "lo-testchartoleobjectembeddings.docx": {
+    "sha256": "446c1dde1fbd4ec0b4f5188934d62dc20200c4750ea435eb7f43bc1a40628f19",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/docx/testchartoleobjectembeddings.docx"
+  },
+  "lo-toplevel-line-hori-offset.docx": {
+    "sha256": "6829d6d7fecf439cf5480130b541c34c7059cf579f71fc40c6359352818011be",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/oox/qa/unit/data/toplevel-line-hori-offset.docx"
+  },
+  "lo-trendline.xlsx": {
+    "sha256": "52549737b76bc67438bcf2531e45c3296b0c9ef5684d41b4bc3488b0e31f97fc",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/trendline.xlsx"
+  },
+  "lo-trendline2007.xlsx": {
+    "sha256": "3c59b658b8a5f71694909446f5daccab29ad873c06edde3692d572966d14d923",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/trendline2007.xlsx"
+  },
+  "lo-waterfall.xlsx": {
+    "sha256": "f23626e52b75c7e57a6b3a6c69361bdacdbf2648a77c198963daacc4cba2e660",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/waterfall.xlsx"
+  },
+  "lo-waterfall2.xlsx": {
+    "sha256": "33a8b7b438870cdfe4296c34d2c6af7780ff7fa70f3502f86ce51cb0b54fa851",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/4ba7e6ef395da23c770b2725eeae67b44665afc6/chart2/qa/extras/data/xlsx/waterfall2.xlsx"
+  },
+  "poi-123233_charts.xlsx": {
+    "sha256": "47e9e8dea87494d17dbacce9aa3a9ec31cb2b26b288de05ca95c0a4622ca7f80",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/123233_charts.xlsx"
+  },
+  "poi-44010-SingleChart.xls": {
+    "expected": [
+      0,
+      1,
+      0
+    ],
+    "sha256": "ada058980e702715d28204ef2001aca2e53c35c2b1d3668f19c7a40ac1886ee0",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/44010-SingleChart.xls",
+    "values": 16
+  },
+  "poi-44010-TwoCharts.xls": {
+    "expected": [
+      0,
+      2,
+      0
+    ],
+    "sha256": "e9186774ff6b1e50059238121f12270e92c83ca34e800dbe5416fc370d5b1da0",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/44010-TwoCharts.xls",
+    "values": 24
+  },
+  "poi-Bug66263-paragraph.docx": {
+    "sha256": "41ccacadeda1ac97485b772404228b9a66c2339d46208271b932b7a4a6661998",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/document/Bug66263-paragraph.docx"
+  },
+  "poi-Bug66263-table.docx": {
+    "sha256": "2d3aedaf149375071e54c10a898c1900b343fb22a7b2db9261a32b1452ed7737",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/document/Bug66263-table.docx"
+  },
+  "poi-EmbeddedChartHeaderTest.xls": {
+    "expected": [
+      0,
+      1,
+      0
+    ],
+    "sha256": "964cd5cbd45e13e3a76a7249a502e9589e3ba0f3adcf57ec3a03b072f1ca4978",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/EmbeddedChartHeaderTest.xls",
+    "values": 9
+  },
+  "poi-SimpleChart.xls": {
+    "expected": [
+      0,
+      1,
+      0
+    ],
+    "sha256": "8fbef881f6d869515eca2c36dde5b74bc5ffc900ec586b01d0b547234e111569",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/SimpleChart.xls",
+    "values": 15
+  },
+  "poi-SimpleScatterChart.xls": {
+    "expected": [
+      0,
+      2,
+      0
+    ],
+    "sha256": "514e82ceda320555fd8ecf7b72de55e4aeb3641f778c6447fb5073b50a691444",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/SimpleScatterChart.xls",
+    "values": 4
+  },
+  "poi-SimpleScatterChart.xlsx": {
+    "sha256": "c3024ac94d6d42cbe48d20a798eda98b06d8dba6e2ed2b1fcda10659883c7be4",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/SimpleScatterChart.xlsx"
+  },
+  "poi-SmartArt.pptx": {
+    "sha256": "b97e4c6d2ee1dd4094f50f9043820610268dd452d7717c537f5456636adcc353",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/SmartArt.pptx"
+  },
+  "poi-TestTableCellAlign.docx": {
+    "sha256": "2968d4a5d5de21dce1cbeae3235e545cdf4bfd7ae508fe0eed3a9b032773ce17",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/document/TestTableCellAlign.docx"
+  },
+  "poi-TestTableColumns.docx": {
+    "sha256": "3b1965a295c4a5c24573a6d5f2ded93f7de3e7a46ffe26b881456f1c4ddd6335",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/document/TestTableColumns.docx"
+  },
+  "poi-WithChart.xls": {
+    "expected": [
+      0,
+      1,
+      0
+    ],
+    "sha256": "e72315361da2e7a59d50ad5f8b92dd7464004661014b2ab9b462c2c6a48b70f1",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/WithChart.xls",
+    "values": 12
+  },
+  "poi-WithChart.xlsx": {
+    "sha256": "51f27aabf7417f5aaa0542857b6bb56a92d4afbabdc5c63f084c06f92b67429d",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/WithChart.xlsx"
+  },
+  "poi-WithChartSheet.xlsx": {
+    "sha256": "792b9f21afdb6b8b1f82345864ee15d55c17a1b54d71c250e82c87304385d362",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/WithChartSheet.xlsx"
+  },
+  "poi-WithDrawing.xlsx": {
+    "sha256": "97b1ab359d6aecbe37864f30c85106e386f0a19bea8f290103927362a2701066",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/WithDrawing.xlsx"
+  },
+  "poi-WithThreeCharts.xls": {
+    "expected": [
+      0,
+      3,
+      0
+    ],
+    "sha256": "94a8664fd81ec2c1c9d27df9175d971dc269c41584d3711c7c99a37b2ceb0d51",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/WithThreeCharts.xls",
+    "values": 30
+  },
+  "poi-WithThreeCharts.xlsx": {
+    "sha256": "629b69bd250d9b4e173eb2088eb80b656b7748b0287cd7b0df0c2dc22c6af7b0",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/WithThreeCharts.xlsx"
+  },
+  "poi-WithTwoCharts.xls": {
+    "expected": [
+      0,
+      2,
+      0
+    ],
+    "sha256": "1de9f7be0d5dbda7ca49eb68c4572163a7fe798c1141c6557e95f3aae5216d15",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/WithTwoCharts.xls",
+    "values": 24
+  },
+  "poi-WithTwoCharts.xlsx": {
+    "sha256": "7d29c92e9f7968a5bc9ec076458785295c24d13916b02b8a467c0a8fd013cddd",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/WithTwoCharts.xlsx"
+  },
+  "poi-bar-chart.pptx": {
+    "sha256": "79e1d218bfb2903e8dc8425a6b1997d9c1976f5a5f025bada85b0c47b5777969",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/bar-chart.pptx"
+  },
+  "poi-bug57820-initTableNullRefrenceException.ppt": {
+    "cells": 1,
+    "expected": [
+      1,
+      0,
+      0
+    ],
+    "sha256": "f04cd370ccb52bade6c17fe538c1cc693474563a89ec767f7b1827bcedfc0875",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/bug57820-initTableNullRefrenceException.ppt"
+  },
+  "poi-chart-picture-bg.pptx": {
+    "sha256": "97bad7041fa5f23408eea513cd85bf7fed47a8ba218d8791a59be14cb53fdaa5",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/chart-picture-bg.pptx"
+  },
+  "poi-chart-slide-bg.pptx": {
+    "sha256": "1e57296fdac894c239ed47e4fc9521da59ab26c34f4d28ec2036f0befbc5fd74",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/chart-slide-bg.pptx"
+  },
+  "poi-chart-texture-bg.pptx": {
+    "sha256": "ae762899957805da751059c50ae8e770fb97ce5905e6a177b7c9644c4b173d45",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/chart-texture-bg.pptx"
+  },
+  "poi-chartTitle_noTitle.xlsx": {
+    "sha256": "9be4f74eea0dcbb802473be420f0e0ce0c45a47deec398d71c7411483a4ddf70",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/chartTitle_noTitle.xlsx"
+  },
+  "poi-chartTitle_withTitle.xlsx": {
+    "sha256": "586c174285621c081020da523c4a814a9ad62b75d86f49276faa1b6036919395",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/chartTitle_withTitle.xlsx"
+  },
+  "poi-chart_sheet.xlsx": {
+    "sha256": "93e2d8663bc1a6b7d961f2a74440953ecdaadb1a3f171960129b730f7c935d3e",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/spreadsheet/chart_sheet.xlsx"
+  },
+  "poi-chartex.docx": {
+    "sha256": "5d7f0ca9aa26d0244eedbc8ff862f08910689ec3848a036c622b17d56a290b57",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/document/chartex.docx"
+  },
+  "poi-deep-table-cell.docx": {
+    "sha256": "31c5bfe1f68c98699cb356891de2e02fe223f633706d666c430ca79fd2cdf6bb",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/document/deep-table-cell.docx"
+  },
+  "poi-drawing.docx": {
+    "sha256": "5e83462dd7ac3cf0a333fe09cf0837602dbd41775cdcec813a6e288b5d55dff8",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/document/drawing.docx"
+  },
+  "poi-line-chart.pptx": {
+    "sha256": "a2319540fb096629874e8c2baf91b9f8afd1386bfba411efff503b96dce9e9a1",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/line-chart.pptx"
+  },
+  "poi-pie-chart.pptx": {
+    "sha256": "3b6404b59b24cb79fbb91fc2e92bd8b80cdc340aeed71a1ec1e267db0d8ad444",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/pie-chart.pptx"
+  },
+  "poi-radar-chart.pptx": {
+    "sha256": "faf631199e44a1eb5dae48527d233b3231e67ea0345e93fd0c9306ce5261b570",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/radar-chart.pptx"
+  },
+  "poi-scatter-chart.pptx": {
+    "sha256": "946d17760f23822950d97a02aeeedbac773fe8ba5afd61bb26a9ee5fd8db53be",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/scatter-chart.pptx"
+  },
+  "poi-smartart-rotated-text.pptx": {
+    "sha256": "a357985aec81b0bfa8a71138bbe94c9b3f6e00dee110c0da34302e22253de260",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/smartart-rotated-text.pptx"
+  },
+  "poi-smartart-simple.pptx": {
+    "sha256": "238ff6433dac00b2722edb9a29d97f56ab4f3c9c37f33a73d6f53baf494916aa",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/smartart-simple.pptx"
+  },
+  "poi-table-alignment.docx": {
+    "sha256": "ee36729e0d050e529fea0b444006a194bea72b35cf8958ae58c6624c26156b41",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/document/table-alignment.docx"
+  },
+  "poi-table-indent.docx": {
+    "sha256": "aaa3fd6a1c0d6ac222ccacad213257b9061be7d706396a36b3ffedacb3a56c9b",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/document/table-indent.docx"
+  },
+  "poi-table-with-different-font-colors.pptx": {
+    "sha256": "fb0245f28e32e5137da6f9c2a9c35c5a8694a71c35d675ab671a595c1b93d72d",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/table-with-different-font-colors.pptx"
+  },
+  "poi-table-with-no-theme.pptx": {
+    "sha256": "d6b3cca13b8bdeaa66df184883ace4fcbc6bf7a88a9547abdbd01875caf5af4e",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/table-with-no-theme.pptx"
+  },
+  "poi-table-with-theme.pptx": {
+    "sha256": "571d0cd2e1e9767249b3a02544c7771c883c48bb191264409729c7cec574ab48",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/table-with-theme.pptx"
+  },
+  "poi-table_footnotes.docx": {
+    "sha256": "69666500a7dd00600da64cc7676f8939c84df8804967ec2fc75567fad41f21a9",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/document/table_footnotes.docx"
+  },
+  "poi-table_test.ppt": {
+    "cells": 18,
+    "expected": [
+      1,
+      0,
+      0
+    ],
+    "sha256": "4e5c3e64cb0de2b98e7f5d8f8259b4689cc52a3793bd4e0f011493284ee39d77",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/table_test.ppt"
+  },
+  "poi-table_test.pptx": {
+    "sha256": "b9c3eb4b198ef3e53a4ff1a5ef4118a5ce6ba1760592c553abf665b37dcac5f8",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/table_test.pptx"
+  },
+  "poi-table_test2.pptx": {
+    "sha256": "e80d09a5fa767f6ee2d024f3a4198f1e8b3241cc638183e5ebafdbacf1fb2838",
+    "url": "https://raw.githubusercontent.com/apache/poi/3f76a68f134886bee216bdbefddcde3c72891ec2/test-data/slideshow/table_test2.pptx"
+  },
+  "py-cht-axis-props.pptx": {
+    "sha256": "e5fc3cf4f639cd686d09859702346dc3a269d35eaf7a4e74e6f19ba9fe8c5fa3",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-axis-props.pptx"
+  },
+  "py-cht-category-access.pptx": {
+    "sha256": "320d242ed8ac66a6db8e4a81da74e006d862611b2da5b181cc41755e6f3b6659",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-category-access.pptx"
+  },
+  "py-cht-chart-props.pptx": {
+    "sha256": "5b503ad108975f2e2cdb73de538bf07badde89c9f89c03a39b623b3e6cb7d6d3",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-chart-props.pptx"
+  },
+  "py-cht-chart-type.pptx": {
+    "sha256": "d0a7979d05970aa83fd8406f0829cd0019853a7bc4e16f8cda814586fc2eaccc",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-chart-type.pptx"
+  },
+  "py-cht-charts.pptx": {
+    "sha256": "fce05dd2945e8566865a62b48e122e4d2be51f7ca55b124f9bd6821a50819218",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-charts.pptx"
+  },
+  "py-cht-datalabels.pptx": {
+    "sha256": "f0cfec1f27395002568a0157fa9c62b7c940ee65ff23db4b54ae3578f2ff4728",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-datalabels.pptx"
+  },
+  "py-cht-gridlines-props.pptx": {
+    "sha256": "7ae0f7fe38a1d16c5294db78ee12566250b94285c9052a4ae22edf431dd03467",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-gridlines-props.pptx"
+  },
+  "py-cht-legend-props.pptx": {
+    "sha256": "37aaa9ab5ba6232d45245b367828f2f75b956c92cf26c5442a1817387d166965",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-legend-props.pptx"
+  },
+  "py-cht-legend.pptx": {
+    "sha256": "afc0423335a78cf767c1fdbdc5a5bca81181ff2af46ca9c49e647d6e50a5119e",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-legend.pptx"
+  },
+  "py-cht-marker-props.pptx": {
+    "sha256": "3aea6ae932114cd5a43e5df2e2486a1643d2670ce5aaf483cf211d3b99c42024",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-marker-props.pptx"
+  },
+  "py-cht-plot-props.pptx": {
+    "sha256": "0b5f83586ae90ed7cb0e97dc209d5f1cad64e0e54feda7f737c7fd31793352ee",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-plot-props.pptx"
+  },
+  "py-cht-point-access.pptx": {
+    "sha256": "d9357e382b1311ebbf9fc9e18b4dd04f99a78d3cde579d4f6ed02a88f7634290",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-point-access.pptx"
+  },
+  "py-cht-point-props.pptx": {
+    "sha256": "41f192ba19dd124ec0ec4442e4315dbfdc9d0232ee27f11764b1010fcc4204cf",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-point-props.pptx"
+  },
+  "py-cht-replace-data.pptx": {
+    "sha256": "db05d1a0b5fe7a65dc438f4b675a5879bf6c926ca70d4a43008cacca8541758d",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-replace-data.pptx"
+  },
+  "py-cht-series.pptx": {
+    "sha256": "b0aafc22914d65e712d9e33cca1677e15f61595fd5a70609ae6feda64159448d",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-series.pptx"
+  },
+  "py-cht-ticklabels-props.pptx": {
+    "sha256": "19f926303f93ece1cb5df0b2d2a0144301f1a07f2b2b29e734448351a7fe806b",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/cht-ticklabels-props.pptx"
+  },
+  "py-shp-access-chart.pptx": {
+    "sha256": "578c330e6fe606074e197d193bc5859c3b7fc31b3de8c217b32212b5cf54b9cc",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/shp-access-chart.pptx"
+  },
+  "py-tbl-cell.pptx": {
+    "sha256": "02df45aad4927c4c471d76d4f638e82e14c42d4db773103cf8f950f73b0ae976",
+    "url": "https://raw.githubusercontent.com/scanny/python-pptx/278b47b1dedd5b46ee84c286e77cdfb0bf4594be/features/steps/test_files/tbl-cell.pptx"
+  }
+}

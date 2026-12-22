@@ -1,6 +1,7 @@
 //! The page index contains row and column bands, never a matrix of cells or
 //! one rendered image per page. A filtered row keeps its physical address.
 use super::*;
+mod drawings;
 use crate::office::{
     formula::Calc,
     sheet::{COLS, Coord, ROWS, Sheet, address, column, parse_address},
@@ -98,6 +99,14 @@ impl Area {
             sh.finish_index(stop)?;
             check(stop)?;
         }
+        if sh.chart_sheet() {
+            return Ok(Self {
+                first: (0, 0),
+                cols: 1,
+                rows: 1,
+                mapped: None,
+            });
+        }
         let (bottom, right) = sh.view_extent();
         let mapped = match options.scope {
             Scope::Filtered => Some(view.filtered.clone().context("请先应用筛选")?),
@@ -108,7 +117,7 @@ impl Area {
             ensure!(!rows.is_empty(), "没有可打印的筛选结果");
             (rows.len() - 1, right)
         } else {
-            (bottom, right)
+            drawings::extent(sh, (bottom, right))
         };
         let (first, mut last) = match options.scope {
             Scope::Area => parse_area(&options.area)?,
@@ -159,6 +168,7 @@ pub(super) struct Table {
     rows: Vec<RowBand>,
     fixed: bool,
     limited: bool,
+    drawings: drawings::Regions,
 }
 
 pub(super) fn paginate(
@@ -240,7 +250,16 @@ impl Table {
             sheet,
             fixed,
             limited: false,
+            drawings: Default::default(),
         };
+        if sh.chart_sheet() {
+            plan.columns.push(0..1);
+            plan.rows.push(RowBand {
+                data: 0..1,
+                heading: 0..0,
+            });
+            return Ok(plan);
+        }
         if opt.scale != Scale::Width && opt.scale != Scale::OnePage {
             // A single oversize column must fit even in tiled mode.
             for width in &mut plan.widths {
@@ -349,13 +368,25 @@ impl Table {
                 plan.limited = true;
             }
         }
+        plan.drawings = drawings::Regions::new(&plan, sh);
+        let keep_columns = plan.drawings.protected_bands(false, f.w / scale);
+        let keep_rows = plan.drawings.protected_bands(true, cap);
         let mut first = 0;
         let mut used = 0.;
         for (i, &w) in plan.widths.iter().enumerate() {
             if i > first && used + w > f.w / scale + 0.02 {
-                plan.columns.push(first..i);
-                first = i;
-                used = 0.;
+                let split = drawings::before_graphic(&keep_columns, first, i);
+                // Two overlapping spans can collectively exceed one page.
+                let carry = plan.widths[split..i].iter().sum::<f32>();
+                if carry + w <= f.w / scale + 0.02 {
+                    plan.columns.push(first..split);
+                    first = split;
+                    used = carry;
+                } else {
+                    plan.columns.push(first..i);
+                    first = i;
+                    used = 0.;
+                }
             }
             used += w;
         }
@@ -391,6 +422,12 @@ impl Table {
                 while next < end && used + plan.height(next) <= space + 0.02 {
                     used += plan.height(next);
                     next += 1;
+                }
+            }
+            if next < end {
+                let split = drawings::before_graphic(&keep_rows, first, next);
+                if split >= header.end || split <= header.start {
+                    next = split;
                 }
             }
             if first < header.start && next > header.start && next < header.end {
@@ -439,6 +476,9 @@ impl Table {
     }
     pub(super) fn describe(&self, book: &Book, page: usize) -> String {
         let (row, cols) = self.band(page);
+        if book.sheets[self.sheet].chart_sheet() {
+            return format!("{}  ·  图表工作表", self.name(book));
+        }
         let source = if self.area.mapped.is_some() {
             format!(
                 "筛选结果 第 {}–{} 行 · {}–{} 列",
@@ -512,6 +552,9 @@ impl Table {
     ) -> Result<()> {
         let (rows, cols) = self.band(n);
         let sh = &book.sheets[self.sheet];
+        if sh.chart_sheet() {
+            return drawings::standalone(out, &book.drawings(self.sheet), f);
+        }
         let mut calc = Calc::workbook(book, self.sheet).cancellable(stop);
         let k = self.scale;
         let w = self.widths[cols.clone()].iter().sum::<f32>() * k;
@@ -567,6 +610,19 @@ impl Table {
             });
             y += h;
         }
+        let body_y = f.y
+            + rows
+                .heading
+                .clone()
+                .map(|r| self.height(r) * k)
+                .sum::<f32>();
+        self.drawings.draw(
+            out,
+            &book.drawings(self.sheet),
+            (rows.data.start, cols.start),
+            [x0, body_y, w, y - body_y],
+            k,
+        );
         Ok(())
     }
 }

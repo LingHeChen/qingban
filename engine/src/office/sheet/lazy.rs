@@ -95,6 +95,15 @@ impl Deferred {
         };
         let doc = Document::parse(&src)?;
         let root = doc.root_element();
+        if tag(root, "chartsheet") {
+            return Ok(Data {
+                layout: Layout {
+                    readonly: true,
+                    ..Layout::read(root)
+                },
+                ..Default::default()
+            });
+        }
         let data = child(root, "sheetData").context("缺少工作表数据区")?;
         let mut widths = BTreeMap::new();
         if let Some(cols) = child(root, "cols") {

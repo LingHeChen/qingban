@@ -15,6 +15,7 @@ pub(super) struct Canvas<'a, 's> {
     pub pkg: &'s Package,
     pub sources: &'s [Layer<'a>],
     pub theme_part: Option<Layer<'a>>,
+    pub table_styles: Option<&'s str>,
     pub text: TextSource<'a, 's>,
     pub size: [f32; 2],
     pub pictures: &'s mut HashMap<String, Option<Picture>>,
@@ -65,7 +66,7 @@ pub(super) fn fill_node<'a>(n: Xml<'a>) -> Option<Xml<'a>> {
 fn id(n: Node) -> u32 {
     attr(n, "id").and_then(|s| s.parse().ok()).unwrap_or(0)
 }
-fn box_from(tr: Node, group: bool, nested: bool) -> Option<[f32; 4]> {
+pub(super) fn box_from(tr: Node, group: bool, nested: bool) -> Option<[f32; 4]> {
     let a = child(tr, if group { "chOff" } else { "off" })?;
     let b = child(tr, if group { "chExt" } else { "ext" })?;
     // A group may use tiny local units (e.g. 7000 units across the whole
@@ -90,7 +91,18 @@ pub(super) fn content<'a>(n: Xml<'a>) -> Xml<'a> {
             .flat_map(drawing_nodes)
     };
     choices()
-        .find(|v| matches!(v.tag_name().name(), "sp" | "pic" | "grpSp" | "cxnSp"))
+        .find(|v| {
+            tag(*v, "graphicFrame")
+                && child(*v, "graphic")
+                    .and_then(|g| child(g, "graphicData"))
+                    .is_some_and(|data| {
+                        data.children()
+                            .any(|c| tag(c, "chart") || tag(c, "tbl") || tag(c, "relIds"))
+                    })
+        })
+        .or_else(|| {
+            choices().find(|v| matches!(v.tag_name().name(), "sp" | "pic" | "grpSp" | "cxnSp"))
+        })
         .or_else(|| choices().next())
         .unwrap_or(n)
 }
@@ -234,25 +246,9 @@ impl<'a> Canvas<'a, '_> {
         if shape.image.is_none() {
             self.warn("不支持的图片格式")
         }
-        if let Some(rect) = child(fill, "srcRect") {
-            m.crop = ["l", "t", "r", "b"].map(|k| fraction(rect, k).unwrap_or(0.).clamp(-10., 1.))
-        }
-        if let Some(rect) = child(fill, "stretch").and_then(|n| child(n, "fillRect")) {
-            // Target insets apply after source cropping. Store the result as
-            // one inverse mapping so the editor, thumbnails and PDF agree.
-            let dest =
-                ["l", "t", "r", "b"].map(|k| fraction(rect, k).unwrap_or(0.).clamp(-10., 1.));
-            for i in 0..2 {
-                let span = 1. - dest[i] - dest[i + 2];
-                if span > 0.001 {
-                    let scale = (1. - m.crop[i] - m.crop[i + 2]) / span;
-                    m.crop[i] -= dest[i] * scale;
-                    m.crop[i + 2] -= dest[i + 2] * scale;
-                }
-            }
-        }
+        m.crop = graphics::image_crop(fill);
     }
-    fn fill(&mut self, s: &mut Shape, d: &mut Design, n: Xml<'a>) {
+    pub(super) fn fill(&mut self, s: &mut Shape, d: &mut Design, n: Xml<'a>) {
         if tag(n, "blipFill") {
             self.picture(s, d, n, None);
             return;
@@ -268,11 +264,12 @@ impl<'a> Canvas<'a, '_> {
         s.fill = d.paint.as_ref().map(|p| p.sample(0.5).color);
     }
     pub(super) fn background(&mut self) -> Option<Shape> {
-        let bg = self
+        let (level, bg) = self
             .sources
             .iter()
+            .enumerate()
             .rev()
-            .find_map(|part| child(part.root, "cSld").and_then(|c| child(c, "bg")))?;
+            .find_map(|(i, part)| Some((i, child(child(part.root, "cSld")?, "bg")?)))?;
         let n = child(bg, "bgPr")
             .and_then(fill_node)
             .or_else(|| child(bg, "bgRef"))?;
@@ -283,6 +280,14 @@ impl<'a> Canvas<'a, '_> {
             ..Default::default()
         };
         self.fill(&mut s, &mut d, n);
+        // An inherited background is defined by the master's or the layout's
+        // own color mapping. A slide override can change its foreground only.
+        if level + 1 < self.sources.len() && d.paint.is_some() {
+            let parents: Vec<_> = self.sources[..=level].iter().map(|p| p.root).collect();
+            let inherited = theme::Theme::new(self.text.theme.root, &parents);
+            d.paint = inherited.paint(n, None);
+            s.fill = d.paint.as_ref().map(|p| p.sample(0.5).color);
+        }
         s.design = Arc::new(d);
         Some(s)
     }
@@ -396,18 +401,30 @@ impl<'a> Canvas<'a, '_> {
             d.group = Some(Group { space, objects });
         } else if tag(n, "graphicFrame") {
             if let Some(table) = desc(n, "tbl") {
-                d.group = Some(self.table(table)?);
+                if let Some(grid) = tables::read(self, table)? {
+                    d.group = Some(grid.render()?);
+                    d.graphic = Some(Arc::new(Graphic::Table(grid)));
+                } else {
+                    self.warn("表格结构");
+                    d.locked = true;
+                }
             } else if let Some(chart) = desc(n, "chart").and_then(rid)
                 && let Some(path) = src.links.get(chart)
                 && let Ok(xml) = self.pkg.xml(path)
-                && let Some(g) =
-                    super::charts::render(&xml, self.text.theme, [w, h], self.remaining)
+                && let Some(data) = charts::read(&xml, self.text.theme, Some((self.pkg, path)))
+                && let Ok(g) = data.render([w, h])
             {
+                *self.remaining = self
+                    .remaining
+                    .checked_sub(g.objects.len())
+                    .context("图表绘制项过多")?;
+                d.graphic = Some(Arc::new(Graphic::chart(data)));
                 d.group = Some(g);
             } else if !tag(src.root, "drawing")
                 && let Some(ids) = desc(n, "relIds")
-                && let Some(g) = super::graphics::diagram(self, src, ids, [w, h])
+                && let Some((model, g)) = diagrams::read(self, src.links, ids, [w, h])
             {
+                d.graphic = Some(Arc::new(Graphic::SmartArt(model)));
                 d.group = Some(g);
             } else if let Some(pic) = desc(n, "pic").and_then(|p| child(p, "blipFill")) {
                 self.picture(&mut shape, &mut d, pic, None);
@@ -418,6 +435,20 @@ impl<'a> Canvas<'a, '_> {
                 } else {
                     "SmartArt 或嵌入对象"
                 });
+            }
+            if tag(outer, "AlternateContent") {
+                if d.graphic.is_some() {
+                    d.locked = !tag(src.root, "sld");
+                } else if let Some(fallback) = child(outer, "Fallback").and_then(|alt| {
+                    drawing_nodes(alt).find(|c| tag(*c, "pic") || tag(*c, "grpSp") || tag(*c, "sp"))
+                }) {
+                    // A damaged or unsupported chart can still have a usable
+                    // picture. Only the native branch supports round-trip edits.
+                    let mut preview = self.object(src, fallback, depth + 1)?;
+                    Arc::make_mut(&mut preview.design).locked = true;
+                    preview.editable = false;
+                    return Ok(preview);
+                }
             }
         } else {
             let preset = chain
@@ -443,6 +474,18 @@ impl<'a> Canvas<'a, '_> {
                 if d.contours.is_empty() {
                     self.warn("部分自定义路径")
                 }
+            } else if let Some((vertices, closed)) = properties(n)
+                .and_then(|sp| child(sp, "prstGeom"))
+                .and_then(|pr| drawingml::presets::path(pr, [w, h]))
+            {
+                let weight = vertices.len().div_ceil(32);
+                *self.remaining = self.remaining.checked_sub(weight).context("对象路径过多")?;
+                d.contours.push(Contour {
+                    vertices,
+                    closed,
+                    fill: closed,
+                    stroke: true,
+                });
             }
             if let Some(fill) = chain.iter().rev().find_map(|v| {
                 properties(*v)
@@ -472,118 +515,5 @@ impl<'a> Canvas<'a, '_> {
         }
         shape.design = Arc::new(d);
         Ok(shape)
-    }
-    fn table(&mut self, tbl: Xml<'a>) -> Result<Group> {
-        let mut cols = vec![0f32];
-        if let Some(grid) = child(tbl, "tblGrid") {
-            for col in grid.children().filter(|n| tag(*n, "gridCol")) {
-                cols.push(cols.last().unwrap() + points(col, "w").unwrap_or(72.).max(0.01));
-            }
-        }
-        let mut rows = vec![0f32];
-        for r in tbl.children().filter(|n| tag(*n, "tr")) {
-            rows.push(rows.last().unwrap() + points(r, "h").unwrap_or(28.).max(0.01));
-        }
-        let mut objects = vec![];
-        let pr = child(tbl, "tblPr");
-        let first = pr.and_then(|p| flag(p, "firstRow")).unwrap_or(false);
-        let band = pr.and_then(|p| flag(p, "bandRow")).unwrap_or(false);
-        let theme = self.text.theme;
-        let accent = theme.value("accent1").unwrap_or(0x4472c4);
-        for (ri, r) in tbl.children().filter(|n| tag(*n, "tr")).enumerate() {
-            for (ci, c) in r.children().filter(|n| tag(*n, "tc")).enumerate() {
-                if ci + 1 >= cols.len()
-                    || flag(c, "hMerge") == Some(true)
-                    || flag(c, "vMerge") == Some(true)
-                {
-                    continue;
-                }
-                self.spend()?;
-                let span = |key: &str| {
-                    attr(c, key)
-                        .and_then(|s| s.parse::<usize>().ok())
-                        .unwrap_or(1)
-                        .clamp(1, 10000)
-                };
-                let x = cols[ci];
-                let y = rows[ri];
-                let w = cols[(ci + span("gridSpan")).min(cols.len() - 1)] - x;
-                let h = rows[(ri + span("rowSpan")).min(rows.len() - 1)] - y;
-                let mut s = Shape::textbox(x, y, w, h, "");
-                s.editable = false;
-                let mut d = Design {
-                    locked: true,
-                    ..Default::default()
-                };
-                let style = child(c, "tcPr");
-                let header = first && ri == 0;
-                if let Some(f) = style.and_then(fill_node) {
-                    self.fill(&mut s, &mut d, f)
-                } else {
-                    s.fill = Some(if header {
-                        accent
-                    } else {
-                        blend(
-                            0xffffff,
-                            accent,
-                            if band && ri % 2 == 1 { 0.2 } else { 0.08 },
-                        )
-                    });
-                }
-                let line = style.and_then(|p| child(p, "lnB"));
-                if line.is_none_or(|l| child(l, "noFill").is_none()) {
-                    d.outline = Some(Outline {
-                        width: line.and_then(|l| points(l, "w")).unwrap_or(1.),
-                        color: line
-                            .and_then(|l| theme.solid(l))
-                            .map_or(0xffffff, |s| s.color),
-                        alpha: 1.,
-                        start_arrow: false,
-                        end_arrow: false,
-                        dashed: false,
-                    });
-                }
-                d.text = self.text.parse(&mut s, &[c], "");
-                if let Some(text) = d.text.as_mut() {
-                    if header
-                        && !c
-                            .descendants()
-                            .any(|n| tag(n, "rPr") && child(n, "solidFill").is_some())
-                    {
-                        s.style.color = 0xffffff;
-                        s.style.bold = true;
-                        text.base = s.style;
-                        for run in text.paragraphs.iter_mut().flat_map(|p| p.runs.iter_mut()) {
-                            run.style.color = 0xffffff;
-                            run.style.bold = true;
-                        }
-                    }
-                    if let Some(p) = style {
-                        s.inset = [
-                            points(p, "marL").unwrap_or(7.2),
-                            points(p, "marT").unwrap_or(3.6),
-                        ];
-                        text.right = points(p, "marR").unwrap_or(7.2);
-                        text.bottom = points(p, "marB").unwrap_or(3.6);
-                        text.anchor = match attr(p, "anchor") {
-                            Some("ctr") => Anchor::Center,
-                            Some("b") => Anchor::Bottom,
-                            _ => text.anchor,
-                        };
-                    }
-                }
-                s.design = Arc::new(d);
-                objects.push(s);
-            }
-        }
-        Ok(Group {
-            space: [
-                0.,
-                0.,
-                cols.last().copied().unwrap().max(1.),
-                rows.last().copied().unwrap().max(1.),
-            ],
-            objects,
-        })
     }
 }

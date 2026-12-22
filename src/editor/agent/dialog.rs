@@ -1,8 +1,17 @@
 use super::*;
 
-fn config(exe: &str, codex: bool, profile: Option<&str>) -> String {
+const SKILL_MCP: &str = "https://fuyaten.online/skiva/api/mcp/01a29e89-2b8c-773b-9681-575e293c60cd";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Setup {
+    Prompt,
+    Codex,
+    Json,
+}
+
+fn config(exe: &str, setup: Setup, profile: Option<&str>) -> String {
     let exe = exe.strip_prefix(r"\\?\").unwrap_or(exe);
-    if codex {
+    if setup == Setup::Codex {
         let command = serde_json::to_string(exe).unwrap();
         let mut value = format!(
             "[mcp_servers.qingban_gpui]\ncommand = {command}\nargs = [\"--mcp\"]\ntool_timeout_sec = 150\n"
@@ -19,13 +28,25 @@ fn config(exe: &str, codex: bool, profile: Option<&str>) -> String {
         if let Some(path) = profile {
             server["env"] = json!({"QINGBAN_GPUI_PROFILE":path});
         }
+        if setup == Setup::Prompt {
+            // Share the exact stdio configuration with the manual JSON option.
+            // Only the agent contacts Skiva. No workbook or grant goes here.
+            return format!(
+                "请保留已有配置，在当前客户端按 Skills over MCP 模式添加或更新 \
+                 qingban_skills（Streamable HTTP，免认证，{SKILL_MCP}）和 \
+                 qingban_gpui（stdio，{server}），重载后通过 list_skills 和 read_skill \
+                 按需读取 qingban-analysis，以 list_workbooks 返回的 connected 判断轻办是否已连接，\
+                 只报告两端状态和必要的操作，\
+                 不申请表格权限，不向 Skiva 发送本地数据。"
+            );
+        }
         serde_json::to_string_pretty(&json!({"mcpServers":{"qingban_gpui":server}})).unwrap()
     }
 }
 
 // A desktop launched with a custom profile must not silently connect its
 // clients to the default profile. Only forward this explicit directory.
-fn client_config(codex: bool) -> Result<String> {
+fn client_config(setup: Setup) -> Result<String> {
     let exe = std::env::current_exe()?;
     let dir = std::env::var_os("QINGBAN_GPUI_PROFILE")
         .filter(|s| !s.is_empty())
@@ -33,7 +54,7 @@ fn client_config(codex: bool) -> Result<String> {
         .transpose()?;
     let path = |p: &Path| p.to_str().map(String::from).context("路径无法表示为 UTF-8");
     let profile = dir.as_deref().map(path).transpose()?;
-    Ok(config(&path(&exe)?, codex, profile.as_deref()))
+    Ok(config(&path(&exe)?, setup, profile.as_deref()))
 }
 
 fn note(ui: &mut Pane, text: impl Into<String>) {
@@ -135,6 +156,22 @@ impl Agent {
             }
         }
     }
+    fn copy_setup(&mut self, ui: &Pane, setup: Setup) {
+        self.notice = Some(match client_config(setup) {
+            Ok(text) => {
+                ui.ctx().copy_text(text);
+                match setup {
+                    Setup::Prompt if !self.enabled() => {
+                        "已复制提示词，请先启用本机 MCP，再粘贴给 Agent"
+                    }
+                    Setup::Prompt => "已复制安装提示词，请粘贴到可信的 Agent 对话中",
+                    _ => "已复制，移动轻办后请重新复制配置",
+                }
+                .into()
+            }
+            Err(e) => format!("无法获取程序路径 · {e}"),
+        });
+    }
     fn settings(&mut self, ui: &mut Pane) {
         let mut enabled = self.enabled();
         ui.horizontal(|u| {
@@ -175,22 +212,43 @@ impl Agent {
             ui.separator();
         }
         ui.add_space(6.);
-        ui.label(Caption::new("连接外部客户端").font(heavy(14.)));
+        ui.horizontal(|u| {
+            u.label(Caption::new("连接外部客户端").font(heavy(14.)));
+            u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                u.menu_with_width(
+                    Caption::new("预览提示词").size(13.).color(GREEN),
+                    422.,
+                    |u| match client_config(Setup::Prompt) {
+                        Ok(prompt) => {
+                            u.add(
+                                Label::new(Caption::new(prompt).size(13.))
+                                    .wrap()
+                                    .selectable(true),
+                            );
+                            u.separator();
+                            if action(u, None, "复制提示词", true) {
+                                self.copy_setup(u, Setup::Prompt);
+                                u.close();
+                            }
+                        }
+                        Err(e) => note(u, format!("无法获取程序路径 · {e}")),
+                    },
+                );
+            });
+        });
         note(
             ui,
-            "将配置添加到信任的客户端。分析在本机运行，客户端可能将返回的数据发送给模型。",
+            "将提示词发给可信的 Agent，可同时配置 Skiva 技能和轻办 MCP。分析在本机运行，客户端可能将结果发给模型。",
         );
         ui.add_space(7.);
-        ui.horizontal(|u| {
-            for (label, codex) in [("复制 Codex 配置", true), ("复制通用 JSON", false)] {
-                if action(u, None, label, false) {
-                    self.notice = Some(match client_config(codex) {
-                        Ok(config) => {
-                            u.ctx().copy_text(config);
-                            "已复制，移动轻办后请重新复制配置".into()
-                        }
-                        Err(e) => format!("无法获取程序路径 · {e}"),
-                    });
+        ui.horizontal_wrapped(|u| {
+            for (label, setup) in [
+                ("复制安装提示词", Setup::Prompt),
+                ("复制 Codex 配置", Setup::Codex),
+                ("复制通用 JSON", Setup::Json),
+            ] {
+                if action(u, None, label, setup == Setup::Prompt) {
+                    self.copy_setup(u, setup);
                 }
             }
         });
@@ -414,23 +472,25 @@ impl App {
 #[test]
 fn copied_config_quotes_the_executable_and_launches_stdio_only() {
     let path = r"\\?\C:\Program Files\轻办\Qingban.exe";
-    let json: Value = serde_json::from_str(&config(path, false, None)).unwrap();
+    let json: Value = serde_json::from_str(&config(path, Setup::Json, None)).unwrap();
     let server = &json["mcpServers"]["qingban_gpui"];
     assert_eq!(server["command"], r"C:\Program Files\轻办\Qingban.exe");
     assert_eq!(server["args"], json!(["--mcp"]));
     assert!(server.get("env").is_none());
-    assert!(config(path, true, None).contains(&server["command"].to_string()));
+    assert!(config(path, Setup::Codex, None).contains(&server["command"].to_string()));
+    assert!(config(path, Setup::Prompt, None).contains(&server.to_string()));
 }
 
 #[test]
 fn copied_config_targets_the_same_isolated_profile() {
     let path = "/private/tmp/轻办 \"隔离\"";
-    let json: Value = serde_json::from_str(&config("/a/b", false, Some(path))).unwrap();
+    let json: Value = serde_json::from_str(&config("/a/b", Setup::Json, Some(path))).unwrap();
     let server = &json["mcpServers"]["qingban_gpui"];
     assert_eq!(server["env"], json!({"QINGBAN_GPUI_PROFILE":path}));
     assert_eq!(server["args"], json!(["--mcp"]));
     assert!(
-        config("/a/b", true, Some(path))
+        config("/a/b", Setup::Codex, Some(path))
             .contains(r#"env = { QINGBAN_GPUI_PROFILE = "/private/tmp/轻办 \"隔离\"" }"#)
     );
+    assert!(config("/a/b", Setup::Prompt, Some(path)).contains(&server.to_string()));
 }

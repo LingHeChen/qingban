@@ -38,6 +38,8 @@ cargo clippy --release --locked "${features[@]}" --all-targets --no-deps -- -D w
 cargo test --release --locked --no-default-features
 cargo test --release --locked "${features[@]}"
 source scripts/release-env.sh
+source scripts/mac-test-env.sh
+mac_test_workspace
 scripts/bundle.sh "${bundle[@]}"
 python3 -B scripts/check_mcp.py offline
 profile=${QB_BUILD_PROFILE:-compact}

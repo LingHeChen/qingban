@@ -4,6 +4,7 @@ mod agent;
 pub(crate) use agent::stdio;
 mod edit;
 mod form;
+mod graphic;
 mod grid;
 mod home;
 mod markdown;
@@ -82,6 +83,7 @@ struct View {
     presentation: Option<slides::Presentation>,
     objects: slides::Tools,
     inspector: slides::Inspector,
+    graphic: graphic::State,
     reduce_motion: bool,
     manual_slides: bool,
     grid: grid::GridState,
@@ -122,6 +124,7 @@ impl View {
         self.notice = Some(msg.into())
     }
     fn goto(&mut self, index: usize) {
+        self.graphic.close();
         self.inspector.reset_preview();
         self.objects.clear();
         self.media.leave_page();

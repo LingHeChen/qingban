@@ -9,8 +9,10 @@ import runpy
 import subprocess
 import tempfile
 
+from release.package import bundle_path
+
 ROOT = Path(__file__).resolve().parents[1]
-BIN = ROOT / "dist" / "轻办.app" / "Contents" / "MacOS" / "Qingban"
+BIN = bundle_path() / "Contents" / "MacOS" / "Qingban"
 GENERATE = ROOT / "scripts" / "bench_analysis.py"
 
 

@@ -7,6 +7,17 @@ pub fn toolbar(ui: &mut Pane, d: &mut Word, v: &mut View) {
     if button(ui, Icon::Panel, "文档大纲", v.sidebar, true) {
         v.sidebar = !v.sidebar
     }
+    if let Some(choice) = graphic::insert_menu(ui, false) {
+        match choice.build().and_then(|g| d.insert_graphic(v.index, g)) {
+            Ok(i) => {
+                v.goto(i);
+                v.graphic.open(graphic::Target::Word(i, 0), v.revision);
+                v.paper = None;
+                v.edit();
+            }
+            Err(e) => v.message(e.to_string()),
+        }
+    }
     let p = &mut d.lines[v.index];
     let selected = v
         .word_range
@@ -285,6 +296,7 @@ fn paint_pictures(ui: &Pane, v: &mut View, p: &Paragraph, rect: &mut Rect, scale
 
 fn paint_inline(
     ui: &mut Pane,
+    j: usize,
     v: &mut View,
     p: &Paragraph,
     layout: &ParagraphLayout,
@@ -315,7 +327,10 @@ fn paint_inline(
                     );
                 }
                 Graphic::Image(pic) => edit::image(ui, v, pic, rect),
-                Graphic::Chart(scene) | Graphic::Equation(scene) => {
+                Graphic::Chart(obj) | Graphic::SmartArt(obj) => {
+                    graphic::embedded(ui, v, rect, graphic::Target::Word(j, i), obj);
+                }
+                Graphic::Equation(scene) => {
                     super::slides::paint_drawing(ui, rect, drawing.size[0], scene, v)
                 }
             }
@@ -488,7 +503,7 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                     .layouter(&mut lay)
                     .hint_text(hint)
                     .show(&mut inner);
-                paint_inline(ui, v, p, &out.paragraph, out.paragraph_pos);
+                paint_inline(ui, j, v, p, &out.paragraph, out.paragraph_pos);
                 let mut style_change = None;
                 menus::text_with(&out, &p.text, |u, range| {
                     u.separator();
@@ -539,6 +554,9 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                 // the text widget. Transfer that click after the widget runs.
                 if needs_focus {
                     out.response.request_focus();
+                }
+                if out.response.clicked() {
+                    v.graphic.close();
                 }
                 if out.response.has_focus() || out.response.clicked() {
                     v.word_range = out.cursor_range.map(|c| (j, c.as_sorted_char_range()));

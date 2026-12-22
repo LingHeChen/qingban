@@ -47,6 +47,7 @@ pub fn show(ui: &mut Pane, t: &mut Tab) -> Command {
             v,
         );
     }
+    graphic::show(ui, &mut canvas, &mut t.body, v);
     let mut center = sub(ui, canvas, "canvas");
     let info = match &mut t.body {
         Body::Word(d) => word::show(&mut center, d, v),

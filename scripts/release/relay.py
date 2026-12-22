@@ -64,13 +64,17 @@ def relay(run_id, profile, expected):
             label = f"notary-{stage}-{run['run_attempt']}"
             if label in submitted or not any(a["name"] == label and not a["expired"] for a in items):
                 continue
-            with tempfile.TemporaryDirectory(prefix="qingban-notary-") as tmp:
+            with tempfile.TemporaryDirectory(prefix="qingban-notary-", suffix=".noindex") as tmp:
                 folder = Path(tmp)
                 pkg.run("gh", "run", "download", str(run_id), "-R", REPO, "-n", label, "-D", tmp)
                 if stage == "app":
                     file = folder / "signed-app.zip"
-                    pkg.run("ditto", "-x", "-k", file, folder / "payload")
-                    pkg.verify_app(folder / "payload" / pkg.APP)
+                    app = folder / "payload" / pkg.APP
+                    try:
+                        pkg.run("ditto", "-x", "-k", file, app.parent)
+                        pkg.verify_app(app)
+                    finally:
+                        pkg.unregister_test_app(app)
                 else:
                     file = folder / pkg.filename()
                     pkg.verify_dmg(file)

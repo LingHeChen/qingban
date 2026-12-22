@@ -71,7 +71,18 @@ pub(super) fn caption(
     Arc::make_mut(&mut s.design).text = Some(RichText {
         original: s.text.clone(),
         base: style,
-        paragraphs: vec![p],
+        paragraphs: {
+            let mut from = 0;
+            label
+                .split('\n')
+                .map(|line| {
+                    let mut paragraph = p.clone();
+                    paragraph.runs[0].range = from..from + line.len();
+                    from += line.len() + 1;
+                    paragraph
+                })
+                .collect()
+        },
         anchor: Anchor::Center,
         fit: true,
         wrap: true,
@@ -115,7 +126,11 @@ pub(super) fn path(
 
 /// Use the Office generated drawing when present. Its shape IDs refer to
 /// a different part and must not participate in slide timing or editing.
-fn cached_diagram(parent: &mut Canvas<'_, '_>, path: &str, [w, h]: [f32; 2]) -> Option<Group> {
+pub(super) fn cached_diagram(
+    parent: &mut Canvas<'_, '_>,
+    path: &str,
+    [w, h]: [f32; 2],
+) -> Option<Group> {
     let xml = parent.pkg.xml(path).ok()?;
     let doc = Document::parse(&xml).ok()?;
     let root = doc.root_element();
@@ -123,7 +138,7 @@ fn cached_diagram(parent: &mut Canvas<'_, '_>, path: &str, [w, h]: [f32; 2]) -> 
         return None;
     }
     let tree = child(root, "spTree")?;
-    let links = Relations::new();
+    let links = parent.pkg.rels(path).unwrap_or_default();
     let layer = Layer {
         path,
         root,
@@ -133,6 +148,7 @@ fn cached_diagram(parent: &mut Canvas<'_, '_>, path: &str, [w, h]: [f32; 2]) -> 
         pkg: parent.pkg,
         sources: &[layer],
         theme_part: None,
+        table_styles: parent.table_styles,
         size: [w, h],
         pictures: parent.pictures,
         remaining: parent.remaining,
@@ -163,88 +179,55 @@ fn cached_diagram(parent: &mut Canvas<'_, '_>, path: &str, [w, h]: [f32; 2]) -> 
         }
         if let Some(rich) = &mut d.text {
             rich.fit = true;
+            // Some drawing caches use the same theme reference for the
+            // node and its inherited font. Leave explicit run colors intact.
+            if let Some(fill) = object.fill
+                && fill == rich.base.color
+                && child(n, "txBody").is_none_or(|t| desc(t, "solidFill").is_none())
+            {
+                let ink = tables::contrast(fill);
+                rich.base.color = ink;
+                object.style.color = ink;
+                for run in rich.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+                    if run.style.color == fill {
+                        run.style.color = ink;
+                    }
+                }
+            }
+        }
+        if let Some(tx) = child(n, "txXfrm")
+            && let Some(bounds) = drawing::box_from(tx, false, false)
+            && d.text.is_some()
+            && !d.hidden
+            && (object.w > 0. && object.h > 0.)
+        {
+            // The label can be rotated independently, and a pie/gear label
+            // often occupies only a small, off-centre part of the shape.
+            let mut label = block(bounds, None);
+            label.text = std::mem::take(&mut object.text);
+            label.style = object.style;
+            label.inset = object.inset;
+            let ld = Arc::make_mut(&mut label.design);
+            ld.text = d.text.take();
+            ld.rotation =
+                (d.rotation + number(tx, "rot").unwrap_or_default() / 60000.).rem_euclid(360.);
+            ld.flip_x = theme::flag(tx, "flipH") == Some(true);
+            ld.flip_y = theme::flag(tx, "flipV") == Some(true);
+            let x = object.x.min(label.x);
+            let y = object.y.min(label.y);
+            let width = (object.x + object.w).max(label.x + label.w) - x;
+            let height = (object.y + object.h).max(label.y + label.h) - y;
+            let space = [x, y, width, height];
+            let mut pair = block(space, None);
+            Arc::make_mut(&mut pair.design).group = Some(Group {
+                space,
+                objects: vec![object, label],
+            });
+            object = pair;
         }
         objects.push(object);
     }
     (!objects.is_empty()).then_some(Group {
-        space: [0., 0., w, h],
-        objects,
-    })
-}
-
-pub(super) fn diagram(
-    parent: &mut Canvas<'_, '_>,
-    layer: Layer<'_>,
-    ids: Node,
-    size: [f32; 2],
-) -> Option<Group> {
-    let part = |name: &str| layer.links.get(attr(ids, name)?);
-    let data = parent.pkg.xml(part("dm")?).ok()?;
-    let doc = Document::parse(&data).ok()?;
-    let root = doc.root_element();
-    if let Some(drawing) = desc(root, "dataModelExt")
-        .and_then(|n| attr(n, "relId"))
-        .and_then(|i| layer.links.get(i))
-        && let Some(g) = cached_diagram(parent, drawing, size)
-    {
-        return Some(g);
-    }
-    // Some producers write an empty drawing. Only infer a layout when its
-    // diagram schema is recognized, retaining one level of child cells.
-    let xml = parent.pkg.xml(part("lo")?).ok()?;
-    let layout = Document::parse(&xml).ok()?;
-    if !attr(layout.root_element(), "uniqueId")?.ends_with("/hList3") {
-        return None;
-    }
-    let mut nodes = vec![];
-    for n in child(root, "ptLst")?
-        .children()
-        .filter(|n| tag(*n, "pt") && attr(*n, "type").unwrap_or("node") == "node")
-    {
-        let id = attr(n, "modelId")?;
-        let value = n
-            .descendants()
-            .filter(|t| tag(*t, "t") && t.tag_name().namespace() != n.tag_name().namespace())
-            .filter_map(|t| t.text())
-            .collect::<String>();
-        if nodes.len() >= 128 || value.len() > 4096 {
-            return None;
-        }
-        nodes.push((id, value));
-    }
-    let [(head, title), cells @ ..] = nodes.as_slice() else {
-        return None;
-    };
-    if cells.is_empty() {
-        return None;
-    }
-    let links = child(root, "cxnLst")?;
-    if !cells.iter().all(|(id, _)| {
-        links
-            .children()
-            .any(|c| attr(c, "srcId") == Some(*head) && attr(c, "destId") == Some(*id))
-    }) {
-        return None;
-    }
-    let [w, h] = size;
-    let accent = parent.text.theme.value("accent1").unwrap_or(0x4f81bd);
-    let dark = blend(accent, 0, 0.1);
-    let mut header = block([0., 0., w, h * 0.3 - 1.], Some(dark));
-    let font = parent.text.theme.font("+mn-lt", false);
-    caption(&mut header, title, 16., 0xffffff, Align::Center, &font);
-    let mut objects = vec![header];
-    let cell_width = w / cells.len() as f32;
-    for (i, (_, v)) in cells.iter().enumerate() {
-        let mut s = block(
-            [i as f32 * cell_width, h * 0.3, cell_width - 1., 0.625 * h],
-            Some(accent),
-        );
-        caption(&mut s, v, 16., 0xffffff, Align::Center, &font);
-        objects.push(s);
-    }
-    objects.push(block([0., 0.925 * h + 1., w, 0.075 * h - 1.], Some(dark)));
-    *parent.remaining = parent.remaining.checked_sub(objects.len())?;
-    Some(Group {
         space: [0., 0., w, h],
         objects,
     })
@@ -282,6 +265,25 @@ pub(super) fn duotone(
     let mut bytes = std::io::Cursor::new(Vec::new());
     image.write_to(&mut bytes, image::ImageFormat::Png).ok()?;
     Picture::from_bytes(bytes.into_inner()).ok()
+}
+
+pub(super) fn image_crop(fill: Node) -> [f32; 4] {
+    let edges =
+        |n| ["l", "t", "r", "b"].map(|k| theme::fraction(n, k).unwrap_or(0.).clamp(-10., 1.));
+    let mut crop = child(fill, "srcRect").map(edges).unwrap_or_default();
+    if let Some(rect) = child(fill, "stretch").and_then(|n| child(n, "fillRect")) {
+        // Combine target insets with source cropping in one inverse mapping.
+        let dest = edges(rect);
+        for i in 0..2 {
+            let span = 1. - dest[i] - dest[i + 2];
+            if span > 0.001 {
+                let scale = (1. - crop[i] - crop[i + 2]) / span;
+                crop[i] -= dest[i] * scale;
+                crop[i + 2] -= dest[i + 2] * scale;
+            }
+        }
+    }
+    crop
 }
 
 /// Compose repeating backgrounds only once per source, shape and extent.

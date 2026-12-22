@@ -42,6 +42,7 @@ pub(crate) struct Writer {
     height: f32,
     images: Vec<(String, Ref)>,
     fonts: BTreeMap<&'static str, FontUse>,
+    opacity: BTreeMap<(u8, u8), Ref>,
     error: Option<anyhow::Error>,
 }
 
@@ -58,6 +59,7 @@ impl Writer {
             height: 0.,
             images: vec![],
             fonts: BTreeMap::new(),
+            opacity: BTreeMap::new(),
             error: None,
         })
     }
@@ -89,12 +91,108 @@ impl Writer {
                 f.on_page = false;
             }
         }
+        if !self.opacity.is_empty() {
+            let mut states = resources.ext_g_states();
+            for (&(f, s), id) in &self.opacity {
+                states.pair(Name(format!("Q{f}_{s}").as_bytes()), *id);
+            }
+        }
         if !self.images.is_empty() {
             let mut objects = resources.x_objects();
             for (name, id) in self.images.drain(..) {
                 objects.pair(Name(name.as_bytes()), id);
             }
         }
+    }
+    pub(crate) fn begin_clip(&mut self, [x, y, w, h]: [f32; 4]) {
+        self.current
+            .save_state()
+            .rect(x, self.height - y - h, w, h)
+            .clip_nonzero()
+            .end_path();
+    }
+    pub(crate) fn end_clip(&mut self) {
+        self.current.restore_state();
+    }
+    pub(crate) fn transformed(
+        &mut self,
+        [x, y, w, h]: [f32; 4],
+        angle: f32,
+        flip: [bool; 2],
+        paint: impl FnOnce(&mut Self),
+    ) {
+        if angle.abs() < 0.01 && !flip[0] && !flip[1] {
+            return paint(self);
+        }
+        let (sin, cos) = (-angle.to_radians()).sin_cos();
+        let [sx, sy] = flip.map(|f| if f { -1. } else { 1. });
+        let (a, b, c, d) = (sx * cos, sx * sin, -sy * sin, sy * cos);
+        let (x, y) = (x + w / 2., self.height - y - h / 2.);
+        self.current
+            .save_state()
+            .transform([a, b, c, d, x - a * x - c * y, y - b * x - d * y]);
+        paint(self);
+        self.current.restore_state();
+    }
+    pub(crate) fn vector(
+        &mut self,
+        rect: [f32; 4],
+        points: &[[f32; 2]],
+        closed: bool,
+        fill: Option<(u32, f32)>,
+        line: Option<(u32, f32, f32, bool)>,
+    ) {
+        if points.len() < 2 || fill.is_none() && line.is_none() {
+            return;
+        }
+        let [x, y, w, h] = rect;
+        let [f, s] = [fill.map_or(1., |v| v.1), line.map_or(1., |v| v.2)]
+            .map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
+        self.current.save_state();
+        if f != 255 || s != 255 {
+            self.opacity.entry((f, s)).or_insert_with(|| {
+                let id = self.next.bump();
+                self.pdf
+                    .ext_graphics(id)
+                    .non_stroking_alpha(f as f32 / 255.)
+                    .stroking_alpha(s as f32 / 255.);
+                id
+            });
+            self.current
+                .set_parameters(Name(format!("Q{f}_{s}").as_bytes()));
+        }
+        let content = &mut self.current;
+        if let Some((rgb, _)) = fill {
+            let (r, g, b) = color(rgb);
+            content.set_fill_rgb(r, g, b);
+        }
+        if let Some((rgb, width, _, dashed)) = line {
+            let (r, g, b) = color(rgb);
+            let width = width.max(0.05);
+            content.set_stroke_rgb(r, g, b).set_line_width(width);
+            if dashed {
+                content.set_dash_pattern([3. * width, 2. * width], 0.);
+            }
+        }
+        for (i, &[u, v]) in points.iter().enumerate() {
+            let (px, py) = (x + w * u, self.height - y - h * v);
+            if i == 0 {
+                content.move_to(px, py);
+            } else {
+                content.line_to(px, py);
+            }
+        }
+        if closed {
+            content.close_path();
+        }
+        if fill.is_some() && line.is_some() {
+            content.fill_nonzero_and_stroke();
+        } else if fill.is_some() {
+            content.fill_nonzero();
+        } else {
+            content.stroke();
+        }
+        content.restore_state();
     }
     pub fn geom(&mut self, kind: i32, [x, top, w, h]: [f32; 4], col: u32) {
         let (r, g, b) = color(col);

@@ -8,6 +8,7 @@ struct Layout<'a> {
     shared: BTreeMap<Coord, (Coord, &'a [u8])>,
     print: print::Page,
     protected: bool,
+    charts: bool,
     frozen: bool,
     pane: Coord,
     grid: Option<bool>,
@@ -17,14 +18,25 @@ struct Layout<'a> {
 // Metadata such as pane, merges and shared expressions may follow cells.
 // Walking the byte slices twice avoids keeping a second copy of cell data.
 impl<'a> Layout<'a> {
-    fn parse(mut data: Records<'a>, ctx: &ContextData<'_>) -> Result<Self> {
+    fn parse(mut data: Records<'a>, ctx: &ContextData<'_>, name: &str, path: &str) -> Result<Self> {
         let mut layout = Self::default();
         let mut depth = 0;
+        let mut anchor = None;
         loop {
             let (kind, b) = data.read()?;
             ctx.progress.check()?;
             match kind {
-                0x809 => depth += 1,
+                0x809 => {
+                    if depth == 0 && word(b, 2)? == 0x20 {
+                        if let Ok(chart) = charts::read(data, ctx, name, anchor.take()) {
+                            ctx.charts.push(path, chart)?;
+                            layout.charts = true;
+                        } else {
+                            ctx.objects.set(true);
+                        }
+                    }
+                    depth += 1;
+                }
                 0xa if depth > 0 => depth -= 1,
                 0xa => break,
                 _ if depth != 0 => {}
@@ -74,7 +86,11 @@ impl<'a> Layout<'a> {
                     ensure!(layout.shared.len() < 262144, "共享公式过多");
                     layout.shared.insert(anchor, (end, tokens));
                 }
-                0xec | 0x5d => ctx.objects.set(true),
+                0xec => anchor = charts::anchor(b),
+                0x5d if word(b, 4).ok() != Some(5) => {
+                    anchor = None;
+                    ctx.objects.set(true);
+                }
                 _ => {}
             }
         }
@@ -141,6 +157,9 @@ impl<'a> Layout<'a> {
             out.write_all(b"</mergeCells>")?;
         }
         self.print.write(out)?;
+        if self.charts {
+            write!(out, r#"<drawing xmlns:r="{REL}" r:id="legacyDrawing"/>"#)?;
+        }
         out.write_all(b"</worksheet>")?;
         Ok(())
     }
@@ -222,10 +241,16 @@ impl Value {
     }
 }
 
-pub(super) fn write_sheet(out: &mut dyn Write, bytes: &[u8], ctx: &ContextData<'_>) -> Result<()> {
+pub(super) fn write_sheet(
+    out: &mut dyn Write,
+    bytes: &[u8],
+    ctx: &ContextData<'_>,
+    name: &str,
+    path: &str,
+) -> Result<()> {
     let mut data = Records(bytes);
     data.start(0x10)?;
-    let layout = Layout::parse(data, ctx)?;
+    let layout = Layout::parse(data, ctx, name, path)?;
     let mut out = BufWriter::new(out);
     layout.start(&mut out)?;
     let mut current = None;

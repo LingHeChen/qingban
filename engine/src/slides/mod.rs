@@ -3,9 +3,20 @@
 use super::*;
 mod builds;
 mod charts;
+pub use charts::{
+    BarShape, Binning, Chart, ChartAxis, ChartGrouping, ChartKind, ChartLabels, ChartSeries,
+    ChartView3D, Legend, PieDetail, PieSplit,
+};
+pub(super) use charts::{chart_area, chart_range};
+mod diagrams;
 mod drawing;
 mod effects;
+mod frame;
 mod graphics;
+pub use super::smartart::{SmartArt, SmartLayout, SmartNode};
+mod tables;
+pub use frame::Graphic;
+pub use tables::{SlideTable, TableCell, TableSpan};
 mod handout;
 mod keyframes;
 mod loader;
@@ -123,20 +134,6 @@ pub struct Slide {
     pub shapes: Vec<Shape>,
 }
 impl Slide {
-    /// DOCX and PPTX use the same DrawingML chart parts. Only read the
-    /// cached series in the XML. Never open linked workbooks or external data.
-    pub(super) fn chart(
-        xml: &str,
-        theme: Option<Node>,
-        size: [f32; 2],
-        budget: &mut usize,
-    ) -> Option<Self> {
-        let group = charts::render(xml, &theme::Theme::new(theme, &[]), size, budget)?;
-        Some(Self {
-            shapes: group.objects,
-            ..Self::blank()
-        })
-    }
     pub fn blank() -> Self {
         Self {
             original: None,

@@ -12,8 +12,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
-BIN = ROOT / "dist" / "轻办.app" / "Contents" / "MacOS" / "Qingban"
+from release.package import bundle_path
+
+BIN = bundle_path() / "Contents" / "MacOS" / "Qingban"
 EXPECTED = {
     "list_workbooks", "request_access", "read_selection", "inspect_workbook",
     "run_analysis", "release_access", "analysis_help",

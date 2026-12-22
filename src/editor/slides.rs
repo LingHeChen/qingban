@@ -11,6 +11,7 @@ mod paint;
 pub(super) fn paint_drawing(ui: &mut Pane, rect: Rect, width: f32, scene: &Slide, v: &mut View) {
     paint::slide(ui, rect, width, scene, v, false, None);
 }
+pub(super) use paint::embedded as paint_embedded;
 mod rich;
 mod rotated;
 mod show;
@@ -112,6 +113,34 @@ fn apply(ctx: &CanvasContext, d: &mut Deck, v: &mut View, action: SlideAction) {
         }
     }
 }
+fn open_graphic(v: &mut View, j: usize) {
+    objects::select(v, Some(j));
+    if v.inspector.visible() {
+        v.inspector.toggle();
+    }
+    v.graphic
+        .open(graphic::Target::Slide(v.index, j), v.revision);
+}
+fn insert_graphic(d: &mut Deck, v: &mut View, choice: graphic::Create) {
+    let (w, h) = match choice {
+        graphic::Create::Table(r, c) => (
+            (d.width * 0.82).min(120. * c as f32),
+            (d.height * 0.76).min(40. * r as f32),
+        ),
+        _ => (d.width * 0.74, d.height * 0.67),
+    };
+    let rect = [(d.width - w) / 2., (d.height - h) / 2., w, h];
+    match choice.build().and_then(|g| Object::from_graphic(rect, g)) {
+        Ok(obj) => {
+            let page = &mut d.slides[v.index];
+            let j = page.shapes.len();
+            page.shapes.push(obj);
+            open_graphic(v, j);
+            v.edit();
+        }
+        Err(e) => v.message(e.to_string()),
+    }
+}
 pub fn toolbar(ui: &mut Pane, d: &mut Deck, v: &mut View) {
     let width = ui.ctx().content_rect().width();
     let narrow = width < 1040.;
@@ -138,6 +167,16 @@ pub fn toolbar(ui: &mut Pane, d: &mut Deck, v: &mut View) {
         remove(d, v)
     }
     sep(ui);
+    if let Some(choice) = graphic::insert_menu(ui, true) {
+        insert_graphic(d, v, choice);
+    }
+    if let Some(j) = v.selection
+        && !v.objects.multiple()
+        && let Some(g) = d.slides[v.index].shapes.get(j).and_then(Object::graphic)
+        && action(ui, None, &format!("编辑{}", g.label()), false)
+    {
+        open_graphic(v, j);
+    }
     if tool(ui, Icon::Text, "添加文本框") {
         apply(ui.ctx(), d, v, SlideAction::AddText)
     }
@@ -382,7 +421,8 @@ pub fn show(ui: &mut Pane, d: &mut Deck, v: &mut View) -> String {
     // The editor shows decoding errors in its persistent preview strip.
     let mut area = ui.max_rect();
     objects::keyboard(ui, d, v);
-    if v.sidebar && (!v.inspector.visible() || area.width() >= 810.) {
+    if v.sidebar && ((!v.inspector.visible() && v.graphic.target.is_none()) || area.width() >= 810.)
+    {
         thumbs(ui, d, v, &mut area)
     }
     if v.inspector.visible() {

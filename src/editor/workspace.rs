@@ -301,6 +301,7 @@ impl App {
                     v.editing,
                     v.sidebar,
                     v.inspector.layout(),
+                    v.graphic.target,
                     v.presentation.as_ref().map(|p| (p.black, p.revision)),
                     v.media.key,
                 ),

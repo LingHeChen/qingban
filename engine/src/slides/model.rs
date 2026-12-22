@@ -19,6 +19,8 @@ pub struct Design {
     pub image_alpha: Option<f32>,
     pub text: Option<RichText>,
     pub group: Option<Group>,
+    /// Native data and a derived display list share a lifetime in the undo history.
+    pub graphic: Option<Arc<Graphic>>,
     pub contours: Vec<Contour>,
     pub locked: bool,
 }
@@ -79,7 +81,7 @@ pub struct Contour {
     pub fill: bool,
     pub stroke: bool,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Outline {
     pub color: u32,
     pub alpha: f32,
@@ -462,6 +464,8 @@ impl Shape {
         let m = &self.design;
         if !m.name.is_empty() {
             &m.name
+        } else if let Some(data) = self.graphic() {
+            data.label()
         } else if m.group.is_some() {
             "组合"
         } else if self.media.is_some() {

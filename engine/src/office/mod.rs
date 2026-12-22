@@ -1,10 +1,13 @@
 //! Read only the parts we need. Edits are spliced into the original XML, then
 //! untouched ZIP members are copied without re-encoding images, charts or fonts.
+mod drawingml;
+pub use drawingml::DrawingObject;
 pub mod formula;
 pub mod legacy;
 pub mod sheet;
 #[path = "../slides/mod.rs"]
 pub mod slides;
+pub mod smartart;
 pub mod word;
 
 use anyhow::{Context, Result, bail, ensure};

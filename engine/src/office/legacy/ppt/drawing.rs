@@ -1,5 +1,6 @@
 use super::*;
 use crate::Picture;
+mod table;
 
 // Coordinates are in eighths of a point until a group establishes its own
 // child coordinate system. The short ClientAnchor stores top before left.
@@ -57,6 +58,12 @@ fn color(raw: usize) -> Option<u32> {
 struct Object<'a> {
     preset: usize,
     flags: usize,
+    table: usize,
+    line_color: Option<u32>,
+    line_width: Option<f32>,
+    dashed: bool,
+    no_line: bool,
+    align: usize,
     anchor: Option<[f32; 4]>,
     bounds: Option<[f32; 4]>,
     fill: Option<u32>,
@@ -89,6 +96,18 @@ impl<'a> Object<'a> {
                                 obj.inset[(id & 0x3fff) - 0x81] =
                                     (v as i32 as f32 / 12700.).clamp(0., 1024.)
                             }
+                            0x87 => obj.align = v,
+                            0x39f => obj.table = v,
+                            0x1c0 => {
+                                obj.line_color = if v >> 24 == 8 {
+                                    palette.get(v & 255).copied()
+                                } else {
+                                    color(v)
+                                }
+                            }
+                            0x1cb => obj.line_width = Some((v as f32 / 12700.).clamp(0.1, 24.)),
+                            0x1ce => obj.dashed = v != 0,
+                            0x1ff if v & 0x80000 != 0 => obj.no_line = v & 8 == 0,
                             0x104 => obj.picture = Some(v),
                             0x186 if v != 0 && obj.picture.is_none() => obj.picture = Some(v),
                             0x181 => {
@@ -141,6 +160,28 @@ impl Canvas<'_, '_> {
         self.slide.shapes.push(shape);
         Ok(())
     }
+    fn label(&mut self, obj: &Object<'_>) -> Result<(String, Style)> {
+        let mut content = None;
+        if let Some(box_record) = obj.text {
+            let mut block = text::Block::default();
+            for atom in box_record.children() {
+                let a = atom?;
+                if a.kind == 0xf9e {
+                    let i = dword(a.data, 0)?;
+                    if let Some(outline) = self.page.outline.get(i) {
+                        self.used.insert(i);
+                        content = Some(outline.read(self.budget, &self.palette)?);
+                    }
+                } else {
+                    block.accept(a)?;
+                }
+            }
+            if content.is_none() {
+                content = Some(block.read(self.budget, &self.palette)?);
+            }
+        }
+        Ok(content.unwrap_or_default())
+    }
     fn paint(&mut self, obj: Object<'_>, transform: Transform) -> Result<()> {
         if obj.flags & 0x8 != 0 {
             return Ok(());
@@ -162,26 +203,7 @@ impl Canvas<'_, '_> {
             }
             return Ok(());
         }
-        let mut content = None;
-        if let Some(box_record) = obj.text {
-            let mut block = text::Block::default();
-            for atom in box_record.children() {
-                let a = atom?;
-                if a.kind == 0xf9e {
-                    let i = dword(a.data, 0)?;
-                    if let Some(outline) = self.page.outline.get(i) {
-                        self.used.insert(i);
-                        content = Some(outline.read(self.budget, &self.palette)?);
-                    }
-                } else {
-                    block.accept(a)?;
-                }
-            }
-            if content.is_none() {
-                content = Some(block.read(self.budget, &self.palette)?);
-            }
-        }
-        let (text, style) = content.unwrap_or_default();
+        let (text, style) = self.label(&obj)?;
         let image = obj.picture.and_then(|i| self.pictures.get(i)?.clone());
         if obj.picture.is_some() && image.is_none() {
             self.reader.warn("部分图片或嵌入对象未导入");
@@ -226,6 +248,12 @@ impl Canvas<'_, '_> {
                     if obj.flags & 1 != 0 {
                         if let (Some(rect), Some(bounds)) = (obj.anchor, obj.bounds) {
                             transform = transform.child(rect, bounds);
+                            if obj.table & 1 != 0 && r.kind == 0xf003 {
+                                if let Some(frame) = self.table(r, transform, obj.table & 4 != 0)? {
+                                    return self.push(frame);
+                                }
+                                self.reader.warn("部分旧版表格按独立图形导入");
+                            }
                         }
                     } else {
                         self.paint(obj, transform)?;

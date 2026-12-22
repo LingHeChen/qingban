@@ -24,6 +24,31 @@ def check(ok, detail):
         raise SystemExit(detail)
 
 
+def bundle_path():
+    # Hosted release jobs exchange dist/轻办.app. Local builds share one
+    # unindexed destination, or a private directory for a single test run.
+    base = DIST / "macos.noindex"
+    slot = os.environ.get("QB_MAC_TEST_DIR")
+    if slot:
+        work = Path(slot)
+        check(work.parent == base and re.fullmatch(r"verify\.[a-zA-Z0-9]{8}", work.name)
+              and work.is_dir() and not work.is_symlink() and not base.is_symlink(), "无效的 macOS 验证目录")
+        return work / APP
+    if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+        return DIST / APP
+    return base / APP
+
+
+def unregister_test_app(app):
+    # Even an unindexed bundle can be registered by Launch Services when run.
+    # Never follow an Applications shortcut or unregister an installed app.
+    tool = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+                "LaunchServices.framework/Support/lsregister")
+    if (tool.is_file() and app.name == APP and app.is_dir() and not app.is_symlink()
+            and any(p.name.endswith(".noindex") for p in app.resolve().parents)):
+        subprocess.run([tool, "-u", app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def output(*command):
     return subprocess.check_output(command, stderr=subprocess.STDOUT, text=True).strip()
 
@@ -125,11 +150,11 @@ def verify_app(app, stapled=False):
 def make_dmg():
     import dmgbuild
 
-    app, image = DIST / APP, DIST / filename()
+    app, image = bundle_path(), DIST / filename()
     verify_app(app, stapled=True)
     check_source(DIST)
     check(not image.exists(), "同名 DMG 已存在，请先移走旧文件")
-    with tempfile.TemporaryDirectory(dir=DIST) as tmp:
+    with tempfile.TemporaryDirectory(dir=DIST, suffix=".noindex") as tmp:
         work = Path(tmp)
         notices = work / SOURCE_DIR
         notices.mkdir()
@@ -159,7 +184,7 @@ def verify_dmg(image, final=False):
         from ds_store import DSStore
         run("xcrun", "stapler", "validate", image)
         run("spctl", "--assess", "--type", "open", "--context", "context:primary-signature", "-vv", image)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(suffix=".noindex") as tmp:
         mount = Path(tmp) / "volume"
         mount.mkdir()
         run("diskutil", "image", "attach", "--readOnly", "--nobrowse", "--mountPoint", mount, image)
@@ -173,24 +198,29 @@ def verify_dmg(image, final=False):
                     check(store["."]["icvp"]["backgroundType"] == 2, "缺少安装背景")
                     for entry, pos in LOCATIONS.items():
                         check(store[entry]["Iloc"] == pos, f"图标位置异常 {entry}")
-                run("diff", "-qr", DIST / APP, mount / APP)
+                run("diff", "-qr", bundle_path(), mount / APP)
         finally:
-            run("diskutil", "eject", mount)
+            try:
+                unregister_test_app(mount / APP)
+            finally:
+                run("diskutil", "eject", mount)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["version", "filename", "preflight", "verify-app", "dmg", "verify-dmg"])
+    parser.add_argument("action", choices=["version", "filename", "app-path", "preflight", "verify-app", "dmg", "verify-dmg"])
     args = parser.parse_args()
     if args.action == "version":
         print(version())
     elif args.action == "filename":
         print(filename())
+    elif args.action == "app-path":
+        print(bundle_path())
     elif args.action == "preflight":
         check_source(DIST)
-        verify_shape(DIST / APP)
+        verify_shape(bundle_path())
     elif args.action == "verify-app":
-        verify_app(DIST / APP, stapled=True)
+        verify_app(bundle_path(), stapled=True)
     elif args.action == "dmg":
         make_dmg()
     elif args.action == "verify-dmg":

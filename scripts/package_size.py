@@ -8,8 +8,9 @@ import stat
 import sys
 import zipfile
 
-dist = Path(__file__).resolve().parents[1] / "dist"
-app = dist / "轻办.app"
+from release.package import DIST as dist, bundle_path
+
+app = bundle_path()
 contents = app / "Contents"
 base = f"轻办-macOS-{platform.machine()}"
 
@@ -27,7 +28,8 @@ def pack(path, source=False):
         entries.extend([dist / "FFmpeg-source.tar.xz", dist / "FFmpeg-source.tar.xz.sha256"])
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p in entries:
-            name = p.relative_to(dist).as_posix()
+            # Keep the delivery layout independent of the local staging path.
+            name = p.name if p.parent == dist else p.relative_to(app.parent).as_posix()
             if p.is_symlink():
                 info = zipfile.ZipInfo(name)
                 info.create_system = 3

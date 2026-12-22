@@ -29,6 +29,16 @@ impl Box2 {
         let (sin, cos) = self.angle.to_radians().sin_cos();
         self.rect.center() + vec2(d.x * cos - d.y * sin, d.y * cos + d.x * sin)
     }
+    pub fn local(self, p: Location) -> [f32; 2] {
+        let v = p - self.rect.center();
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        let x = (v.x * cos + v.y * sin) / self.rect.width().max(0.01);
+        let y = (v.y * cos - v.x * sin) / self.rect.height().max(0.01);
+        [
+            if self.flip_x { 0.5 - x } else { 0.5 + x },
+            if self.flip_y { 0.5 - y } else { 0.5 + y },
+        ]
+    }
     pub fn child(self, obj: &Object, space: [f32; 4], fx: State, page: Rect) -> Self {
         let [x, y, w, h] = space;
         let center = self.point([(obj.x + obj.w / 2. - x) / w, (obj.y + obj.h / 2. - y) / h]);

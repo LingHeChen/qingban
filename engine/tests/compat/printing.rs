@@ -583,3 +583,34 @@ fn word_mixed_script_runs_keep_font_slots_and_theme_on_edit() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn sheet_graphics_avoid_automatic_breaks_but_respect_manual_breaks() -> Result<()> {
+    use qingban::office::slides::{ChartKind, Graphic, SmartArt, SmartLayout};
+    let mut body = Body::read(Kind::Sheet, Kind::Sheet.template().to_vec())?;
+    let Body::Sheet(b) = &mut body else {
+        unreachable!()
+    };
+    let sh = &mut b.sheets[0];
+    sh.paste((0, 0), "Head\tA\tB\nJan\t60\t40\nFeb\t80\t44\nMar\t90\t53")?;
+    let c = sh.chart_from_range((0, 0), (3, 2), ChartKind::Combo)?;
+    sh.insert_graphic((5, 1), Graphic::chart(c))?;
+    let mut org = SmartArt::new(SmartLayout::Hierarchy);
+    org.nodes[0].text = "Director".into();
+    let i = sh.insert_graphic((22, 2), Graphic::SmartArt(org))?;
+    sh.move_graphic(i, (22, 2), [3., 8.], [380., 210.])?;
+    let mut opts = Settings::for_body(&body);
+    let p = plan(&body, SheetView::default(), opts.clone())?;
+    assert!(p.describe(1).contains("A23:"), "{}", p.describe(1));
+    let first = first(&p)?;
+    assert!(first.contains("Head") && !first.contains("Director"));
+    assert!(render(&p, &[1])?.pages[0].text().contains("Director"));
+    opts.grid.breaks = "25".into();
+    let manual = plan(&body, SheetView::default(), opts)?;
+    assert!(
+        manual.describe(1).contains("A25:"),
+        "{}",
+        manual.describe(1)
+    );
+    Ok(())
+}

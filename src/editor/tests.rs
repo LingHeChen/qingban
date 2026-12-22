@@ -1,5 +1,6 @@
 mod clean;
 mod desktop;
+mod graphics;
 mod presentation;
 mod runtime_bench;
 mod word_forms;

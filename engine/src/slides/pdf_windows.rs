@@ -1,31 +1,63 @@
-//! The existing Windows PDF writer supports basic geometry, images and
-//! selectable text. Reuse it for every layer, with per-paragraph placement.
+//! Native PDF paths keep table borders, plot markers, wedges and diagram
+//! connectors in vector form on Windows as well as in print preview.
 use super::*;
-use crate::office::slides::{Anchor, RichText};
-pub(super) struct Guard;
-pub(super) fn clip(_: [f32; 4]) -> Guard {
-    Guard
-}
-pub(super) fn transform(_: &Shape, _: [f32; 4]) -> Guard {
-    Guard
-}
+use crate::office::slides::{Anchor, RichText, preset_vertices};
 pub(super) fn picture(out: &mut Writer, _: &Shape, bytes: &[u8], r: [f32; 4]) {
     out.picture(bytes, r);
 }
 pub(super) fn geometry(out: &mut Writer, o: &Shape, r: [f32; 4], scale: f32) {
-    let k = match o.geom {
-        Geometry::Rect => 0,
-        Geometry::Ellipse => 1,
-        Geometry::Triangle => 2,
-        Geometry::Line => 3,
-    };
-    if let Some(color) = o.fill
-        && !pattern_fill(out, o, r, scale)
-    {
-        out.geom(k, r, color)
+    let d = &o.design;
+    if o.fill.is_none() && d.outline.is_none() {
+        return;
     }
-    if let Some(line) = o.design.outline {
-        out.geom(if k == 3 { 3 } else { 4 }, r, line.color);
+    let fill = if o.fill.is_some() && !pattern_fill(out, o, r, scale) {
+        o.fill
+            .map(|color| (color, d.paint.as_ref().map_or(1., |p| p.sample(0.5).alpha)))
+    } else {
+        None
+    };
+    let line = d
+        .outline
+        .map(|l| (l.color, l.width * scale, l.alpha, l.dashed));
+    if !d.contours.is_empty() {
+        for p in &d.contours {
+            out.vector(
+                r,
+                &p.vertices,
+                p.closed,
+                fill.filter(|_| p.fill),
+                line.filter(|_| p.stroke),
+            );
+        }
+    } else if o.geom == Geometry::Line {
+        let v: &[[f32; 2]] = match d.preset.as_str() {
+            "lineInv" => &[[0., 1.], [1., 0.]],
+            "bentConnector2" => &[[0., 0.], [1., 0.], [1., 1.]],
+            "bentConnector3" | "bentConnector4" | "bentConnector5" => {
+                &[[0., 0.], [0.5, 0.], [0.5, 1.], [1., 1.]]
+            }
+            _ => &[[0., 0.], [1., 1.]],
+        };
+        out.vector(
+            r,
+            v,
+            false,
+            None,
+            line.or_else(|| fill.map(|(rgb, a)| (rgb, scale, a, false))),
+        );
+    } else if o.geom == Geometry::Ellipse {
+        let circle: [_; 64] = std::array::from_fn(|i| {
+            let (s, c) = (i as f32 * std::f32::consts::TAU / 64.).sin_cos();
+            [0.5 + c * 0.5, 0.5 + s * 0.5]
+        });
+        out.vector(r, &circle, true, fill, line);
+    } else {
+        let k = if o.geom == Geometry::Triangle {
+            "triangle"
+        } else {
+            &d.preset
+        };
+        out.vector(r, preset_vertices(k), true, fill, line);
     }
 }
 pub(super) fn rich(out: &mut Writer, o: &Shape, body: &RichText, r: [f32; 4], s: f32) {

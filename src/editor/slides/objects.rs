@@ -39,7 +39,7 @@ impl Tools {
         self.turn = None;
         self.cancelled_marquee = false;
     }
-    pub(super) fn multiple(&self) -> bool {
+    pub(in crate::editor) fn multiple(&self) -> bool {
         !self.others.is_empty()
     }
     pub(super) fn selected_count(&self) -> usize {
@@ -53,6 +53,9 @@ pub(super) fn selected(v: &View, j: usize) -> bool {
     v.selection == Some(j) || v.selection.is_some() && v.objects.others.contains(&j)
 }
 pub(super) fn select(v: &mut View, j: Option<usize>) {
+    if v.selection != j {
+        v.graphic.close();
+    }
     v.objects.clear();
     v.selection = j;
     v.editing = false;
@@ -378,7 +381,10 @@ pub(super) fn keyboard(ui: &Pane, d: &mut Deck, v: &mut View) {
         && let Some(i) = v.selection
         && let Some(obj) = d.slides[v.index].shapes.get(i)
     {
-        if obj.editable {
+        if obj.graphic().is_some() {
+            open_graphic(v, i);
+            v.graphic.focus();
+        } else if obj.editable {
             select(v, Some(i));
             v.editing = true;
             v.focus = Some(obj.text.chars().count());
@@ -852,7 +858,42 @@ pub(super) fn interact(
         if hit.hovered() && !active {
             outline_box(ui.painter(), r, g.angle, Stroke::new(1., rgb(0x61ad9d)));
         }
-        if hit.clicked() && ui.input(|i| i.modifiers.shift || i.modifiers.command) {
+        let in_panel = v.graphic.target == Some(graphic::Target::Slide(v.index, j));
+        let table = match obj.graphic() {
+            Some(qingban::office::slides::Graphic::Table(t)) => Some(t),
+            _ => None,
+        };
+        if in_panel && let Some(t) = table {
+            let span = graphic::table_selection(t, &v.graphic);
+            let a = t.cell_bounds(span.row, span.col);
+            let b = t.cell_bounds(span.row + span.rows - 1, span.col + span.cols - 1);
+            let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+            let (right, bottom) = (
+                (a[0] + a[2]).max(b[0] + b[2]),
+                (a[1] + a[3]).max(b[1] + b[3]),
+            );
+            let corners =
+                [[x, y], [right, y], [right, bottom], [x, bottom], [x, y]].map(|p| g.point(p));
+            for pair in corners.windows(2) {
+                ui.painter()
+                    .line_segment([pair[0], pair[1]], Stroke::new(2., GREEN));
+            }
+        }
+        let pick = |v: &mut View, extend: bool| {
+            if let Some(pt) = hit.interact_pointer_pos() {
+                let [x, y] = g.local(pt);
+                if let Some(t) = table {
+                    v.graphic.pick(t.cell_at(x, y), extend);
+                }
+                if let Some(i) = obj.smart_node_at(x, y) {
+                    v.graphic.node = i;
+                    v.graphic.invalid_reset();
+                }
+            }
+        };
+        if in_panel && hit.clicked() && !ui.input(|i| i.modifiers.command) {
+            pick(v, ui.input(|i| i.modifiers.shift));
+        } else if hit.clicked() && ui.input(|i| i.modifiers.shift || i.modifiers.command) {
             toggle(v, j);
         } else if hit.clicked()
             || !active && (hit.secondary_clicked() || hit.drag_started_by(PointerButton::Primary))
@@ -866,7 +907,12 @@ pub(super) fn interact(
             ui.ctx().request_repaint();
         };
         if hit.double_clicked() {
-            if obj.media.is_some() {
+            if obj.graphic().is_some() {
+                open_graphic(v, j);
+                pick(v, false);
+                v.graphic.focus();
+                ui.ctx().request_repaint();
+            } else if obj.media.is_some() {
                 v.media.request = Some(j);
             } else if obj.editable {
                 edit(v);
@@ -876,6 +922,17 @@ pub(super) fn interact(
             u.set_min_width(202.);
             if obj.media.is_some() && menus::item(u, "播放媒体", "双击", true) {
                 v.media.request = Some(j);
+            }
+            if let Some(data) = obj.graphic()
+                && menus::item(u, &format!("编辑{}", data.label()), "↵", true)
+            {
+                open_graphic(v, j);
+                pick(v, false);
+            }
+            if let Some(t) = table
+                && menus::item(u, "复制表格数据", "", true)
+            {
+                u.ctx().copy_text(t.tsv());
             }
             if obj.editable && menus::item(u, "编辑文字", "↵", true) {
                 edit(v);

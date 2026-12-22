@@ -49,7 +49,10 @@ impl Document {
                 Ink::Drawing(d) => match &d.content {
                     Graphic::Reference(note) => out.line(&note.label, item.rect, note.marker),
                     Graphic::Image(pic) => out.picture(&pic.bytes, item.rect),
-                    Graphic::Chart(s) | Graphic::Equation(s) => {
+                    Graphic::Chart(obj) | Graphic::SmartArt(obj) => {
+                        slides::draw_embedded(out, obj, item.rect, item.rect)
+                    }
+                    Graphic::Equation(s) => {
                         slides::draw_slide(out, s, item.rect, item.rect[2] / d.size[0])
                     }
                 },

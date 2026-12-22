@@ -5,6 +5,9 @@ use std::{borrow::Cow, collections::BTreeSet};
 #[cfg(feature = "engine")]
 mod analysis;
 mod csv;
+mod drawings;
+pub use drawings::SheetDrawing;
+pub(super) use drawings::import_charts;
 mod number_format;
 mod structure;
 #[path = "../extension/xlsx_rows.rs"]
@@ -33,6 +36,29 @@ const EMPTY: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/sprea
 pub type Coord = (usize, usize);
 pub const ROWS: usize = 1_048_576;
 pub const COLS: usize = 16_384;
+pub(super) fn read_tsv(
+    text: &str,
+    mut push: impl FnMut(usize, usize, String) -> Result<()>,
+) -> Result<()> {
+    // Other spreadsheet applications quote TSV cells containing tabs,
+    // quotes and line breaks. Keep ordinary free-form text paste tolerant.
+    let quoted = text.contains('"') && (text.contains(['\t', '\n', '\r']) || text.contains("\"\""));
+    if quoted && let Ok(data) = csv::Csv::index(text.into(), b'\t', &LoadProgress::default()) {
+        for (i, j) in data.coords() {
+            push(i, j, data.value((i, j)).into_owned())?;
+        }
+    } else {
+        for (i, row) in text.split_terminator('\n').enumerate() {
+            for (j, s) in row.trim_end_matches('\r').split('\t').enumerate() {
+                push(i, j, s.to_owned())?;
+            }
+        }
+    }
+    Ok(())
+}
+pub(super) fn tsv_field(out: &mut String, text: &str) {
+    csv::field(out, text, b'\t');
+}
 pub fn column(mut col: usize) -> String {
     let mut v = String::new();
     loop {
@@ -97,6 +123,7 @@ struct Cell {
 }
 #[derive(Clone, Default)]
 pub struct Sheet {
+    layer: drawings::Layer,
     pub name: String,
     base: Arc<Backing>,
     csv: Option<Arc<csv::Csv>>,
@@ -233,6 +260,7 @@ impl Sheet {
         {
             return false;
         }
+        self.layer.invalidate();
         if self.original(at) == s {
             self.edits.remove(&at);
         } else {
@@ -294,7 +322,7 @@ impl Sheet {
     pub fn paste_mapped(&mut self, at: Coord, text: &str, rows: Option<&[usize]>) -> Result<bool> {
         ensure!(!self.readonly(), "工作表不可编辑");
         let mut buffer = Vec::new();
-        let mut push = |i: usize, j: usize, s: String| -> Result<()> {
+        let push = |i: usize, j: usize, s: String| -> Result<()> {
             let row = if let Some(rows) = rows {
                 *rows
                     .get(at.0 + i)
@@ -311,21 +339,7 @@ impl Sheet {
             buffer.push((pos, s));
             Ok(())
         };
-        // Other spreadsheet applications quote TSV cells containing tabs,
-        // quotes and line breaks. Keep ordinary free-form text paste tolerant.
-        let quoted =
-            text.contains('"') && (text.contains(['\t', '\n', '\r']) || text.contains("\"\""));
-        if quoted && let Ok(data) = csv::Csv::index(text.into(), b'\t', &LoadProgress::default()) {
-            for (i, j) in data.coords() {
-                push(i, j, data.value((i, j)).into_owned())?;
-            }
-        } else {
-            for (i, row) in text.split_terminator('\n').enumerate() {
-                for (j, s) in row.trim_end_matches('\r').split('\t').enumerate() {
-                    push(i, j, s.to_owned())?;
-                }
-            }
-        }
+        read_tsv(text, push)?;
         let mut changed = false;
         for (p, s) in buffer {
             changed |= self.set(p, s)
@@ -505,9 +519,15 @@ impl Sheet {
             } else if numeric(&raw) {
                 format!(r#"<c r="{a}" s="{s}" t="n"><v>{raw}</v></c>"#)
             } else {
+                let value = raw.strip_prefix('\'').unwrap_or(&raw);
+                let space = if value.trim() != value {
+                    r#" xml:space="preserve""#
+                } else {
+                    ""
+                };
                 format!(
-                    r#"<c r="{a}" s="{s}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
-                    esc(raw.strip_prefix('\'').unwrap_or(&raw))
+                    r#"<c r="{a}" s="{s}" t="inlineStr"><is><t{space}>{}</t></is></c>"#,
+                    esc(value)
                 )
             };
             elements.insert(col, val);
@@ -813,7 +833,38 @@ impl Book {
             .sheets
             .iter()
             .any(|s| s.rebuild_cache || !s.edits.is_empty());
+        let mut diagram_metadata = false;
+        let mut owners = None;
         for (i, (sh, ids)) in self.sheets.iter().zip(style_ids).enumerate() {
+            let mut write_drawings =
+                |part: &str, types: &mut String, changes: &mut Changes| -> Result<Option<String>> {
+                    if !sh.layer.changed() && !any_edits {
+                        return Ok(None);
+                    }
+                    let objects = self.drawings(i);
+                    if !sh.layer.changed() && !objects.iter().any(|d| d.object.changed()) {
+                        return Ok(None);
+                    }
+                    let rel = rel_path(part);
+                    let mut refs = pkg.xml(&rel).unwrap_or_else(|_| new_rels());
+                    let id = drawings::save(
+                        sh,
+                        &objects,
+                        &mut drawingml::Store {
+                            owner: part,
+                            pkg,
+                            refs: &mut refs,
+                            types,
+                            changes,
+                            owners: owners.get_or_insert_with(|| drawings::owners(pkg)),
+                        },
+                    )?;
+                    if id.is_some() {
+                        changes.insert(rel, refs.into_bytes());
+                    }
+                    diagram_metadata |= sh.layer.changed() || id.is_some();
+                    Ok(id)
+                };
             if sh.base.path.is_empty() {
                 loop {
                     serial = serial.checked_add(1).context("工作表编号超出范围")?;
@@ -831,11 +882,16 @@ impl Book {
                 ));
                 add_rel(&mut rels, &id, "worksheet", &path)?;
                 add_type(&mut types, &format!("xl/{path}"), SHEET_TYPE)?;
+                let part = format!("xl/{path}");
+                let draw = write_drawings(&part, &mut types, &mut changes)?;
                 changes.insert(
-                    format!("xl/{path}"),
-                    sh.xml(EMPTY, &ids, self, i)?.into_bytes(),
+                    part,
+                    drawings::attach(sh.xml(EMPTY, &ids, self, i)?, draw.as_deref())?.into_bytes(),
                 );
-            } else if sh.edit_count() == 0 && any_edits && !sh.paged() {
+                continue;
+            }
+            let draw = write_drawings(&sh.base.path, &mut types, &mut changes)?;
+            if sh.edit_count() == 0 && draw.is_none() && any_edits && !sh.paged() {
                 let src = pkg.xml(&sh.base.path)?;
                 if src.contains('!') && src.contains("<f") && !sh.readonly() {
                     let new = sh.xml(&src, &ids, self, i)?;
@@ -843,18 +899,19 @@ impl Book {
                         changes.insert(sh.base.path.clone(), new.into_bytes());
                     }
                 }
-            } else if sh.edit_count() > 0 {
+            } else if sh.edit_count() > 0 || draw.is_some() {
                 ensure!(!sh.readonly(), "无法保存受保护的工作表");
                 if let Some(index) = &sh.load()?.paged {
                     streams.insert(
                         sh.base.path.clone(),
-                        Box::new(move |w| index.write(sh, &ids, w, self, i)),
+                        Box::new(move |w| index.write(sh, &ids, w, self, i, draw.as_deref())),
                     );
                 } else {
                     let text = pkg.xml(&sh.base.path)?;
                     changes.insert(
                         sh.base.path.clone(),
-                        sh.xml(&text, &ids, self, i)?.into_bytes(),
+                        drawings::attach(sh.xml(&text, &ids, self, i)?, draw.as_deref())?
+                            .into_bytes(),
                     );
                 }
             }
@@ -862,7 +919,7 @@ impl Book {
         // The old dependency chain may point at removed or newly changed
         // formulas. Ask full spreadsheet engines to rebuild it on open.
         let mut book_edits = Vec::new();
-        let mut metadata_changed = !added.is_empty();
+        let mut metadata_changed = !added.is_empty() || diagram_metadata;
         if !added.is_empty() {
             book_edits.push((
                 list.range(),

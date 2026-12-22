@@ -2,6 +2,7 @@
 //! independent color maps and placeholder colors in the theme style matrix.
 use super::*;
 
+#[derive(Clone)]
 pub(super) struct Theme<'a> {
     pub root: Option<Node<'a, 'a>>,
     colors: HashMap<String, u32>,
@@ -51,6 +52,10 @@ fn srgb(x: f32) -> f32 {
     } else {
         1.055 * x.powf(1. / 2.4) - 0.055
     }
+}
+/// Apply a DrawingML tint when a built-in style omits the XML colour node.
+pub(super) fn tint(rgb: u32, amount: f32) -> u32 {
+    pack(bytes(rgb).map(|v| srgb(1. - (1. - linear(v)) * amount)))
 }
 fn hsl(rgb: [f32; 3]) -> [f32; 3] {
     let [r, g, b] = rgb;
@@ -126,7 +131,7 @@ fn direct(c: Node) -> Option<u32> {
         _ => None,
     }
 }
-fn modify(c: Node, base: u32) -> Stop {
+pub(super) fn modify(c: Node, base: u32) -> Stop {
     let mut rgba = bytes(base);
     let mut alpha = 1.;
     for v in c.children().filter(Node::is_element) {
@@ -227,6 +232,17 @@ impl<'a> Theme<'a> {
             colors,
             aliases,
         }
+    }
+    // Charts are separate parts. Their c:clrMapOvr carries the map directly,
+    // unlike p:clrMapOvr which contains a:overrideClrMapping.
+    pub fn chart_map(&self, root: Node) -> Self {
+        let mut result = self.clone();
+        if let Some(map) = child(root, "clrMapOvr") {
+            for a in map.attributes() {
+                result.aliases.insert(a.name().into(), a.value().into());
+            }
+        }
+        result
     }
     pub fn value(&self, name: &str) -> Option<u32> {
         self.colors

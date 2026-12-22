@@ -3,6 +3,7 @@ mod clean;
 mod context;
 mod fill;
 mod filter;
+mod graphics;
 mod prepare;
 mod recalc;
 mod selection;
@@ -10,6 +11,13 @@ use fill::fill;
 pub(super) use selection::Area;
 mod viewport;
 pub(super) use prepare::poll as poll_edit;
+pub(super) fn prepare_drawing(
+    v: &mut View,
+    sheet: &mut Sheet,
+    change: impl FnOnce(&mut View, &mut Sheet) + 'static,
+) {
+    prepare::change(v, sheet, change)
+}
 use qingban::office::{
     formula::{Calc, CalcError, decimal},
     sheet::{Book, COLS, Coord, ROWS, Sheet, address, column, parse_address},
@@ -159,6 +167,13 @@ pub fn toolbar(ui: &mut Pane, d: &mut Book, v: &mut View, cmd: &mut Command) {
     }
     ui.style_mut().button_frame = false;
     ui.style_mut().border = Stroke::NONE;
+    if d.sheets[v.index].chart_sheet() {
+        if !d.sheets[v.index].drawings().is_empty() && action(ui, None, "编辑图表", false) {
+            v.graphic
+                .open(graphic::Target::Sheet(v.index, 0), v.revision);
+        }
+        return;
+    }
     filter::toolbar(ui, v, d, cmd);
     if v.grid.empty_projection() {
         return;
@@ -183,6 +198,13 @@ pub fn toolbar(ui: &mut Pane, d: &mut Book, v: &mut View, cmd: &mut Command) {
         }
         sep(ui);
     } else {
+        if let Some(choice) = graphic::insert_menu(ui, false) {
+            prepare::change(v, sheet, move |v, sheet| {
+                if let Err(err) = graphics::insert(sheet, v, choice) {
+                    v.message(err.to_string());
+                }
+            });
+        }
         let fmt = sheet.style(pos);
         let writable = !sheet.locked(pos);
         if button(ui, Icon::Bold, "加粗   ⌘B", fmt.bold, writable)
@@ -315,7 +337,8 @@ fn clipboard(
     }
 }
 fn key_input(ui: &Pane, sh: &mut Sheet, before: &[Sheet], after: &[Sheet], v: &mut View) {
-    if !ui.is_enabled()
+    if v.graphic.target.is_some()
+        || !ui.is_enabled()
         || Popup::is_any_open(ui.ctx())
         || v.find.focused(ui.ctx())
         || ui.ctx().wants_keyboard_input()
@@ -830,6 +853,10 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
         );
         return sh.name.clone();
     }
+    if sh.chart_sheet() {
+        area.max.y = tabs.top();
+        return graphics::standalone(ui, area, sh, &sh.linked_drawings(before, after), v);
+    }
     let height = if v.grid.expanded {
         (area.height() * 0.32).clamp(68., 126.)
     } else {
@@ -880,6 +907,9 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
     let extent = areas
         .iter()
         .fold(used, |end, a| (end.0.max(a.hi.0), end.1.max(a.hi.1)));
+    let snapshot = (!v.grid.projected() && !sh.is_csv()).then(|| sh.linked_drawings(before, after));
+    let drawings = snapshot.as_deref().map(Vec::as_slice).unwrap_or_default();
+    let extent = graphics::extent(extent, drawings);
     let heads = vec2(if extent.0 >= 99_999 { 68. } else { 50. }, 27.);
     let rows = v.grid.rows();
     let real = |at| filter::mapped(rows.as_deref().map(Vec::as_slice), at);
@@ -1177,6 +1207,7 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                 }
             }
             if let Some((at, dbl, drag, mods)) = selection {
+                v.graphic.close();
                 let append = mods.command && !mods.shift;
                 let ok = if mods.shift {
                     v.grid.extend_to(at, true);
@@ -1238,6 +1269,14 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                     p.rect_filled(Rect::from_center_size(rr.max, Delta::splat(6.)), 0, color);
                 }
             }
+            graphics::Canvas {
+                start,
+                xs: &xs,
+                row: rh,
+                scale: z / 0.75,
+                clip: scrolling,
+            }
+            .draw(u, v, drawings);
             let header = u.painter().with_clip_rect(grid);
             for c in left..right {
                 let r = Rect::from_min_size(

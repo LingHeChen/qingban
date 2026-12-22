@@ -288,6 +288,26 @@ fn mcp_settings_from_home_and_sheet_are_flat_and_copy_configs() {
     h.click_label("复制通用 JSON");
     let cfg = serde_json::from_str::<Value>(h.copied.as_deref().unwrap()).unwrap();
     assert_eq!(cfg["mcpServers"]["qingban_gpui"]["args"], json!(["--mcp"]));
+    h.click_label("复制安装提示词");
+    let prompt = h.copied.take().unwrap();
+    assert_eq!(prompt.lines().count(), 1);
+    assert!(
+        prompt
+            .contains("https://fuyaten.online/skiva/api/mcp/01a29e89-2b8c-773b-9681-575e293c60cd")
+    );
+    assert!(prompt.contains(&cfg["mcpServers"]["qingban_gpui"].to_string()));
+    for name in [
+        "qingban-analysis",
+        "list_skills",
+        "read_skill",
+        "list_workbooks",
+    ] {
+        assert!(prompt.contains(name));
+    }
+    assert!(!h.app.agent.enabled());
+    h.click_label("预览提示词");
+    h.click_label("复制提示词");
+    assert_eq!(h.copied.as_deref(), Some(prompt.as_str()));
     h.key(Key::Escape, Modifiers::NONE);
     h.run(Command::Example(Kind::Sheet));
     h.activate("mcp");
@@ -309,7 +329,14 @@ fn mcp_small_window_keeps_configuration_and_revoke_actions_visible() {
     let grant = d.request(&peer, json!({}), "允许读取选区");
     d.h.activate("mcp");
     let bounds = Rect::from_min_size(Location::ZERO, d.h.size).shrink(14.);
-    for label in ["启用本机 MCP", "撤销", "复制通用 JSON", "复制 Codex 配置"] {
+    for label in [
+        "启用本机 MCP",
+        "撤销",
+        "预览提示词",
+        "复制安装提示词",
+        "复制通用 JSON",
+        "复制 Codex 配置",
+    ] {
         let output = d.h.rendered();
         assert!(
             output.shapes.iter().any(|s| {
@@ -324,6 +351,10 @@ fn mcp_small_window_keeps_configuration_and_revoke_actions_visible() {
             "小窗口裁切了 {label}"
         );
     }
+    d.h.click_label("复制安装提示词");
+    let prompt = d.h.copied.as_deref().unwrap();
+    assert!(!prompt.contains("三列 演示.csv"));
+    assert!(!prompt.contains(grant["grant_id"].as_str().unwrap()));
     d.h.click_label("复制通用 JSON");
     let config: Value = serde_json::from_str(d.h.copied.as_deref().unwrap()).unwrap();
     assert_eq!(
@@ -742,9 +773,7 @@ fn mcp_full_control_can_limit_one_analysis_and_stop_when_mcp_is_disabled() {
     assert_eq!(summary["gap"].as_f64(), Some(170.0));
 
     // Execute the same Luau example that ships in the Skill.
-    let skill = include_str!("../../../skills/qingban-analysis/SKILL.md").replace("\r\n", "\n");
-    let (_, example) = skill.split_once("```luau\n").unwrap();
-    let (example, _) = example.split_once("\n```").unwrap();
+    let example = include_str!("../../../skills/qingban-analysis/examples/reconciliation.luau");
     let checked = d
         .tool(
             &p,

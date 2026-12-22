@@ -4310,7 +4310,7 @@ checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
 
 [[package]]
 name = "qingban-engine"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "ahash",
  "anyhow",
@@ -4331,7 +4331,7 @@ dependencies = [
  "pulldown-cmark",
  "quick-xml 0.42.0",
  "rayon",
- "roxmltree 0.20.0",
+ "roxmltree 0.21.3",
  "same-file",
  "serde",
  "serde_json",
@@ -4345,7 +4345,7 @@ dependencies = [
 
 [[package]]
 name = "qingban-gpui"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",

@@ -100,15 +100,30 @@ pub struct Word {
     pub margins: Option<[f32; 4]>,
     pub final_section: Arc<Section>,
 }
-fn paragraph(n: Node) -> bool {
+fn word_paragraph(n: Node) -> bool {
     tag(n, "p")
         && n.tag_name()
             .namespace()
             .is_some_and(|ns| ns.contains("wordprocessingml"))
-        && !n
-            .ancestors()
-            .skip(1)
-            .any(|a| tag(a, "p") || tag(a, "del") || tag(a, "txbxContent"))
+}
+fn blocks_paragraphs(n: Node) -> bool {
+    tag(n, "p") || tag(n, "del") || tag(n, "txbxContent")
+}
+fn paragraph(n: Node) -> bool {
+    word_paragraph(n) && !n.ancestors().skip(1).any(blocks_paragraphs)
+}
+/// Body descendants arrive in document order. Skip the rest of a
+/// paragraph, deletion or text box by its byte range, rather than walking
+/// back to the root for every cell in deeply nested Word tables.
+fn body_paragraphs<'a>(body: Node<'a, 'a>) -> impl Iterator<Item = Node<'a, 'a>> {
+    let mut skip_until = 0;
+    body.descendants().filter(move |&node| {
+        if !node.is_element() || node.range().start < skip_until || !blocks_paragraphs(node) {
+            return false;
+        }
+        skip_until = node.range().end;
+        word_paragraph(node)
+    })
 }
 fn pieces<'a>(p: Node<'a, 'a>) -> impl Iterator<Item = Node<'a, 'a>> {
     p.descendants().filter(move |n| {
@@ -182,7 +197,7 @@ impl Word {
         if xml.contains("noteReference") {
             graphics.notes = notes::Notes::read(&pkg, &styles);
         }
-        for (i, p) in body.descendants().filter(|&n| paragraph(n)).enumerate() {
+        for (i, p) in body_paragraphs(body).enumerate() {
             let mut line = Paragraph {
                 origin: Some(i),
                 text: pieces(p).map(piece).collect(),
@@ -380,7 +395,7 @@ impl Word {
         let xml = self.pkg.xml(PART)?;
         let doc = Document::parse(&xml)?;
         let body = child(doc.root_element(), "body").context("缺少正文")?;
-        let nodes: Vec<_> = body.descendants().filter(|&n| paragraph(n)).collect();
+        let nodes: Vec<_> = body_paragraphs(body).collect();
         let mut edits = vec![];
         let mut used = vec![false; nodes.len()];
         let mut insert = child(body, "sectPr")
@@ -392,6 +407,20 @@ impl Word {
         let mut rels = self.pkg.xml(&rel_path(PART)).unwrap_or_else(|_| new_rels());
         let mut types = self.pkg.xml(TYPES)?;
         let mut image_count = 0;
+        let mut next_id = doc
+            .descendants()
+            .filter(|n| tag(*n, "docPr"))
+            .filter_map(|n| attr(n, "id")?.parse::<u64>().ok())
+            .filter(|&v| v <= u32::MAX as u64)
+            .max()
+            .unwrap_or(1000);
+        let frames = drawingml::owners(
+            &self.pkg,
+            self.lines
+                .iter()
+                .flat_map(|p| p.drawings.iter().filter_map(Drawing::object)),
+        );
+        let mut graphic_change = false;
         let list_ids = paragraph::prepare_lists(self, &mut changes, &mut rels, &mut types)?;
         let list_changes = !changes.is_empty();
         for (k, line) in self.lines.iter().enumerate() {
@@ -400,16 +429,60 @@ impl Word {
                 used[idx] = true;
                 insert = p.range().end;
                 let orig = &self.original[idx];
-                if line.text != orig.text
+                let mut current = if line.text != orig.text
                     || line.style != orig.style
                     || line.runs != orig.runs
                     || line.page_splits != orig.page_splits
                     || line.paragraph_changed(orig)
                 {
-                    edits.push((p.range(), edited_paragraph(p, orig, line, list_ids[k])?));
+                    Some(edited_paragraph(p, orig, line, list_ids[k])?)
+                } else {
+                    None
+                };
+                if line
+                    .drawings
+                    .iter()
+                    .filter_map(Drawing::object)
+                    .any(DrawingObject::changed)
+                    || line.drawings.iter().filter_map(Drawing::object).count()
+                        != orig.drawings.iter().filter_map(Drawing::object).count()
+                {
+                    let mut store = drawingml::Store {
+                        owner: PART,
+                        pkg: &self.pkg,
+                        refs: &mut rels,
+                        types: &mut types,
+                        changes: &mut changes,
+                        owners: &frames,
+                    };
+                    graphics::update_content(
+                        p,
+                        orig,
+                        line,
+                        current.get_or_insert_with(|| raw(p).into()),
+                        &mut store,
+                    )?;
+                    graphic_change = true;
+                }
+                if let Some(value) = current
+                    && value != raw(p)
+                {
+                    edits.push((p.range(), value));
                 }
             } else {
-                let mut imgs = String::new();
+                let mut imgs = graphics::new_content(
+                    line,
+                    &mut next_id,
+                    &mut drawingml::Store {
+                        owner: PART,
+                        pkg: &self.pkg,
+                        refs: &mut rels,
+                        types: &mut types,
+                        changes: &mut changes,
+                        owners: &frames,
+                    },
+                )?;
+                graphic_change |= !imgs.is_empty();
                 for pic in &line.images {
                     let mut id = 1000 + k + image_count;
                     while rels.contains(&format!("rIdQb{id}"))
@@ -439,7 +512,7 @@ impl Word {
         if !edits.is_empty() {
             changes.insert(PART.into(), patch(&xml, edits)?.into_bytes());
         }
-        if image_count > 0 || list_changes {
+        if image_count > 0 || list_changes || graphic_change {
             changes.insert(rel_path(PART), rels.into_bytes());
             changes.insert(TYPES.into(), types.into_bytes());
         }

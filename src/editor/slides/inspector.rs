@@ -53,10 +53,10 @@ impl Inspector {
     pub(super) fn open(&mut self) {
         self.open = true;
     }
-    pub(super) fn visible(&self) -> bool {
+    pub(in crate::editor) fn visible(&self) -> bool {
         self.open
     }
-    pub(super) fn toggle(&mut self) {
+    pub(in crate::editor) fn toggle(&mut self) {
         self.open = !self.open;
         self.reset_preview();
     }

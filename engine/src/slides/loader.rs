@@ -53,6 +53,7 @@ impl Part {
 struct Reader<'a> {
     pkg: &'a Package,
     cache: HashMap<String, Arc<Part>>,
+    table_styles: Option<String>,
     pictures: HashMap<String, Option<Picture>>,
     remaining: usize,
     size: [f32; 2],
@@ -127,6 +128,7 @@ impl Reader<'_> {
             pkg: self.pkg,
             sources: &sources,
             theme_part: theme,
+            table_styles: self.table_styles.as_deref(),
             text: text::TextSource {
                 theme: &palette,
                 master: master.map(|p| p.root),
@@ -247,6 +249,7 @@ impl Deck {
         }
         let mut reader = Reader {
             pkg: &self.pkg,
+            table_styles: None,
             cache: HashMap::new(),
             pictures: HashMap::new(),
             remaining: 200_000,
@@ -274,6 +277,13 @@ impl Deck {
             .clamp(60., 6000.);
         let mut reader = Reader {
             pkg: &pkg,
+            table_styles: pkg
+                .xml(
+                    pres.by_type
+                        .get("tableStyles")
+                        .map_or("ppt/tableStyles.xml", String::as_str),
+                )
+                .ok(),
             cache: HashMap::new(),
             pictures: HashMap::new(),
             size: [width, height],

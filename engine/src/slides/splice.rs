@@ -279,11 +279,49 @@ pub(super) fn paragraphs(body: Node, orig: &Shape, s: &Shape) -> String {
     }
     wrap(body, &inner)
 }
-pub(super) fn rewrite(n: Node, original: &Shape, s: &Shape) -> Result<String> {
+pub(super) fn edited_body(body: Node, original: &Shape, s: &Shape) -> Result<String> {
+    if original.text == s.text && original.style == s.style {
+        return Ok(raw(body).into());
+    }
+    if let Some(edits) = update_rich(body, original, s) {
+        relative_edits(body, edits)
+    } else {
+        Ok(paragraphs(body, original, s))
+    }
+}
+
+pub(super) fn rewrite(
+    n: Node,
+    original: &Shape,
+    s: &Shape,
+    graphic: Option<&str>,
+) -> Result<String> {
+    let root = n;
+    let n = if original.graphic().is_some() {
+        drawing::content(root)
+    } else {
+        root
+    };
     let mut ops = vec![];
+    if let Some(xml) = graphic {
+        let data = child(n, "graphic")
+            .and_then(|g| child(g, "graphicData"))
+            .context("图形数据缺失")?;
+        ops.push((data.range(), xml.to_owned()));
+    }
     let rotated = s.design.rotation != original.design.rotation;
     if s.rect() != original.rect() || rotated {
         movement(n, original, s, rotated, &mut ops)?;
+        if root != n
+            && let Some(backup) = child(root, "Fallback").and_then(|a| drawing_nodes(a).next())
+            && backup != n
+            && (tag(backup, "pic") || tag(backup, "sp"))
+            && child(backup, "spPr")
+                .and_then(|p| child(p, "xfrm"))
+                .is_some()
+        {
+            movement(backup, original, s, rotated, &mut ops)?;
+        }
     }
     if s.can_fill()
         && (s.fill != original.fill || s.design.paint.is_none() && original.design.paint.is_some())
@@ -316,7 +354,7 @@ pub(super) fn rewrite(n: Node, original: &Shape, s: &Shape) -> Result<String> {
         }
     }
     if let Some(ids) = &s.replica {
-        for e in n.descendants().filter(Node::is_element) {
+        for e in root.descendants().filter(Node::is_element) {
             if matches!(e.tag_name().name(), "cNvPr" | "stCxn" | "endCxn") {
                 if let Some(id) = e.attribute_node("id")
                     && let Some(value) = id.value().parse::<u32>().ok().and_then(|n| ids.get(&n))
@@ -328,7 +366,7 @@ pub(super) fn rewrite(n: Node, original: &Shape, s: &Shape) -> Result<String> {
             }
         }
     }
-    relative_edits(n, ops)
+    relative_edits(root, ops)
 }
 
 pub(super) fn remove_targets(root: Node, deleted: &std::collections::HashSet<&str>) -> Edits {

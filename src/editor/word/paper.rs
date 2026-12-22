@@ -136,7 +136,7 @@ impl Paper {
                     let dx =
                         edit::align(p.style.align).offset((rect.width() - block.size().x).max(0.));
                     let origin = rect.min + vec2(dx, 0.);
-                    paint_inline(ui, v, p, &block, origin);
+                    paint_inline(ui, i, v, p, &block, origin);
                     ui.painter().paragraph(origin, block);
                 }
             }

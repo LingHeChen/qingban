@@ -1,5 +1,6 @@
 //! Import a BIFF8 workbook directly to a compressed spreadsheet. In
 //! particular, don't allocate a rectangular table or expand repeated strings.
+mod charts;
 mod formula;
 mod print;
 mod records;
@@ -26,6 +27,7 @@ fn number(b: &[u8], at: usize) -> Result<f64> {
 }
 
 struct Tab {
+    chart: bool,
     offset: usize,
     name: String,
     state: &'static str,
@@ -60,8 +62,9 @@ impl<'a> Globals<'a> {
                     ensure!(names.len() < 1024, "工作表数量超过上限");
                     let name = string(b, 6, true)?;
                     let index = names.len();
-                    if byte(b, 5)? != 0 {
-                        reader.warn("独立图表页或宏表未导入");
+                    let kind = byte(b, 5)?;
+                    if !matches!(kind, 0 | 2) {
+                        reader.warn("宏表或其他特殊工作表未导入");
                         names.push(None);
                         continue;
                     }
@@ -77,6 +80,7 @@ impl<'a> Globals<'a> {
                     };
                     names.push(Some(name.clone()));
                     book.tabs.push(Tab {
+                        chart: kind == 2,
                         offset,
                         name,
                         state,
@@ -140,6 +144,7 @@ struct ContextData<'a> {
     lost: Cell<usize>,
     no_value: Cell<usize>,
     objects: Cell<bool>,
+    charts: charts::Pending,
     cells: Cell<usize>,
     formula_bytes: Cell<usize>,
     sheet_bytes: usize,
@@ -207,6 +212,7 @@ pub(super) fn convert(reader: &mut Reader<'_>) -> Result<Vec<u8>> {
         lost: Cell::new(0),
         no_value: Cell::new(0),
         objects: Cell::new(false),
+        charts: Default::default(),
         cells: Cell::new(0),
         formula_bytes: Cell::new(0),
         sheet_bytes: bytes.len() - book.tabs.iter().map(|t| t.offset).min().unwrap_or(0),
@@ -233,13 +239,43 @@ pub(super) fn convert(reader: &mut Reader<'_>) -> Result<Vec<u8>> {
     ends.push(bytes.len());
     for (idx, tab) in book.tabs.iter().enumerate() {
         let num = idx + 1;
-        let id = if idx == 0 {
+        let end = ends[ends.partition_point(|p| *p <= tab.offset)];
+        let section = &bytes[tab.offset..end];
+        // A chartsheet MUST contain a drawing. Establish that the chart
+        // decoded before choosing the content type and relationship. On
+        // failure keep the tab name and order in an empty worksheet.
+        let chart = if tab.chart {
+            let mut records = Records(section);
+            records.start(0x20)?;
+            match charts::read(records, &ctx, &tab.name, None) {
+                Ok(graph) => Some(graph),
+                Err(_) => {
+                    reader.progress.check()?;
+                    reader.warn("独立图表数据无法读取，已保留空白工作表");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let id = if idx == 0 && chart.is_none() {
             "rId1".into()
         } else {
             format!("tab{num}")
         };
-        let path = format!("xl/worksheets/sheet{num}.xml");
-        if idx != 0 {
+        let path = if chart.is_some() {
+            format!("xl/chartsheets/sheet{num}.xml")
+        } else {
+            format!("xl/worksheets/sheet{num}.xml")
+        };
+        if chart.is_some() {
+            add_rel(&mut rels, &id, "chartsheet", &path[3..])?;
+            add_type(
+                &mut types,
+                &path,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml",
+            )?;
+        } else if idx != 0 {
             add_rel(&mut rels, &id, "worksheet", &path[3..])?;
             add_type(
                 &mut types,
@@ -252,13 +288,24 @@ pub(super) fn convert(reader: &mut Reader<'_>) -> Result<Vec<u8>> {
             r#"<sheet name="{}" sheetId="{num}" state="{state}" r:id="{id}"/>"#,
             esc(&tab.name)
         ));
-        let end = ends[ends.partition_point(|p| *p <= tab.offset)];
-        let section = &bytes[tab.offset..end];
+        if let Some(graph) = chart {
+            ctx.charts.push(&path, graph)?;
+            changes.insert(path,format!(r#"<chartsheet xmlns="{NS}" xmlns:r="{REL}"><sheetViews><sheetView workbookViewId="0"/></sheetViews><drawing r:id="legacyDrawing"/></chartsheet>"#).into_bytes());
+            continue;
+        }
+        if tab.chart {
+            changes.insert(
+                path,
+                format!(r#"<worksheet xmlns="{NS}"><sheetData/></worksheet>"#).into_bytes(),
+            );
+            continue;
+        }
         let ctx = &ctx;
+        let sheet_path = path.clone();
         streams.insert(
             path,
             Box::new(move |out| {
-                worksheet::write_sheet(out, section, ctx)
+                worksheet::write_sheet(out, section, ctx, &tab.name, &sheet_path)
                     .with_context(|| format!("读取第 {num} 张工作表失败"))
             }),
         );
@@ -286,7 +333,7 @@ pub(super) fn convert(reader: &mut Reader<'_>) -> Result<Vec<u8>> {
         reader.warn(format!("{} 个公式无法还原且没有缓存值", ctx.no_value.get()));
     }
     if ctx.objects.get() {
-        reader.warn("图表、绘图或嵌入对象未导入");
+        reader.warn("部分绘图、图表或嵌入对象未导入");
     }
-    Ok(result.into_inner())
+    ctx.charts.attach(result.into_inner(), reader)
 }

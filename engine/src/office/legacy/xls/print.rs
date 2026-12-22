@@ -121,6 +121,7 @@ mod tests {
     #[test]
     fn name_must_reference_the_same_internal_sheet() {
         let tabs = [Tab {
+            chart: false,
             offset: 0,
             name: "Sheet1".into(),
             state: "visible",

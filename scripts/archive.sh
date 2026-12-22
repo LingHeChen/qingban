@@ -5,15 +5,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 app="轻办.app"
 exe=Contents/MacOS/Qingban
-src="dist/$app"
+src=$(python3 -B scripts/release/package.py app-path)
 arch=$(uname -m)
 archive="轻办-macOS-$arch.zip"
 complete="轻办-macOS-$arch-含FFmpeg源码.zip"
 test "$(plutil -extract CFBundleIdentifier raw "$src/Contents/Info.plist")" = local.qingban.gpui
 codesign --verify --deep --strict "$src"
 lipo "$src/$exe" -verify_arch "$arch"
-temp=$(mktemp -d "$PWD/dist/.check.XXXXXX")
-trap 'rm -rf "$temp"' EXIT
+source scripts/mac-test-env.sh
+mac_test_workspace --archive
+temp="$mac_test_dir"
 python3 -B scripts/package_size.py --app "$temp/$archive"
 dest="$temp/解压 测试"
 ditto -x -k "$temp/$archive" "$dest"

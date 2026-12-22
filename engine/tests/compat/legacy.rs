@@ -384,3 +384,80 @@ fn doc_row_edges_and_header_story_survive_conversion() -> Result<()> {
     assert_eq!(fs::read(&path)?, original);
     Ok(())
 }
+
+#[test]
+fn chart_sheet_reopens_and_unsupported_substream_keeps_tab_order() -> Result<()> {
+    use qingban::office::{
+        Package,
+        slides::{ChartKind, Graphic},
+    };
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("带图表页.xls");
+    // Reuse the public fixture's workbook directory and first worksheet,
+    // replace only the second tab by a BIFF chart with two cached values.
+    for supported in [true, false] {
+        fs::copy(fixture("mixed.xls"), &path)?;
+        {
+            let mut ole = cfb::open_rw(&path)?;
+            let mut stream = ole.open_stream("Workbook")?;
+            let mut body = Vec::new();
+            stream.read_to_end(&mut body)?;
+            let mut p = 0;
+            let mut tabs = Vec::new();
+            loop {
+                let kind = u16::from_le_bytes(body[p..p + 2].try_into()?);
+                let len = u16::from_le_bytes(body[p + 2..p + 4].try_into()?);
+                if kind == 0xa {
+                    break;
+                }
+                if kind == 0x85 {
+                    tabs.push(p + 4);
+                }
+                p += 4 + len as usize;
+            }
+            let tab = tabs[1];
+            body[tab + 5] = 2;
+            let offset = u32::from_le_bytes(body[tab..tab + 4].try_into()?) as usize;
+            let mut chart = Vec::new();
+            let mut record = |id: u16, data: &[u8]| {
+                chart.extend(id.to_le_bytes());
+                chart.extend((data.len() as u16).to_le_bytes());
+                chart.extend(data);
+            };
+            record(0x809, &[0, 6, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            if supported {
+                record(0x1003, &[1, 0, 1, 0, 2, 0, 2, 0, 0, 0, 0, 0]);
+                record(0x1018, &[0, 0]);
+                record(0x1065, &[1, 0]);
+                for (i, n) in [7_f64, -3.25].into_iter().enumerate() {
+                    let mut cell = vec![i as u8, 0, 0, 0, 0, 0];
+                    cell.extend(n.to_le_bytes());
+                    record(0x203, &cell);
+                }
+            }
+            record(0xa, &[]);
+            body[offset..offset + chart.len()].copy_from_slice(&chart);
+            stream.rewind()?;
+            stream.write_all(&body)?;
+            stream.flush()?;
+        }
+        let import = legacy::import(&path, &LoadProgress::default())?;
+        let book = Book::read(Package::new(import.bytes)?)?;
+        assert_eq!(book.sheets.len(), 2);
+        let tab = &book.sheets[1];
+        assert_eq!(tab.name, "支出");
+        assert_eq!(tab.chart_sheet(), supported);
+        if supported {
+            let Graphic::Chart(c) = tab.drawings()[0].object.graphic() else {
+                panic!("missing chart")
+            };
+            assert_eq!(c.kind, ChartKind::Line);
+            assert_eq!(c.series[0].values, [Some(7.), Some(-3.25)]);
+        } else {
+            assert!(import.warning.contains("空白工作表"));
+            assert!(tab.drawings().is_empty());
+            assert!(tab.input((0, 0)).is_empty());
+        }
+    }
+    Ok(())
+}

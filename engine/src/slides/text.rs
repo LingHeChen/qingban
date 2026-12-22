@@ -333,6 +333,10 @@ impl<'a> TextSource<'a, '_> {
                 }
                 let end = shape.text.len();
                 if end == start {
+                    if tag(node, "tc") && child(r, "rPr").is_some() {
+                        f.st.size *= scale;
+                        first_empty.get_or_insert(f.st);
+                    }
                     continue;
                 }
                 f.st.size *= scale;

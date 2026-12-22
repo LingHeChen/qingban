@@ -74,7 +74,10 @@ mod pdf;
 
 pub(crate) fn draw_slide(out: &mut Writer, slide: &Slide, box_rect: [f32; 4], scale: f32) {
     let [x, y, w, h] = box_rect;
+    #[cfg(target_os = "macos")]
     let _clip = pdf::clip(box_rect);
+    #[cfg(windows)]
+    out.begin_clip(box_rect);
     out.geom(0, box_rect, slide.background);
     let page = Area {
         origin: [x, y],
@@ -85,6 +88,39 @@ pub(crate) fn draw_slide(out: &mut Writer, slide: &Slide, box_rect: [f32; 4], sc
     for item in slide.visual_objects() {
         page.draw(out, item);
     }
+    #[cfg(windows)]
+    out.end_clip();
+}
+
+/// Paint in the host's coordinate system. A cell anchor may straddle page
+/// boundaries. Clip each slice without reflowing it to fill the slice.
+pub(super) fn draw_embedded(
+    out: &mut Writer,
+    object: &crate::office::DrawingObject,
+    [x, y, w, h]: [f32; 4],
+    [left, top, width, height]: [f32; 4],
+) {
+    let (l, t) = (x.max(left), y.max(top));
+    let (r, b) = ((x + w).min(left + width), (y + h).min(top + height));
+    if l >= r || t >= b {
+        return;
+    }
+    let clip = [l, t, r - l, b - t];
+    #[cfg(target_os = "macos")]
+    let _clip = pdf::clip(clip);
+    #[cfg(windows)]
+    out.begin_clip(clip);
+    let [ow, oh] = object.size();
+    let unit = [w / ow, h / oh];
+    let page = Area {
+        origin: [x, y],
+        unit,
+        scale: unit[0].min(unit[1]),
+        clip: [l, t, r, b],
+    };
+    page.draw(out, object.shape());
+    #[cfg(windows)]
+    out.end_clip();
 }
 #[derive(Clone, Copy)]
 struct Area {
@@ -114,7 +150,21 @@ impl Area {
         {
             return;
         }
-        let _transform = pdf::transform(o, r);
+        #[cfg(target_os = "macos")]
+        {
+            let _transform = pdf::transform(o, r);
+            self.contents(out, o, r);
+        }
+        #[cfg(windows)]
+        out.transformed(
+            r,
+            o.design.rotation,
+            [o.design.flip_x, o.design.flip_y],
+            |out| self.contents(out, o, r),
+        );
+    }
+    fn contents(self, out: &mut Writer, o: &Shape, r: [f32; 4]) {
+        let [x, y, w, h] = r;
         let scale = self.scale;
         if let Some(g) = &o.design.group {
             let [l, t, cw, ch] = g.space;
@@ -152,22 +202,17 @@ impl Area {
             let [dx, dy] = o.inset.map(|v| v * scale);
             let rich = o.rich_text();
             if let Some(t) = rich {
-                #[cfg(target_os = "macos")]
                 let [left, top, width, height] = t.line_box(r, o.inset, scale);
-                // The Windows print backend currently draws horizontal runs.
-                // Keep them inside the physical shape even for vertical axes.
-                #[cfg(windows)]
-                let [left, top, width, height] = [
-                    x + dx,
-                    y + dy,
-                    w - dx - t.right * scale,
-                    h - dy - t.bottom * scale,
-                ];
                 let area = [left, top, width.max(1.), height.max(1.)];
                 #[cfg(target_os = "macos")]
                 let _orientation =
                     (t.angle().abs() > 0.01).then(|| pdf::text_rotation(r, t.angle()));
+                #[cfg(target_os = "macos")]
                 pdf::rich(out, o, t, area, scale);
+                #[cfg(windows)]
+                out.transformed(r, t.angle(), [false, false], |out| {
+                    pdf::rich(out, o, t, area, scale)
+                });
             } else {
                 out.text(
                     &o.text,
