@@ -53,6 +53,9 @@ impl Drop for Jobs {
     }
 }
 impl Jobs {
+    pub fn busy(&self) -> bool {
+        self.read.is_some() || !self.queue.is_empty() || self.saving()
+    }
     pub fn saving(&self) -> bool {
         self.save.is_some()
     }

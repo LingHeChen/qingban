@@ -5,7 +5,7 @@ export type Style = {
     background: string?, hover_background: string?, border_radius: number?, border_width: number?,
     border_color: string?, font_size: number?, font_weight: number?, color: string?,
     align_items: ("center" | "stretch")?, justify_content: ("center" | "end" | "space-between")?,
-    flex_direction: ("row" | "column")?, drag: boolean?, scroll: boolean?, scroll_id: string?,
+    flex_direction: ("row" | "column")?, drag: boolean?, scroll: boolean?, wrap: boolean?, scroll_id: string?,
     shadow: boolean?, position: "absolute"?, left: number?, top: number?, disabled: boolean?,
 }
 export type Node = {

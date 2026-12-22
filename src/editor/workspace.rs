@@ -65,6 +65,8 @@ pub struct Dialog {
     pub name: String,
     pub version: &'static str,
     pub media: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<updates::Details>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -141,6 +143,8 @@ pub struct Model {
     pub redo: bool,
     pub finding: bool,
     pub mcp: &'static str,
+    pub version: &'static str,
+    pub update_badge: String,
     pub section: usize,
     pub filter: String,
     pub files: Vec<FileInfo>,
@@ -181,13 +185,14 @@ impl App {
     pub fn has_dialog(&self) -> bool {
         matches!(
             self.prompt,
-            Some(Prompt::New | Prompt::Help | Prompt::Close(..))
+            Some(Prompt::New | Prompt::Help | Prompt::Updates | Prompt::Close(..))
         )
     }
     fn dialog(&self) -> Option<Dialog> {
         let (kind, name) = match self.prompt? {
             Prompt::New => ("new", String::new()),
             Prompt::Help => ("help", String::new()),
+            Prompt::Updates => ("updates", String::new()),
             Prompt::Close(i, _) => ("close", self.tabs[i].name.clone()),
             #[cfg(feature = "mcp")]
             Prompt::Agent | Prompt::Access => return None,
@@ -201,11 +206,20 @@ impl App {
             },
             kind,
             name,
-            version: env!("CARGO_PKG_VERSION"),
+            version: crate::update::CURRENT,
+            update: (self.prompt == Some(Prompt::Updates)).then(|| self.update_details()),
             media: qingban::media::available(),
         })
     }
     fn answer(&mut self, ctx: &CanvasContext, cmd: &str, arg: &str) {
+        if self.prompt == Some(Prompt::Updates) {
+            self.update_action(ctx, cmd);
+            return;
+        }
+        if self.prompt == Some(Prompt::Help) && cmd == "updates" {
+            self.open_updates(ctx);
+            return;
+        }
         let next = match (self.prompt, cmd) {
             (Some(Prompt::New | Prompt::Help | Prompt::Close(..)), "dialog_cancel") => {
                 Command::None
@@ -354,6 +368,8 @@ impl App {
             finding: current.is_some_and(|t| t.view.find.open),
             ext: current.map_or("", |t| t.body.kind().ext()),
             mcp,
+            version: crate::update::CURRENT,
+            update_badge: self.updates.badge(),
             section: self.home.section,
             filter: self.home.filter.clone(),
             files: if current.is_none() {
@@ -392,6 +408,10 @@ impl App {
             "open" => Command::Open,
             "menu" => Command::NewMenu,
             "help" => Command::Help,
+            "updates" => {
+                self.open_updates(ctx);
+                Command::None
+            }
             "images" => Command::Images,
             "new" => kind.map(Command::New).unwrap_or_default(),
             "example" => kind.map(Command::Example).unwrap_or_default(),

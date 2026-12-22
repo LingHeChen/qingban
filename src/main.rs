@@ -7,6 +7,7 @@ mod field;
 mod icons;
 mod shell;
 mod surface;
+mod update;
 use app::View;
 use gpui::{App, AppContext as _, Application, Bounds, WindowBounds, WindowOptions, px, size};
 
@@ -71,6 +72,13 @@ fn main() {
         };
         if let Err(e) = cx.open_window(opts, |w, cx| cx.new(|cx| View::new(w, cx, rx))) {
             eprintln!("轻办窗口启动失败 · {e}");
+            cx.quit();
+            return;
+        }
+        // GPUI draws the initial window synchronously in open_window. Only
+        // acknowledge an update after the editor and Luau workspace started.
+        if let Err(e) = update::acknowledge_launch() {
+            eprintln!("轻办更新会话失败 · {e}");
             cx.quit();
             return;
         }

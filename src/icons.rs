@@ -10,6 +10,8 @@ impl AssetSource for Icons {
             "folder" => {
                 "M2 8V5Q2 4 4 4H9L11 7H20Q22 7 22 9V10 M2 8H21L19.5 18Q19.3 20 17 20H5Q3 20 3 18Z"
             }
+            "refresh" => "M20 9A8 8 0 0 0 6 6L3 9M3 4V9H8 M4 15A8 8 0 0 0 18 18L21 15M21 20V15H16",
+            "check" => "M5 12L10 17 19 7",
             "plus" => "M5 12H19 M12 5V19",
             "minus" => "M5 12H19",
             "fit" => "M9 4H4V9 M15 4H20V9 M9 20H4V15 M15 20H20V15 M8 8H16V16H8Z",

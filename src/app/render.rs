@@ -175,6 +175,15 @@ impl View {
                 let sz = style.font_size.unwrap_or(14.);
                 let weight = FontWeight(style.font_weight.max(400) as f32);
                 let mut value = SharedString::from(node.text.clone());
+                if style.wrap {
+                    return d
+                        .text_size(px(sz))
+                        .line_height(px((sz * 1.6).round()))
+                        .font_weight(weight)
+                        .whitespace_normal()
+                        .child(value)
+                        .into_any_element();
+                }
                 if style.grow || style.width.is_some() {
                     d = d.block().overflow_hidden();
                 }

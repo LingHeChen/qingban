@@ -30,6 +30,7 @@ pub struct Style {
     pub flex_direction: String,
     pub drag: bool,
     pub scroll: bool,
+    pub wrap: bool,
     pub scroll_id: String,
     pub shadow: bool,
     pub position: String,
@@ -334,6 +335,8 @@ impl Shell {
                     || p.tabs != model.tabs
                     || p.ext != model.ext
                     || p.mcp != model.mcp
+                    || p.update_badge != model.update_badge
+                    || p.version != model.version
                     || p.immersive != model.immersive
             });
             let tools = self.previous.as_ref().is_none_or(|p| {

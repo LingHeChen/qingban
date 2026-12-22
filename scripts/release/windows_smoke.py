@@ -3,6 +3,7 @@ import ctypes
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 import time
 import winreg
@@ -28,6 +29,48 @@ def files(root):
     return {name: pkg.checksum(root / name) for name in sorted(win.FILES)}
 
 
+def restart_after_update(app, profile):
+    # Exercise the real installed exe while it is mapped, including Unicode
+    # paths, the startup acknowledgement and deferred removal of the backup.
+    env = dict(os.environ, QINGBAN_GPUI_PROFILE=str(profile))
+    exe = app / "Qingban.exe"
+    work = app / ".qingban-gpui-update-0123456789abcdef"
+    previous = work / "previous"
+    previous.mkdir(parents=True)
+    ticket = work / ("launch-" + pkg.version())
+    ticket.touch(exist_ok=False)
+    with subprocess.Popen([exe], cwd=app, env=env) as original:
+        try:
+            time.sleep(2)
+            pkg.check(original.poll() is None, "Original process exited")
+            exe.rename(previous / exe.name)
+            shutil.copyfile(previous / exe.name, exe)
+            env["QINGBAN_GPUI_UPDATE_SESSION"] = work.name
+            with subprocess.Popen([exe, "--relaunch-after-update"], cwd=app, env=env) as newer:
+                try:
+                    for _ in range(120):
+                        pkg.check(newer.poll() is None, "Restarted process exited")
+                        if (work / "ready").is_file():
+                            break
+                        time.sleep(0.25)
+                    pkg.check(not ticket.exists() and (work / "ready").is_file(), "No restart acknowledgement")
+                    (work / "ready").rename(work / "committed")
+                    original.terminate()
+                    original.wait(timeout=15)
+                    for _ in range(60):
+                        if not work.exists():
+                            break
+                        time.sleep(0.25)
+                    pkg.check(not work.exists() and newer.poll() is None, "Update cleanup failed")
+                    print("Verified mapped exe replacement, GPUI restart acknowledgement and cleanup", flush=True)
+                finally:
+                    if newer.poll() is None:
+                        newer.kill()
+        finally:
+            if original.poll() is None:
+                original.kill()
+
+
 def main():
     pkg.check(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
               os.environ.get("GITHUB_ACTIONS") == "true", "Use only a fresh hosted Windows runner")
@@ -44,6 +87,7 @@ def main():
         app = dest / "Qingban"
         hashes = files(app)
         smoke_desktop.verify(app / "Qingban.exe")
+        restart_after_update(app, Path(tmp) / "更新测试")
         pkg.check(files(app) == hashes, "Portable files changed after launch")
         print("Verified ZIP launch from a Unicode path", flush=True)
 

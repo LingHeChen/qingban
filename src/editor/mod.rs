@@ -16,6 +16,7 @@ mod search;
 mod slides;
 pub(crate) use slides::speaker::{PreviewTarget, SlidePreviews};
 mod theme;
+mod updates;
 mod word;
 mod workbook_io;
 pub(crate) mod workspace;
@@ -62,6 +63,7 @@ enum Prompt {
     Close(usize, bool),
     New,
     Help,
+    Updates,
     #[cfg(feature = "mcp")]
     Agent,
     #[cfg(feature = "mcp")]
@@ -317,6 +319,7 @@ pub struct App {
     #[cfg(feature = "mcp")]
     agent: agent::Agent,
     home: home::Home,
+    updates: updates::Updates,
     tabs: Vec<Tab>,
     current: Option<usize>,
     next: usize,
@@ -334,6 +337,7 @@ impl App {
             #[cfg(feature = "mcp")]
             agent: agent::Agent::load(ctx),
             home: home::Home::load(),
+            updates: updates::Updates::load(ctx),
             tabs: vec![],
             current: None,
             next: 0,
@@ -784,7 +788,10 @@ impl App {
             self.agent_dialog(ctx, prompt == Prompt::Access);
             return;
         }
-        if self.has_dialog() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if self.has_dialog()
+            && !self.updates.installing()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
             self.prompt = None;
             ctx.request_repaint();
         }
@@ -793,6 +800,11 @@ impl App {
 impl App {
     pub(crate) fn draw(&mut self, ctx: &CanvasContext) {
         if self.panel_active {
+            return;
+        }
+        if self.updates.poll(ctx) {
+            self.closing = true;
+            ctx.send(HostCommand::Close);
             return;
         }
         #[cfg(feature = "mcp")]
@@ -808,7 +820,7 @@ impl App {
             self.poll_workbooks(ctx);
         }
         if ctx.input(|i| i.close_requested) && !self.closing {
-            if self.io.saving() || editing {
+            if self.io.saving() || editing || self.updates.installing() {
                 ctx.send(HostCommand::CancelClose);
             } else if self.tabs.iter().any(Tab::dirty) {
                 ctx.send(HostCommand::CancelClose);

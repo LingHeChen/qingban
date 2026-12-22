@@ -6,9 +6,13 @@ type Tab = {id: number, name: string, ext: string, dirty: boolean, selected: boo
 type FileInfo = {id: number, name: string, ext: string, kind: string, size: string, star: boolean, available: boolean}
 type Selection = {caption: string, color: string, english: string}
 type Footer = {compatibility: string?, state: string, info: string, zoom: number, fit: boolean, areas: {Selection}}
-type Dialog = {save_as: string?, kind: "new" | "help" | "close", name: string, version: string, media: boolean}
+type Update = {
+  state: string, title: string, notes: string, package: string, hint: string,
+  automatic: boolean, save_failed: boolean, blocked: boolean, percent: number,
+}
+type Dialog = {update: Update?, save_as: string?, kind: "new" | "help" | "close" | "updates", name: string, version: string, media: boolean}
 type Model = {
-  mac: boolean, width: number, height: number, tabs: {Tab}, ext: string,
+  version: string, update_badge: string, mac: boolean, width: number, height: number, tabs: {Tab}, ext: string,
   undo: boolean, redo: boolean, finding: boolean, mcp: string, section: number,
   filter: string, files: {FileInfo}, modal: boolean, status: Footer?, dialog: Dialog?, immersive: boolean,
 }
@@ -93,6 +97,11 @@ local function agent(state: string, compact: boolean): Node
     {icon("plug",15,c), text(label,12.5,c,500)},"MCP 连接与只读权限")
 end
 
+local function update_notice(m: Model): Node
+  return button("updates","updates",nil,{padding_x=9,height=29,gap=5,background=mint,hover_background="#d8f0e5"},
+    {icon("refresh",14,green),text(m.update_badge,12.5,green,600,{width=111})},"查看更新和下载选项")
+end
+
 local function header(m: Model)
   if m.immersive or #m.tabs==0 then return ui.Div{} end
   local strip: Node = {button("home","home",nil,{padding_x=12,gap=7,height=34,
@@ -101,7 +110,8 @@ local function header(m: Model)
   local selected=1
   for i,v in ipairs(m.tabs) do if v.selected then selected=i end end
   if m.mac then table.insert(strip,1,ui.Div{style={width=76,height=33,drag=true}}) end
-  local room=m.width-(m.mac and 386 or 310)
+  local notifying = m.ext~="" and m.update_badge~=""
+  local room=m.width-(m.mac and 386 or 310)-(notifying and 156 or 0)
   local slots=math.max(1,math.floor(room/143))
   local first=math.max(1,math.min(selected-math.floor((slots-1)/2),count-slots+1))
   local last=math.min(count,first+slots-1)
@@ -127,6 +137,7 @@ local function header(m: Model)
       {icon("right",15)},"下一个标签"))
   end
   table.insert(strip,spacer(true))
+  if notifying then table.insert(strip,update_notice(m)) end
   if m.ext~="" then table.insert(strip,agent(m.mcp,true)) end
   table.insert(strip,tool("menu","menu","plus","新建文件  ⌘N"))
   table.insert(strip,tool("open.tab","open","folder","打开文件  ⌘O"))
@@ -274,7 +285,12 @@ local function library(m: Model)
   end
   local heading=row({height=dense and 58 or 77,gap=11},{
     m.mac and #m.tabs==0 and ui.Div{style={width=math.max(0,81-margin),height=44,drag=true}} or ui.Div{},
-    icon("logo",34,green),text("轻办",23,ink,700),spacer(true),
+    icon("logo",34,green),text("轻办",23,ink,700),
+    if m.update_badge=="" then button("updates","updates",nil,{height=29,padding_x=6,gap=7},
+      {text("v"..m.version,12.5,sub,500),text("·",12,hint),text("检查更新",12.5,sub)},"检查更新和设置")
+      else text("v"..m.version,12.5,sub,500),
+    spacer(true),
+    if m.update_badge~="" then update_notice(m) else ui.Div{},
     agent(m.mcp,false),
     tool("help","help","keyboard","快捷键  ⌘,"),
     button("open","open",nil,{height=36,padding_x=16,gap=8,border_radius=7,background=green,hover_background="#056452"},
@@ -331,19 +347,102 @@ local function menu()
       col({position="absolute",top=math.max(5,math.min(p.y,m.height-32*#items-19)),left=math.min(p.x,m.width-189),
          background=white,width=181,border_radius=9,border_width=1,border_color=line,shadow=true,padding=5},items)})
 end
+local function update_panel(u: Update, version: string, add: (Node)->())
+  local state=u.state
+  local error_state=state=="failed" or state=="offline"
+  local offer=state=="available" or state=="manual"
+  local function space(n: number) add(ui.Div{style={height=n}}) end
+  local function action(cmd: string,label: string,primary: boolean?,disabled: boolean?): Node
+    local bg=disabled and "#e8eeee" or (primary and green or "#f2f6f5")
+    return button("dialog."..cmd,cmd,nil,{height=33,padding_x=14,background=bg,
+      disabled=disabled,hover_background=primary and "#056452" or "#e6efec"},
+      {text(label,13,disabled and hint or (primary and white or ink),500)})
+  end
+  local function site(): Node
+    return button("dialog.update_site","update_site",nil,{height=28,padding_x=4,gap=4},
+      {text("个人站下载",12.5,green,500),icon("right",13,green)},"fuyaten.online")
+  end
+  add(row({gap=12,height=51},{
+    icon("logo",39,green),
+    col({grow=true,gap=3},{
+      text(u.title,16,error_state and "#b2493a" or ink,600,{width=395}),
+      text("当前版本 v"..version.."   ·   fuyaten.online",12.5,sub)
+    })
+  }))
+  if u.notes~="" then
+    space(14)
+    add(col({height=119,scroll=true,scroll_id="update.notes",padding=11,background="#f5f8f7",border_radius=7},
+      {text(u.notes,13,"#405458",400,{width=431,wrap=true})}))
+  end
+  if u.package~="" and not error_state then
+    space(7)
+    add(row({height=28},{text(u.package,13,green,500),spacer(),site()}))
+  end
+  if state=="downloading" or state=="ready" then
+    space(7)
+    add(ui.Div{style={height=4,background=line,border_radius=2},
+      ui.Div{style={height=4,width=math.floor(466*u.percent/100),background=green,border_radius=2}}})
+  end
+  if u.hint~="" then
+    space(11)
+    add(text(u.hint,12.5,(u.blocked or error_state) and "#a04c31" or sub,400,{width=464,wrap=true}))
+  end
+  if state=="installing" then return end
+  space(16)
+  add(rule())
+  space(10)
+  local check: Node={style={width=15,height=15,border_radius=4,border_width=1,
+    background=u.automatic and green or white,border_color=u.automatic and green or "#9caeae"}}
+  if u.automatic then table.insert(check,icon("check",13,white)) end
+  add(row({height=30},{
+    button("dialog.update_auto","update_auto",nil,{height=30,padding_x=3,gap=8},
+      {ui.Div(check),text("启动时检查更新",13,ink)},"仅查询公开版本信息，不发送文档或文件名"),
+    spacer(),
+    if u.package=="" and state~="manual" and not error_state then site() else ui.Div{}
+  }))
+  if u.save_failed then add(text("未能保存设置，请检查本地目录权限。",12,"#b2493a")) end
+  space(13)
+  local controls: Node={}
+  if offer then
+    table.insert(controls,button("dialog.update_skip","update_skip",nil,{height=33,padding_x=4},
+      {text("跳过此版本",12.5,sub)}))
+  elseif state=="downloading" then
+    table.insert(controls,action("update_stop","取消下载"))
+  end
+  table.insert(controls,spacer())
+  if offer or state=="ready" then
+    table.insert(controls,action("update_later",if state=="ready" then "稍后安装" else "稍后提醒"))
+  end
+  if state=="available" then
+    table.insert(controls,action("update_download","下载增量包",true))
+  elseif state=="ready" then
+    table.insert(controls,action("update_install","重启安装",true,u.blocked))
+  elseif state=="manual" or error_state then
+    if error_state then table.insert(controls,action("update_check","重新检查")) end
+    table.insert(controls,action("update_site","前往个人站",true))
+  elseif state=="current" then
+    table.insert(controls,action("update_check","重新检查",true))
+  else
+    table.insert(controls,action("dialog_cancel",if state=="downloading" then "后台下载" else "关闭"))
+  end
+  add(row({height=33,gap=9},controls))
+end
+
 -- Keep transient workspace state separate from permissions and document data.
 local function dialog()
   local m=assert(body:get())
   local info=m.dialog
   if not info then return ui.Div{} end
-  local title=({new="新建文件",help="快捷键",close="保存更改？"})[info.kind]
-  local width=info.kind=="help" and 530 or (info.kind=="close" and 448 or 458)
+  local title=({new="新建文件",help="快捷键",close="保存更改？",updates="软件更新"})[info.kind]
+  local width=info.kind=="help" and 530 or (info.kind=="updates" and 512 or (info.kind=="close" and 448 or 458))
   local contents: Node = {row({height=32,gap=10},{
     text(title,19,ink,650), spacer(),
-    tool("dialog.cancel","dialog_cancel","close","取消  Esc")
+    if info.update and info.update.state=="installing" then ui.Div{} else tool("dialog.cancel","dialog_cancel","close","取消  Esc")
   }),ui.Div{style={height=13}}}
   local function add(node: Node) table.insert(contents,node) end
-  if info.kind=="new" then
+  if info.kind=="updates" then
+    update_panel(assert(info.update),info.version,add)
+  elseif info.kind=="new" then
     for _,f in ipairs(formats) do
       local ext=f[1]
       add(button("dialog.new."..ext,"dialog_new",ext,{height=46,padding_x=10,gap=13,hover_background=f[4]},
@@ -374,7 +473,9 @@ local function dialog()
     add(ui.Div{style={height=11}})
     add(rule())
     add(ui.Div{style={height=11}})
-    add(text("轻办  "..info.version.."     ·     本地离线编辑",13,green,600))
+    add(row({height=22},{text("轻办  v"..info.version.."     ·     本地离线编辑",13,green,600),spacer(),
+      button("dialog.updates","updates",nil,{height=24,padding_x=6,gap=5},
+      {icon("refresh",14,green),text("检查更新",12.5,green,500)})}))
     add(ui.Div{style={height=6}})
     add(text("Office 使用简化排版，复杂样式、图表和动画可能无法完整预览。",12,sub))
     add(text("重要文件建议另存副本。PDF 支持页面整理和便签。",12,sub))

@@ -10,8 +10,28 @@ use gpui::{
 actions!(
     qingban_desktop,
     [
-        Shortcuts, Hide, HideOthers, ShowAll, Quit, New, Open, Close, Save, SaveAs, Export, Print,
-        Undo, Redo, Find, Library, Larger, Smaller, Minimize, Zoom, Fullscreen
+        Shortcuts,
+        CheckUpdates,
+        Hide,
+        HideOthers,
+        ShowAll,
+        Quit,
+        New,
+        Open,
+        Close,
+        Save,
+        SaveAs,
+        Export,
+        Print,
+        Undo,
+        Redo,
+        Find,
+        Library,
+        Larger,
+        Smaller,
+        Minimize,
+        Zoom,
+        Fullscreen
     ]
 );
 #[cfg(feature = "mcp")]
@@ -49,6 +69,7 @@ pub(crate) fn install(cx: &mut App) {
             name: "轻办".into(),
             items: vec![
                 Item::action("关于轻办与快捷键", Shortcuts),
+                Item::action("检查更新…", CheckUpdates),
                 #[cfg(feature = "mcp")]
                 Item::action("MCP 连接与权限…", McpSettings),
                 Item::separator(),
@@ -186,6 +207,13 @@ pub(super) fn attach<E: InteractiveElement>(root: E, cx: &Context<View>, view: &
     }));
     let root = root
         .on_action(|_: &Fullscreen, w, _| w.toggle_fullscreen())
+        .on_action(cx.listener(|v, _: &CheckUpdates, _, cx| {
+            if v.shell.has_popup() {
+                let _ = v.shell.dismiss();
+            }
+            v.input.command("updates".into(), String::new());
+            cx.notify();
+        }))
         .on_action(cx.listener(|v, _: &Shortcuts, _, cx| v.menu_key(Key::Comma, false, cx)))
         .on_action(cx.listener(|v, _: &New, _, cx| v.menu_key(Key::N, false, cx)))
         .on_action(cx.listener(|v, _: &Open, _, cx| v.menu_key(Key::O, false, cx)))
