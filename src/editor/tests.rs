@@ -2,6 +2,7 @@ mod clean;
 mod desktop;
 mod presentation;
 mod runtime_bench;
+mod word_forms;
 use super::*;
 use qingban::office::{sheet::Sheet, slides::Deck, word::Word};
 

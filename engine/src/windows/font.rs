@@ -1,5 +1,5 @@
-//! One shared system face for widgets and PDF text, with an offline
-//! Simplified Chinese subset for Windows installations lacking CJK fonts.
+//! Windows system faces for widgets and PDF text, with an offline
+//! Simplified Chinese subset for installations lacking CJK fonts.
 use anyhow::{Result, ensure};
 use pdf_writer::Content;
 use std::{path::PathBuf, sync::OnceLock};
@@ -32,18 +32,86 @@ pub fn bold_font() -> &'static [u8] {
         .as_deref()
         .unwrap_or_else(|| ui_font())
 }
-pub(super) fn export_face() -> Face<'static> {
-    if let Ok(face) = Face::parse(ui_font(), 0)
+fn embeddable(data: &'static [u8]) -> Option<Face<'static>> {
+    let face = Face::parse(data, 0).ok()?;
+    (face.tables().glyf.is_some()
         && face.is_subsetting_allowed()
         && face.is_outline_embedding_allowed()
         && matches!(
             face.permissions(),
             Some(Permissions::Installable | Permissions::Editable | Permissions::PreviewAndPrint)
-        )
-    {
-        return face;
+        ))
+    .then_some(face)
+}
+
+pub(super) fn export_face() -> &'static Face<'static> {
+    static FACE: OnceLock<Face<'static>> = OnceLock::new();
+    FACE.get_or_init(|| {
+        embeddable(ui_font())
+            .unwrap_or_else(|| Face::parse(FALLBACK, 0).expect("embedded Chinese font"))
+    })
+}
+
+struct NamedFace {
+    family: &'static str,
+    file: &'static str,
+    bytes: OnceLock<Option<Vec<u8>>>,
+    face: OnceLock<Option<Face<'static>>>,
+}
+impl NamedFace {
+    const fn new(family: &'static str, file: &'static str) -> Self {
+        Self {
+            family,
+            file,
+            bytes: OnceLock::new(),
+            face: OnceLock::new(),
+        }
     }
-    Face::parse(FALLBACK, 0).expect("embedded Chinese font")
+    fn get(&'static self) -> Option<&'static Face<'static>> {
+        self.face
+            .get_or_init(|| {
+                let data = self.bytes.get_or_init(|| {
+                    let path = PathBuf::from(std::env::var_os("WINDIR")?)
+                        .join("Fonts")
+                        .join(self.file);
+                    std::fs::read(path).ok()
+                });
+                embeddable(data.as_deref()?)
+            })
+            .as_ref()
+    }
+}
+
+/// Use the same face when fitting and painting each text run. Only these fixed
+/// system filenames can be loaded. Never treat package font names as paths.
+pub(super) fn select(
+    family: Option<&'static str>,
+    text: &str,
+) -> (&'static str, &'static Face<'static>) {
+    static FACES: [NamedFace; 10] = [
+        NamedFace::new("FangSong", "simfang.ttf"),
+        NamedFace::new("KaiTi", "simkai.ttf"),
+        NamedFace::new("SimSun", "simsun.ttc"),
+        NamedFace::new("Arial", "arial.ttf"),
+        NamedFace::new("Courier New", "cour.ttf"),
+        NamedFace::new("Times New Roman", "times.ttf"),
+        NamedFace::new("Georgia", "georgia.ttf"),
+        NamedFace::new("Verdana", "verdana.ttf"),
+        NamedFace::new("Calibri", "calibri.ttf"),
+        NamedFace::new("Cambria", "cambria.ttc"),
+    ];
+    if let Some(name) = family
+        && let Some(font) = FACES
+            .iter()
+            .find(|f| f.family == name)
+            .and_then(NamedFace::get)
+        && text
+            .chars()
+            .all(|c| c.is_control() || font.glyph_index(c).is_some())
+    {
+        return (name, font);
+    }
+    ("QingbanSansSC", export_face())
 }
 
 pub(super) const LEADING: f32 = 1.32;
@@ -141,7 +209,7 @@ pub(super) fn annotation(
     let face = export_face();
     let mut widest = 0f32;
     let width = (max_width - 6.).max(1.);
-    let total = lines(&face, text, size, width, |_, _, w| widest = widest.max(w));
+    let total = lines(face, text, size, width, |_, _, w| widest = widest.max(w));
     let w = (widest + 6.).min(max_width);
     let h = (total + 4.).min(max_height);
     let mut out = Content::new();
@@ -156,7 +224,7 @@ pub(super) fn annotation(
         .transform(matrix)
         .set_fill_rgb(0.075, 0.224, 0.192);
     let k = size / face.units_per_em() as f32;
-    lines(&face, text, size, width, |dy, glyphs, _| {
+    lines(face, text, size, width, |dy, glyphs, _| {
         if dy > h {
             return;
         }

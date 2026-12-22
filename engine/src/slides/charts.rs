@@ -196,9 +196,15 @@ pub(super) fn render(
     let min = range
         .and_then(|r| scalar(r, "min"))
         .unwrap_or_else(|| (low / step).floor() * step);
-    let max = range
-        .and_then(|r| scalar(r, "max"))
-        .unwrap_or_else(|| (high / step).ceil() * step);
+    let max = range.and_then(|r| scalar(r, "max")).unwrap_or_else(|| {
+        // Leave headroom above a column that would touch the top gridline.
+        let padding = if !hundred && high > 0. {
+            (high - low) * 0.05
+        } else {
+            0.
+        };
+        ((high + padding) / step).ceil() * step
+    });
     if !max.is_finite()
         || !min.is_finite()
         || max <= min
@@ -214,29 +220,58 @@ pub(super) fn render(
         ink: theme.value("tx1").unwrap_or(0x222222),
         shapes: vec![],
     };
-    if let Some(bg) = child(root, "spPr").and_then(|pr| theme.solid(pr)) {
-        out.shapes.push(block([0., 0., w, h], Some(bg.color)));
+    if let Some(pr) = child(root, "spPr") {
+        let bg = theme.solid(pr).map(|bg| bg.color);
+        let edge = child(pr, "ln").and_then(|ln| {
+            let color = theme.solid(ln)?.color;
+            Some(rule(
+                color,
+                (number(ln, "w").unwrap_or(9525.) / 12700.).clamp(0., 12.),
+            ))
+        });
+        if bg.is_some() || edge.is_some() {
+            let mut frame = block([0., 0., w, h], bg);
+            Arc::make_mut(&mut frame.design).outline = edge;
+            out.shapes.push(frame);
+        }
     }
-    let title = child(chart, "title")
-        .map(|t| {
-            t.descendants()
-                .filter(|v| tag(*v, "t"))
+    let mut top = fs * 1.2;
+    if let Some(title) = child(chart, "title") {
+        let auto = child(chart, "autoTitleDeleted").and_then(|n| flag(n, "val"));
+        let text = if let Some(tx) = child(title, "tx") {
+            // A linked title is rendered only from its embedded string cache.
+            tx.descendants()
+                .filter(|v| tag(*v, "t") || tag(*v, "v"))
                 .filter_map(|v| v.text())
                 .collect::<String>()
-        })
-        .unwrap_or_default();
-    let top = if !title.is_empty() {
-        out.size = fs * 1.35;
-        out.label([0., 0., w, fs * 2.5], &title, Align::Center);
-        out.size = fs;
-        fs * 2.8
-    } else {
-        fs * 1.2
-    };
+        } else if auto == Some(false) {
+            if all.len() == 1 && !all[0].name.is_empty() {
+                all[0].name.to_owned()
+            } else if value(root, "lang").is_some_and(|s| s.starts_with("zh")) {
+                "图表标题".into()
+            } else {
+                "Chart Title".into()
+            }
+        } else {
+            String::new()
+        };
+        let font_size = child(title, "txPr")
+            .and_then(|pr| desc(pr, "defRPr"))
+            .and_then(|r| number(r, "sz"))
+            .map_or(fs * 1.35, |v| (v / 100.).clamp(4., h * 0.25));
+        if !text.is_empty() {
+            out.size = font_size;
+            out.label([0., fs * 0.55, w, font_size * 1.55], &text, Align::Center);
+            out.size = fs;
+            if child(title, "overlay").and_then(|n| flag(n, "val")) != Some(true) {
+                top = font_size * 1.55 + fs * 2.;
+            }
+        }
+    }
     let legend = child(chart, "legend").is_some() && all.iter().any(|s| !s.name.is_empty());
-    let bottom = h - if legend { fs * 4.55 } else { fs * 2.7 };
+    let bottom = h - if legend { fs * 5.9 } else { fs * 2.7 };
     let left = if pct { fs * 3.8 } else { fs * 2.2 };
-    let right = w - fs;
+    let right = w - fs * 1.45;
     if right <= left || bottom <= top {
         return None;
     }
@@ -253,14 +288,18 @@ pub(super) fn render(
         if grid || v.abs() < step * 0.01 {
             out.shapes.push(block(
                 [left, at, right - left, 0.65],
-                Some(blend(out.ink, 0xffffff, 0.58)),
+                Some(blend(out.ink, 0xffffff, 0.82)),
             ))
         }
     }
     let slot = (right - left) / n as f32;
     let gap = scalar(*kind, "gapWidth").unwrap_or(150.).clamp(0., 500.) / 100.;
     let cols = if stacked { 1. } else { all.len() as f32 };
-    let bw = slot / (gap + cols);
+    // Negative c:overlap leaves space between adjacent clustered columns.
+    // c:gapWidth, by contrast, separates entire categories.
+    let overlap = scalar(*kind, "overlap").unwrap_or(0.).clamp(-100., 100.) / 100.;
+    let bw = slot / (gap + 1. + (cols - 1.) * (1. - overlap));
+    let pitch = bw * (1. - overlap);
     let mut lines = vec![None; all.len()];
     let mut labels = vec![];
     for (i, total) in totals.iter().enumerate() {
@@ -294,7 +333,7 @@ pub(super) fn render(
             let mid = if stacked || line {
                 cx
             } else {
-                cx + (j as f32 + 0.5 - cols * 0.5) * bw
+                cx + (j as f32 + 0.5 - cols * 0.5) * pitch
             };
             let height = (y(to) - y(from)).abs();
             if line {
@@ -348,11 +387,11 @@ pub(super) fn render(
             let side = 0.52 * fs * k;
             let width = width * k;
             out.shapes
-                .push(block([x, h - fs * 1.38, side, side], Some(s.color)));
+                .push(block([x, h - fs * 2.03, side, side], Some(s.color)));
             out.label(
                 [
                     x + 1.6 * side,
-                    h - 2. * fs,
+                    h - 2.65 * fs,
                     (width - 1.8 * side).max(0.01),
                     1.75 * fs,
                 ],

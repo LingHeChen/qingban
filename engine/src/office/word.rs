@@ -1,5 +1,23 @@
 use super::*;
+mod float;
+pub use float::{Exclusions, Floating, PlacedImage};
+mod fonts;
+mod graphics;
+pub use graphics::{Drawing, Graphic};
+mod layout;
+mod math;
+mod notes;
+mod numbering;
+pub use notes::{Note, NoteArea};
+mod pages;
+pub use numbering::ListState;
 mod paragraph;
+mod styles;
+use layout::TableFormat;
+pub use layout::{Column, Rule, TableRow};
+pub use pages::{PageContent, PageItem, PageLayout, Section};
+pub use styles::TabStop;
+use styles::{ParagraphStyle, Styles, TextMetrics, enabled};
 mod rich;
 mod table;
 use crate::{Align, Picture, Style};
@@ -7,6 +25,11 @@ pub use paragraph::List;
 use paragraph::paragraph_props;
 pub use rich::Run;
 pub use table::TableAction;
+/// Approximate inter-word compression for justified lines. The same limit
+/// is used in both layout paths. See the desktop Word reference probes at
+/// https://christophervr.github.io/ooxml/docx/verification
+pub const MAX_SPACE_SHRINK: f32 = 0.145;
+
 const PART: &str = "word/document.xml";
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -14,38 +37,6 @@ pub struct TableCell {
     pub row: usize,
     pub col: usize,
     pub cols: usize,
-}
-/// One shared layout for an entire Word table. Widths are relative weights.
-pub(crate) struct TableFormat {
-    pub widths: Vec<f32>,
-    pub headers: Vec<usize>,
-}
-impl TableFormat {
-    fn read(tbl: Node) -> Self {
-        let mut widths: Vec<_> = child(tbl, "tblGrid")
-            .into_iter()
-            .flat_map(|g| g.children())
-            .filter(|&n| tag(n, "gridCol"))
-            .map(|n| number(n, "w").unwrap_or(0.))
-            .collect();
-        if widths
-            .iter()
-            .any(|w| !w.is_finite() || *w <= 0. || *w > 1_000_000.)
-        {
-            widths.clear()
-        }
-        let headers = tbl
-            .children()
-            .filter(|&n| tag(n, "tr"))
-            .take_while(|&r| {
-                child(r, "trPr")
-                    .and_then(|pr| child(pr, "tblHeader"))
-                    .is_some_and(|flag| !matches!(attr(flag, "val"), Some("0" | "false" | "off")))
-            })
-            .map(|r| r.range().start)
-            .collect();
-        Self { widths, headers }
-    }
 }
 #[derive(Clone)]
 pub struct Paragraph {
@@ -55,10 +46,15 @@ pub struct Paragraph {
     pub indent: f32,
     pub line_spacing: f32,
     pub list: Option<List>,
-    list_id: Option<u32>,
+    pub tabs: Vec<TabStop>,
+    numbering: Option<numbering::Reference>,
     pub cell: Option<TableCell>,
+    metrics: TextMetrics,
+    section_end: Option<Arc<Section>>,
     pub(crate) table_format: Option<Arc<TableFormat>>,
     pub images: Vec<Picture>,
+    pub drawings: Vec<Drawing>,
+    pub floating: Vec<Floating>,
     pub before: f32,
     pub after: f32,
     pub page_break: bool,
@@ -76,10 +72,15 @@ impl Default for Paragraph {
             indent: 0.,
             line_spacing: 1.55,
             list: None,
-            list_id: None,
+            tabs: vec![],
+            numbering: None,
             cell: None,
+            metrics: TextMetrics::default(),
+            section_end: None,
             table_format: None,
             images: vec![],
+            drawings: vec![],
+            floating: vec![],
             before: 0.,
             after: 7.,
             page_break: false,
@@ -94,9 +95,10 @@ pub struct Word {
     pkg: Package,
     original: Rc<Vec<Paragraph>>,
     pub lines: Vec<Paragraph>,
-    /// Final section, in points. Settings in print preview never rewrite the document.
+    /// Initial page setup, in points. Settings in print preview never rewrite the document.
     pub page_size: Option<[f32; 2]>,
     pub margins: Option<[f32; 4]>,
+    pub final_section: Arc<Section>,
 }
 fn paragraph(n: Node) -> bool {
     tag(n, "p")
@@ -127,12 +129,25 @@ fn piece<'a>(n: Node<'a, 'a>) -> &'a str {
         _ => n.text().unwrap_or(""),
     }
 }
+// Word stores formatting for an empty cell on the paragraph mark, or
+// on a placeholder run. In a nonempty paragraph the mark isn't a text run.
+fn typing_props<'a>(p: Node<'a, 'a>) -> Option<Node<'a, 'a>> {
+    child(p, "pPr").and_then(|pr| child(pr, "rPr")).or_else(|| {
+        p.children()
+            .filter(|&n| tag(n, "r"))
+            .find(|n| n.children().filter(Node::is_element).all(|c| tag(c, "rPr")))
+            .and_then(|r| child(r, "rPr"))
+    })
+}
 fn read_props(r: Node, st: &mut Style) {
     let flag = |name: &str, old: bool| {
         child(r, name)
             .map(|v| !matches!(attr(v, "val"), Some("false" | "0" | "none" | "off")))
             .unwrap_or(old)
     };
+    if let Some(fonts) = child(r, "rFonts") {
+        st.font = fonts::family(fonts).or(st.font);
+    }
     st.bold = flag("b", st.bold);
     st.italic = flag("i", st.italic);
     st.underline = flag("u", st.underline);
@@ -143,58 +158,30 @@ fn read_props(r: Node, st: &mut Style) {
         st.color = c
     }
 }
-fn get_styles(pkg: &Package) -> HashMap<String, Style> {
-    let mut styles = HashMap::new();
-    if let Ok(xml) = pkg.xml("word/styles.xml")
-        && let Ok(doc) = Document::parse(&xml)
-    {
-        for s in doc
-            .root_element()
-            .children()
-            .filter(|&c| tag(c, "style") && attr(c, "type") == Some("paragraph"))
-        {
-            let mut st = Style::default();
-            if let Some(props) = child(s, "rPr") {
-                read_props(props, &mut st)
-            }
-            if let Some(id) = attr(s, "styleId") {
-                styles.insert(id.into(), st);
-            }
-        }
-    }
-    styles
-}
 impl Word {
     pub fn read(pkg: Package) -> Result<Self> {
         let xml = pkg.xml(PART)?;
         let doc = Document::parse(&xml)?;
         let body = child(doc.root_element(), "body").context("找不到文档正文")?;
         let rels = pkg.rels(PART).unwrap_or_default();
-        let styles = get_styles(&pkg);
-        let numbering = paragraph::read_lists(&pkg);
-        let section = child(body, "sectPr");
-        let page_size = section.and_then(|s| child(s, "pgSz")).and_then(|p| {
-            let (mut w, mut h) = (number(p, "w")? / 20., number(p, "h")? / 20.);
-            if attr(p, "orient") == Some("landscape") && w < h {
-                std::mem::swap(&mut w, &mut h);
-            }
-            ((144.0..=2880.0).contains(&w) && (144.0..=2880.0).contains(&h)).then_some([w, h])
-        });
-        let margins = section.and_then(|s| child(s, "pgMar")).and_then(|n| {
-            let edges = [
-                number(n, "top")?,
-                number(n, "right")?,
-                number(n, "bottom")?,
-                number(n, "left")?,
-            ];
-            edges
-                .iter()
-                .all(|x| x.is_finite())
-                .then(|| edges.map(|v| v.abs() / 20.))
-        });
+        let styles = Styles::read(&pkg);
+        let numbering = numbering::read(&pkg);
         let mut lines = Vec::new();
         let mut pictures: HashMap<String, Picture> = HashMap::new();
+        let mut previous: Option<Arc<Section>> = None;
+        let mut section_start = 0;
+        let apply_grid = |lines: &mut [Paragraph], section: &Section| {
+            for p in lines {
+                if p.cell.is_none() || styles.table_grid {
+                    p.metrics.grid = section.grid;
+                }
+            }
+        };
         let mut tables = HashMap::new();
+        let mut graphics = graphics::Graphics::new(styles.small_fractions);
+        if xml.contains("noteReference") {
+            graphics.notes = notes::Notes::read(&pkg, &styles);
+        }
         for (i, p) in body.descendants().filter(|&n| paragraph(n)).enumerate() {
             let mut line = Paragraph {
                 origin: Some(i),
@@ -219,78 +206,72 @@ impl Word {
                     }),
                 ..Default::default()
             };
-            if let Some(pr) = child(p, "pPr") {
-                if let Some(style) = child(pr, "pStyle")
-                    .and_then(|n| attr(n, "val"))
-                    .and_then(|id| styles.get(id))
-                {
-                    line.style = *style
-                }
-                line.style.align = match child(pr, "jc").and_then(|n| attr(n, "val")) {
-                    Some("center") => Align::Center,
-                    Some("right" | "end") => Align::Right,
-                    _ => Align::Left,
-                };
-                if let Some(sp) = child(pr, "spacing") {
-                    line.before = (number(sp, "before").unwrap_or(0.) / 20.).clamp(0., 100.);
-                    line.after = (number(sp, "after").unwrap_or(140.) / 20.).clamp(0., 100.);
-                }
-                line.read_paragraph_props(pr, &numbering);
-                line.page_break = child(pr, "pageBreakBefore")
-                    .is_some_and(|n| !matches!(attr(n, "val"), Some("0" | "false" | "off")));
-            }
-            let base_style = line.style;
-            if let Some(props) = pieces(p)
-                .next()
-                .and_then(|t| t.parent())
-                .and_then(|r| child(r, "rPr"))
-                .or_else(|| child(p, "pPr").and_then(|pr| child(pr, "rPr")))
-            {
-                read_props(props, &mut line.style)
-            }
-            line.load_runs(p, base_style);
             if let Some(tc) = p.ancestors().find(|&n| tag(n, "tc"))
-                && let Some(row) = tc.parent()
+                && let Some(tbl) = tc
+                    .parent()
+                    .and_then(|r| r.parent())
+                    .filter(|&n| tag(n, "tbl"))
             {
-                let col = tc.prev_siblings().skip(1).filter(|&v| tag(v, "tc")).count();
-                if let Some(table) = row.parent().filter(|&n| tag(n, "tbl")) {
-                    line.table_format = Some(
-                        tables
-                            .entry(table.range().start)
-                            .or_insert_with(|| Arc::new(TableFormat::read(table)))
-                            .clone(),
-                    );
-                }
-                line.cell = Some(TableCell {
-                    row: row.range().start,
-                    col,
-                    cols: row.children().filter(|&v| tag(v, "tc")).count().max(1),
-                });
+                let format = tables
+                    .entry(tbl.range().start)
+                    .or_insert_with(|| Arc::new(TableFormat::read(tbl, &styles)));
+                line.cell = format.cell(tc);
+                line.table_format = Some(format.clone());
             }
-            for b in p.descendants().filter(|&n| tag(n, "blip")) {
-                if let Some(path) = attr(b, "embed").and_then(|id| rels.get(id)) {
-                    if !pictures.contains_key(path)
-                        && let Ok(pic) = pkg.get(path).and_then(Picture::from_bytes)
-                    {
-                        pictures.insert(path.clone(), pic);
-                    }
-                    if let Some(mut pic) = pictures.get(path).cloned() {
-                        if let Some(ext) = b
-                            .ancestors()
-                            .find(|&n| tag(n, "inline") || tag(n, "anchor"))
-                            .and_then(|n| child(n, "extent"))
-                        {
-                            pic.width =
-                                (number(ext, "cx").unwrap_or(1270000.) / 12700.).clamp(1., 4096.);
-                            pic.height =
-                                (number(ext, "cy").unwrap_or(1270000.) / 12700.).clamp(1., 4096.);
-                        }
-                        line.images.push(pic)
-                    }
+            let props = styles.paragraph(p);
+            line.style = props.run;
+            line.metrics = props.metrics;
+            line.before = props.before.unwrap_or(0.);
+            line.after = props.after.unwrap_or(0.);
+            line.indent = props.left.unwrap_or(0.);
+            line.line_spacing = props.spacing.unwrap_or(1.);
+            line.page_break = props.page_break;
+            line.resolve_list(p, &props, &numbering);
+            line.tabs = props.tabs;
+            line.metrics.split_break = styles.split_break;
+            line.metrics.tab_interval = styles.tab_interval;
+            let base_style = line.style;
+            line.load_runs(p, base_style, props.fonts, &styles);
+            if line.text.is_empty() {
+                let mut fonts = props.fonts;
+                if let Some(pr) = typing_props(p) {
+                    styles.run(pr, &mut line.style, &mut fonts);
                 }
+                line.style.font = fonts.at('中', line.style.font);
             }
+            graphics.read(p, &pkg, &rels, &mut line, &mut pictures);
             lines.push(line);
+            if p.parent() == Some(body)
+                && let Some(s) = child(p, "pPr").and_then(|pr| child(pr, "sectPr"))
+            {
+                let section = Arc::new(Section::read(
+                    &pkg,
+                    Some(s),
+                    &styles,
+                    &rels,
+                    &mut pictures,
+                    previous.as_deref(),
+                ));
+                apply_grid(&mut lines[section_start..], &section);
+                lines[i].section_end = Some(section.clone());
+                section_start = i + 1;
+                previous = Some(section);
+            }
         }
+        let final_section = Arc::new(Section::read(
+            &pkg,
+            child(body, "sectPr"),
+            &styles,
+            &rels,
+            &mut pictures,
+            previous.as_deref(),
+        ));
+        apply_grid(&mut lines[section_start..], &final_section);
+        let first = lines
+            .iter()
+            .find_map(|p| p.section_end.as_ref())
+            .unwrap_or(&final_section);
+        let (page_size, margins) = (first.page_size, first.margins);
         let original = Rc::new(lines.clone());
         if lines.is_empty() {
             lines.push(Paragraph::default())
@@ -301,12 +282,13 @@ impl Word {
             lines,
             page_size,
             margins,
+            final_section,
         })
     }
     pub fn can_split(&self, i: usize) -> bool {
         self.lines
             .get(i)
-            .is_some_and(|p| p.simple && p.images.is_empty())
+            .is_some_and(|p| p.simple && p.images.is_empty() && p.drawings.is_empty())
     }
     pub fn split(&mut self, i: usize, character: usize) -> bool {
         if !self.can_split(i) {
@@ -335,7 +317,10 @@ impl Word {
         let st = p.style_at(range.start.saturating_sub(1));
         let template = Paragraph {
             style: st,
+            metrics: p.metrics,
             list: p.list,
+            tabs: p.tabs.clone(),
+            numbering: p.numbering.clone(),
             indent: p.indent,
             line_spacing: p.line_spacing,
             before: p.before,
@@ -378,7 +363,13 @@ impl Word {
         self.lines.insert(
             i + 1,
             Paragraph {
-                images: vec![pic],
+                images: vec![pic.clone()],
+                drawings: vec![Drawing {
+                    at: 0,
+                    size: [pic.width, pic.height],
+                    content: Graphic::Image(pic),
+                    align: Align::Left,
+                }],
                 ..Default::default()
             },
         );
@@ -435,7 +426,7 @@ impl Word {
                     image_count += 1;
                 }
                 let pr = paragraph_props(None, None, line, list_ids[k]);
-                let r = line.render_new();
+                let r = line.render_new(None);
                 let new = format!(r#"<w:p xmlns:w="{W}">{pr}{imgs}{r}</w:p>"#);
                 edits.push((insert..insert, new))
             }
@@ -508,8 +499,23 @@ impl Paragraph {
         xml
     }
 }
-fn run(s: Style, nodes: &str) -> String {
-    format!("<w:r>{}{nodes}</w:r>", run_props(None, s))
+fn run(s: Style, nodes: &str, mark: Option<Node>) -> String {
+    // Retain the source font name, language and theme on first input. A
+    // fallback face chosen for the current device must not replace them.
+    let mut props = run_props(None, s);
+    let mut keep = String::new();
+    if let Some(pr) = mark {
+        for prop in pr.children().filter(Node::is_element) {
+            if matches!(prop.tag_name().name(), "rFonts" | "lang" | "rStyle") {
+                keep.push_str(raw(prop));
+            }
+        }
+    } else if let Some(face) = s.font {
+        let face = esc(face);
+        keep = format!(r#"<w:rFonts w:ascii="{face}" w:hAnsi="{face}" w:eastAsia="{face}"/>"#);
+    }
+    props.insert_str("<w:rPr>".len(), &keep);
+    format!("<w:r>{props}{nodes}</w:r>")
 }
 fn edited_paragraph(
     p: Node,
@@ -547,7 +553,7 @@ fn edited_paragraph(
                 extra.push_str(raw(child_node))
             }
         }
-        extra.push_str(&line.render_new());
+        extra.push_str(&line.render_new(typing_props(p)));
         return Ok(wrap(p, &extra));
     }
     if line.runs != orig.runs
@@ -653,6 +659,6 @@ pub(super) fn drawing(pic: &Picture, id: usize) -> String {
     let x = (pic.width * 12700.) as i64;
     let y = (pic.height * 12700.) as i64;
     format!(
-        r#"<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="{REL}"><wp:inline><wp:extent cx="{x}" cy="{y}"/><wp:docPr id="{id}" name="Picture {id}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="Picture"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdQb{id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{x}" cy="{y}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+        r#"<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="{REL}"><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{x}" cy="{y}"/><wp:docPr id="{id}" name="Picture {id}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="Picture"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdQb{id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{x}" cy="{y}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
     )
 }

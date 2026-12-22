@@ -158,16 +158,13 @@ impl Surface {
                                     stroke,
                                 } => path(w, points, *closed, *fill, *stroke),
                                 Primitive::Text(block) => {
-                                    let rows = &block.paragraph.rows;
-                                    let first = rows.partition_point(|row| {
-                                        block.origin.y + row.y + row.height < clip.top()
-                                    });
-                                    for row in &rows[first..] {
-                                        if block.origin.y + row.y > clip.bottom() {
-                                            break;
-                                        }
+                                    for row in block.paragraph.visible_rows(
+                                        clip.top() - block.origin.y,
+                                        clip.bottom() - block.origin.y,
+                                    ) {
                                         for part in &row.parts {
-                                            let start = block.origin + vec2(part.x, row.y);
+                                            let start =
+                                                block.origin + vec2(part.x, row.y + part.dy);
                                             if start.x > clip.right()
                                                 || start.x + f32::from(part.line.width)
                                                     < clip.left()
@@ -188,6 +185,16 @@ impl Surface {
                                                 w,
                                                 cx,
                                             );
+                                            if part.synthetic_bold {
+                                                let offset = (part.format.font_id.size * 0.025)
+                                                    .clamp(0.25, 1.);
+                                                let _ = part.line.paint(
+                                                    (start + vec2(offset, 0.)).point(),
+                                                    px(row.height),
+                                                    w,
+                                                    cx,
+                                                );
+                                            }
                                         }
                                     }
                                 }

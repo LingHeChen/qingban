@@ -7,6 +7,10 @@ pub(super) use inspector::Inspector;
 mod objects;
 pub(super) use objects::Tools;
 mod paint;
+
+pub(super) fn paint_drawing(ui: &mut Pane, rect: Rect, width: f32, scene: &Slide, v: &mut View) {
+    paint::slide(ui, rect, width, scene, v, false, None);
+}
 mod rich;
 mod rotated;
 mod show;

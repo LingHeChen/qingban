@@ -1,4 +1,4 @@
-//! Text ranges use Unicode character offsets, the unit of egui's selection.
+//! Text ranges use Unicode character offsets, the unit of the editor's selection.
 //! Store boundaries, not a separate style for every character.
 use super::*;
 
@@ -49,7 +49,7 @@ fn difference(a: &str, b: &str) -> (usize, usize) {
 }
 impl Paragraph {
     pub fn tracks_positions(&self) -> bool {
-        !self.runs.is_empty() || !self.page_splits.is_empty()
+        !self.runs.is_empty() || !self.page_splits.is_empty() || !self.drawings.is_empty()
     }
     /// Use an independent fragment with the same run styles. Do not bring
     /// along unselected table cells, images, or a preceding page break.
@@ -65,16 +65,41 @@ impl Paragraph {
         selected.before = 0.;
         Some(selected)
     }
-    pub(super) fn load_runs(&mut self, p: Node, base: Style) {
+    pub(super) fn load_runs(
+        &mut self,
+        p: Node,
+        base: Style,
+        base_fonts: fonts::Fonts,
+        styles: &Styles,
+    ) {
+        use unicode_segmentation::UnicodeSegmentation;
         for node in pieces(p) {
             if tag(node, "br") && attr(node, "type") == Some("page") {
                 self.page_splits.push(self.runs.last().map_or(0, |r| r.end));
             }
             let mut st = base;
+            let mut fonts = base_fonts;
             if let Some(props) = node.parent().and_then(|r| child(r, "rPr")) {
-                read_props(props, &mut st);
+                styles.run(props, &mut st, &mut fonts);
             }
-            push(&mut self.runs, piece(node).chars().count(), st);
+            let text = piece(node);
+            if text.is_ascii() {
+                st.font = fonts.at('a', st.font);
+                push(&mut self.runs, text.len(), st);
+            } else {
+                // Assign combining marks and variation selectors to their base.
+                for cluster in text.graphemes(true) {
+                    let font = fonts.at(cluster.chars().next().unwrap(), st.font);
+                    push(
+                        &mut self.runs,
+                        cluster.chars().count(),
+                        Style { font, ..st },
+                    );
+                }
+            }
+        }
+        if let Some(run) = self.runs.first() {
+            self.style = run.style;
         }
         if self.runs.len() <= 1 {
             self.runs.clear();
@@ -157,6 +182,11 @@ impl Paragraph {
         let (head, tail) = difference(previous, &self.text);
         let old = previous.chars().count();
         let new = self.text.chars().count();
+        for item in &mut self.drawings {
+            if item.at > head || (item.at == head && head > 0 && head + tail == old) {
+                item.at = new - old.saturating_sub(item.at).min(tail);
+            }
+        }
         self.page_splits.retain_mut(|at| {
             if *at < head {
                 return true;
@@ -190,12 +220,21 @@ impl Paragraph {
         let mut offset = 0;
         let mut count = 0;
         let mut breaks = self.page_splits.iter().copied().peekable();
+        let mut objects = 0;
         let mut shifted = Vec::new();
         let mut new_pos = 0;
         for (at, _) in self.text.match_indices(from) {
             let n = self.text[last..at].chars().count();
             while let Some(i) = breaks.next_if(|&i| i < offset + n) {
                 shifted.push(new_pos + (i - offset))
+            }
+            while let Some(d) = self
+                .drawings
+                .get_mut(objects)
+                .filter(|d| d.at <= offset + n)
+            {
+                objects += 1;
+                d.at = new_pos + d.at.saturating_sub(offset);
             }
             new_pos += n + to.chars().count();
             fragment(&self.runs, offset..offset + n, self.style, &mut out);
@@ -208,6 +247,9 @@ impl Paragraph {
         }
         if count > 0 {
             shifted.extend(breaks.map(|i| new_pos + (i - offset)));
+            for d in &mut self.drawings[objects..] {
+                d.at = new_pos + d.at.saturating_sub(offset);
+            }
             self.page_splits = shifted;
             fragment(
                 &self.runs,
@@ -242,10 +284,13 @@ impl Paragraph {
                 .collect(),
             style: self.style,
             indent: self.indent,
+            metrics: self.metrics,
             line_spacing: self.line_spacing,
             after: self.after,
             before: self.before,
             list: self.list,
+            tabs: self.tabs.clone(),
+            numbering: self.numbering.clone(),
             ..Default::default()
         };
         if next.text.is_empty() && self.style.size >= 16. {
@@ -275,9 +320,10 @@ impl Paragraph {
         self.text.push_str(&other.text);
         self.install(out);
     }
-    pub(super) fn rendered_runs(
+    fn rendered_runs(
         &self,
         old: Option<Node>,
+        mark: Option<Node>,
         range: Range<usize>,
         chars: &[usize],
     ) -> String {
@@ -292,15 +338,15 @@ impl Paragraph {
                 let props = run_props(child(r, "rPr"), span.style);
                 output.push_str(&wrap(r, &format!("{props}{text}")));
             } else {
-                output.push_str(&run(span.style, &text));
+                output.push_str(&run(span.style, &text, mark));
             }
             start = end;
         }
         output
     }
-    pub(super) fn render_new(&self) -> String {
+    pub(super) fn render_new(&self, mark: Option<Node>) -> String {
         if self.runs.is_empty() {
-            return run(self.style, &self.render_text(&self.text, 0));
+            return run(self.style, &self.render_text(&self.text, 0), mark);
         }
         let bytes: Vec<_> = self
             .text
@@ -308,7 +354,7 @@ impl Paragraph {
             .map(|(i, _)| i)
             .chain([self.text.len()])
             .collect();
-        self.rendered_runs(None, 0..bytes.len() - 1, &bytes)
+        self.rendered_runs(None, mark, 0..bytes.len() - 1, &bytes)
     }
 }
 
@@ -357,7 +403,7 @@ pub(super) fn patch_runs(
             }
             len += end.saturating_sub(old_at.max(old_len - tail));
             ensure!(at + len <= n, "段落文本范围不正确，请撤销上一次操作");
-            value.push_str(&new.rendered_runs(Some(r), at..at + len, &bytes));
+            value.push_str(&new.rendered_runs(Some(r), None, at..at + len, &bytes));
             at += len;
             old_at = end;
         }

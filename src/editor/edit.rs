@@ -173,7 +173,8 @@ pub fn layout(
     spacing: f32,
 ) -> std::sync::Arc<ParagraphLayout> {
     let size = (st.size * scale).clamp(1., 512.);
-    let font_id = if st.bold { heavy(size) } else { font(size) };
+    let mut font_id = if st.bold { heavy(size) } else { font(size) };
+    font_id.family = st.font;
     let format = TextFormat {
         font_id,
         color: rgb(st.color),

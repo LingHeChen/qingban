@@ -162,14 +162,18 @@ impl TextRange {
 }
 pub struct Fragment {
     pub x: f32,
+    pub dy: f32,
     pub line: ShapedLine,
     pub format: TextFormat,
+    pub synthetic_bold: bool,
 }
 pub struct Row {
     pub y: f32,
     pub width: f32,
     pub height: f32,
     pub parts: Vec<Fragment>,
+    pub(crate) objects: Vec<(usize, f32, Delta)>,
+    word_spaces: f32,
     // Character index, x in row. Never split grapheme clusters for caret hits.
     stops: Vec<(usize, f32)>,
 }
@@ -180,6 +184,8 @@ impl Row {
             width: 0.,
             height: h,
             parts: vec![],
+            objects: vec![],
+            word_spaces: 0.,
             stops: vec![(at, 0.)],
         }
     }
@@ -199,7 +205,7 @@ impl Row {
             .saturating_sub(1);
         self.stops[n].1
     }
-    fn at_x(&self, x: f32) -> usize {
+    pub(super) fn at_x(&self, x: f32) -> usize {
         let n = self.stops.partition_point(|p| p.1 < x);
         if n == 0 {
             self.start()
@@ -210,12 +216,106 @@ impl Row {
         }
     }
 }
+struct TextRegion {
+    lines: Range<usize>,
+    rect: Rect,
+}
 pub struct ParagraphLayout {
     text: String,
     pub rows: Vec<Row>,
+    // Each page/column is monotone in y. Logical text order stays unchanged.
+    regions: Vec<TextRegion>,
     size: Delta,
 }
 impl ParagraphLayout {
+    pub(crate) fn keep_terminal_break_on_page(&mut self) {
+        if self.rows.len() > 1
+            && self
+                .rows
+                .last()
+                .is_some_and(|r| r.end() == r.start() && r.objects.is_empty())
+        {
+            self.size.y = self.rows.pop().unwrap().y;
+        }
+    }
+    /// Retain one editable selection even when a paragraph crosses paper edges.
+    /// The text field uses these same row coordinates for painting and IME hits.
+    pub(crate) fn position_rows(
+        &mut self,
+        starts: &[(usize, Delta)],
+        width: f32,
+        align: Align,
+        baseline: Option<f32>,
+    ) {
+        let mut shift = Delta::ZERO;
+        let mut starts = starts.iter().peekable();
+        let mut extent = Delta::ZERO;
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            if let Some((_, offset)) = starts.next_if(|(n, _)| *n == index) {
+                shift = *offset - vec2(0., row.y);
+                self.regions.push(TextRegion {
+                    lines: index..index,
+                    rect: Rect::from_min_size(Location::ZERO + *offset, vec2(width, 0.)),
+                });
+            }
+            row.y += shift.y;
+            let measure = if let Some(region) = self.regions.last_mut() {
+                region.lines.end = index + 1;
+                region.rect.max.y = row.y + row.height;
+                extent = extent.max(region.rect.max.to_vec2());
+                width
+            } else {
+                self.size.x
+            };
+            if let Some(b) = baseline
+                && row.objects.is_empty()
+            {
+                for part in &mut row.parts {
+                    // GPUI centres the font ascent + descent in the line box.
+                    part.dy = b
+                        - (row.height + f32::from(part.line.ascent) - f32::from(part.line.descent))
+                            * 0.5;
+                }
+            }
+            let dx = shift.x + align.offset((measure - row.width).max(0.));
+            if dx > 0. {
+                row.objects.iter_mut().for_each(|o| o.1 += dx);
+                row.parts.iter_mut().for_each(|p| p.x += dx);
+                row.stops.iter_mut().for_each(|p| p.1 += dx);
+                row.width += dx;
+            }
+        }
+        if !self.regions.is_empty() {
+            self.size = extent;
+        }
+    }
+    pub(crate) fn visible_rows(&self, top: f32, bottom: f32) -> impl Iterator<Item = &Row> {
+        self.regions
+            .iter()
+            .map(|region| &self.rows[region.lines.clone()])
+            .chain(self.regions.is_empty().then_some(&self.rows[..]))
+            .flat_map(move |rows| {
+                let first = rows.partition_point(|row| row.y + row.height < top);
+                rows[first..].iter().take_while(move |r| r.y <= bottom)
+            })
+    }
+    pub(super) fn hit_test(&self, origin: Location) -> Option<super::HitTest> {
+        if self.regions.is_empty() {
+            return None;
+        }
+        let rects: Vec<_> = self
+            .regions
+            .iter()
+            .map(|r| r.rect.translate(origin.to_vec2()))
+            .collect();
+        Some(std::rc::Rc::new(move |at| {
+            rects.iter().any(|r| r.contains(at))
+        }))
+    }
+    pub(super) fn column_x(&self, row: usize) -> f32 {
+        let i = self.regions.partition_point(|r| r.lines.end <= row);
+        self.regions.get(i).map_or(0., |r| r.rect.left())
+    }
     pub fn size(&self) -> Delta {
         self.size
     }
@@ -232,11 +332,20 @@ impl ParagraphLayout {
         Rect::from_min_size(pos2(row.x_for(c.index), row.y), vec2(1., row.height))
     }
     pub fn cursor_from_pos(&self, delta: Delta) -> TextOffset {
-        let n = self
-            .rows
+        let at = Location::ZERO + delta;
+        let rows = self
+            .regions
+            .iter()
+            .min_by(|a, b| {
+                a.rect
+                    .distance_sq_to_pos(at)
+                    .total_cmp(&b.rect.distance_sq_to_pos(at))
+            })
+            .map_or(&self.rows[..], |block| &self.rows[block.lines.clone()]);
+        let n = rows
             .partition_point(|r| r.y + r.height <= delta.y)
-            .min(self.rows.len() - 1);
-        TextOffset::new(self.rows[n].at_x(delta.x))
+            .min(rows.len() - 1);
+        TextOffset::new(rows[n].at_x(delta.x))
     }
 }
 
@@ -347,6 +456,26 @@ impl Typesetter {
             width,
         })
     }
+    fn fragment(&self, line: ShapedLine, format: TextFormat, x: f32) -> Fragment {
+        // Several CJK families have just a regular face. GPUI returns that
+        // same face for a bold request. Thicken the ink without changing the
+        // measured advances, caret stops, or the original document font.
+        let synthetic_bold = format.font_id.bold
+            && format.font_id.family.is_some()
+            && self.0.as_ref().is_some_and(|ts| {
+                let mut face = format.run(0).font;
+                let bold = ts.resolve_font(&face);
+                face.weight = gpui::FontWeight::NORMAL;
+                ts.resolve_font(&face) == bold
+            });
+        Fragment {
+            x,
+            dy: 0.,
+            line,
+            format,
+            synthetic_bold,
+        }
+    }
     fn shape(&self, s: &str, style: TextFormat) -> Option<ShapedLine> {
         let ts = self.0.as_ref()?;
         let visible = if s.contains(['\t', '\r', '\0']) {
@@ -393,7 +522,7 @@ impl Typesetter {
                         2.4
                     } else if !g.is_ascii() {
                         1.
-                    } else if style.font_id.mono {
+                    } else if style.font_id.mono || style.font_id.family == Some("Courier New") {
                         0.6
                     } else if g == " " {
                         0.3
@@ -422,6 +551,11 @@ impl Typesetter {
         let width = job.width.max(1.);
         let mut rows = vec![];
         settings.prepare(&mut job);
+        let compress = settings.justify
+            && settings.hanging_spaces
+            && settings.cuts.is_empty()
+            && settings.inline.is_empty()
+            && !job.text.contains('\t');
         let initial = job.spans.first().map_or(19., |s| s.1.height());
         let mut row = settings.row(true, width, 0., 0, initial);
         let mut first = 0;
@@ -430,12 +564,56 @@ impl Typesetter {
             let next = settings.row(false, width, row.y + row.height, at, h);
             rows.push(std::mem::replace(row, next));
         };
+        let mut inline = settings.inline.iter().enumerate().peekable();
         for (end, style) in job.spans {
+            while let Some((i, &(_, size))) = inline.next_if(|(_, (at, _))| *at <= index) {
+                let size = size * (width / size.x.max(1.)).min(1.);
+                if row.width + size.x > width + 0.01
+                    && (row.end() > row.start() || !row.objects.is_empty())
+                {
+                    advance(&mut row, &mut rows, index, style.height());
+                }
+                row.objects.push((i, row.width, size));
+                row.width += size.x;
+                row.height = row.height.max(size.y);
+                row.stops.last_mut().unwrap().1 = row.width;
+            }
             let source = &job.text[first..end];
             first = end;
             if settings.tab_interval > 0. && source == "\t" {
                 index += 1;
-                settings.tab(&mut row, index, width);
+                if let Some(tab) = settings.word_tabs.iter().find(|t| t.pos > row.width + 0.01) {
+                    let measure = |s: &str| {
+                        let shape = self.shape(s, style);
+                        shape.as_ref().map_or_else(
+                            || self.clusters(s, style, None).last().map_or(0., |c| c.x),
+                            |l| f32::from(l.width),
+                        )
+                    };
+                    let tail = job.text[end..]
+                        .split(['\t', '\r', '\n'])
+                        .next()
+                        .unwrap_or_default();
+                    let width_after = if tail.len() < 8192 && tab.align != qingban::Align::Left {
+                        measure(tail)
+                    } else {
+                        0.
+                    };
+                    let to = tab.target(width_after).min(width).max(row.width);
+                    if let Some(leader) = tab.leader {
+                        let unit = leader.to_string();
+                        let n = ((to - row.width) / measure(&unit).max(0.5)).floor() as usize;
+                        if n > 0
+                            && let Some(line) = self.shape(&unit.repeat(n.min(4096)), style)
+                        {
+                            row.parts.push(self.fragment(line, style, row.width));
+                        }
+                    }
+                    row.width = to;
+                    row.stops.push((index, to));
+                } else {
+                    settings.tab(&mut row, index, width);
+                }
                 continue;
             }
             for (n, s) in source.split('\n').enumerate() {
@@ -451,18 +629,45 @@ impl Typesetter {
                 let mut a = 0;
                 let last = clusters.len() - 1;
                 while a < last {
+                    let (pen, limit, slot) =
+                        settings.cuts.slot(row.width, row.y, width, row.height);
+                    if pen >= limit && !settings.cuts.is_empty() {
+                        advance(
+                            &mut row,
+                            &mut rows,
+                            index + clusters[a].scalar,
+                            style.height(),
+                        );
+                        continue;
+                    }
+                    if pen > row.width {
+                        row.width = pen;
+                        row.stops.last_mut().unwrap().1 = pen;
+                    }
                     let start_x = clusters[a].x;
                     let mut b = a;
                     let mut soft = None;
-                    while b < last && row.width + clusters[b + 1].x - start_x <= width + 0.01 {
+                    while b < last && row.width + clusters[b + 1].x - start_x <= limit + 0.01 {
                         if clusters[b].soft_break {
                             soft = Some(b + 1)
                         }
                         b += 1;
                     }
+                    if compress
+                        && a == 0
+                        && b < last
+                        && s.ends_with(' ')
+                        && last > 1
+                        && row.width + clusters[last - 1].x
+                            <= limit
+                                + row.word_spaces * qingban::office::word::MAX_SPACE_SHRINK
+                                + 0.01
+                    {
+                        b = last;
+                    }
                     // A word that fits at the margin is still on this row
                     // when only its trailing space goes beyond the measure.
-                    if settings.justify && b > a {
+                    if (settings.justify || settings.hanging_spaces) && b > a {
                         while b < last && s[clusters[b].byte..].starts_with(' ') {
                             b += 1;
                             soft = Some(b);
@@ -476,7 +681,15 @@ impl Typesetter {
                         && soft.is_none()
                         && s.starts_with(|c: char| c.is_ascii_alphanumeric())
                         && job.text[..end - source.len()].ends_with(char::is_whitespace);
-                    if (b == a || next_word) && row.end() > row.start() {
+                    if (b == a || next_word)
+                        && let Some(x) = slot
+                    {
+                        row.width = x;
+                        row.stops.last_mut().unwrap().1 = x;
+                        continue;
+                    }
+                    if (b == a || next_word) && (row.end() > row.start() || !row.objects.is_empty())
+                    {
                         advance(
                             &mut row,
                             &mut rows,
@@ -502,15 +715,19 @@ impl Typesetter {
                     }
                     row.height = row.height.max(style.height());
                     if let Some(line) = piece.take() {
-                        row.parts.push(Fragment {
-                            x: row.width,
-                            line,
-                            format: style,
-                        });
+                        row.parts.push(self.fragment(line, style, row.width));
+                    }
+                    if compress && b == last && b > a + 1 && s.ends_with(' ') {
+                        row.word_spaces += (clusters[b].x - clusters[b - 1].x).max(0.);
                     }
                     row.width += used;
                     a = b;
                     if a < last {
+                        if let Some(x) = slot {
+                            row.width = x;
+                            row.stops.last_mut().unwrap().1 = x;
+                            continue;
+                        }
                         advance(
                             &mut row,
                             &mut rows,
@@ -524,12 +741,13 @@ impl Typesetter {
         }
         let height = row.y + row.height;
         rows.push(row);
-        if settings.justify {
+        if settings.justify && settings.cuts.is_empty() {
             paragraph::justify(&mut rows, &job.text, width);
         }
         let size = vec2(rows.iter().map(|r| r.width).fold(0., f32::max), height);
         Arc::new(ParagraphLayout {
             text: job.text,
+            regions: vec![],
             rows,
             size,
         })

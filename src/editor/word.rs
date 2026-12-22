@@ -1,4 +1,7 @@
 use super::*;
+mod paper;
+pub(super) use paper::Paper;
+use paper::{dimensions, layout_paper};
 use qingban::office::word::{List, Paragraph, Run, TableAction, Word};
 pub fn toolbar(ui: &mut Pane, d: &mut Word, v: &mut View) {
     if button(ui, Icon::Panel, "文档大纲", v.sidebar, true) {
@@ -117,6 +120,21 @@ fn keys(ui: &mut Pane, d: &mut Word, v: &mut View, cw: f32, scale: f32) {
     let at_start = range.end == 0;
     let key = |k| ui.input_mut(|inp| inp.consume_key(Modifiers::NONE, k));
     let mut focus = None;
+    // A continuation of a vertically merged cell is an XML placeholder.
+    // Entering it would leave keyboard focus on an invisible field.
+    let adjacent = |backward: bool| {
+        let visible = |&n: &usize| {
+            v.paper
+                .as_ref()
+                .and_then(|paper| paper.rows.get(n))
+                .is_none_or(|row| !row.covered)
+        };
+        if backward {
+            (0..i).rev().find(visible)
+        } else {
+            (i + 1..d.lines.len()).find(visible)
+        }
+    };
     if let Some(text) = paste {
         if text.len() > 8 * 1024 * 1024 || text.lines().count() > 50_000 {
             v.message("内容较长，请分批粘贴");
@@ -156,34 +174,31 @@ fn keys(ui: &mut Pane, d: &mut Word, v: &mut View, cw: f32, scale: f32) {
             v.edit()
         }
     } else if i > 0 && at_start && key(Key::ArrowLeft) {
-        focus = Some((i - 1, d.lines[i - 1].text.chars().count()));
+        focus = adjacent(true).map(|j| (j, d.lines[j].text.chars().count()));
     } else if i + 1 < d.lines.len() && at_end && key(Key::ArrowRight) {
-        focus = Some((i + 1, 0))
+        focus = adjacent(false).map(|j| (j, 0));
     } else if range.is_empty()
         && ui.input(|input| input.key_pressed(Key::ArrowUp) || input.key_pressed(Key::ArrowDown))
     {
         let up = ui.input(|input| input.key_pressed(Key::ArrowUp));
         let layout = |p: &Paragraph| {
             let width = p
-                .cell
-                .map_or(cw, |cell| (cw / cell.cols as f32 - 14. * scale).max(1.));
+                .table_row(cw / scale)
+                .and_then(|r| r.columns.get(p.cell?.col).map(|c| c.inner_width() * scale))
+                .unwrap_or(cw);
             rich_layout(
                 ui,
                 &p.text,
                 &p.runs,
-                p.style,
-                width - p.inset() * scale,
+                Format::new(p),
+                (width - (p.inset() + p.right_indent()) * scale).max(1.),
                 scale,
-                p.line_spacing,
+                &[],
             )
         };
         let from = layout(&d.lines[i]);
         let row = from.row_for(cursor.primary);
-        let next = if up {
-            i.checked_sub(1)
-        } else {
-            Some(i + 1).filter(|n| *n < d.lines.len())
-        };
+        let next = adjacent(up);
         if let Some(j) = next
             && (if up {
                 row == 0
@@ -257,122 +272,54 @@ fn outline(ui: &mut Pane, d: &Word, v: &mut View, area: &mut Rect) {
         }
     });
 }
-pub(super) struct Paper {
-    geometry: [f32; 3],
-    rows: Vec<Row>,
-    pages: Vec<Rect>,
-    characters: usize,
-}
-struct Row {
-    page: usize,
-    index: usize,
-    rect: Rect,
-    cell: bool,
-    marker: String,
-}
-fn height(ui: &Pane, p: &Paragraph, w: f32, s: f32) -> f32 {
-    rich_layout(ui, &p.text, &p.runs, p.style, w, s, p.line_spacing)
-        .size()
-        .y
-        .max(p.style.size * s * p.line_spacing)
-        + 2.
-}
-fn layout_paper(ui: &Pane, d: &Word, geometry: [f32; 3]) -> Paper {
-    let scale = geometry[1];
-    let pw = 595. * scale;
-    let ph = 842. * scale;
-    let margin = 61. * scale;
-    let cw = pw - 2. * margin;
-    let mut rows = Vec::with_capacity(d.lines.len());
-    let mut pages = vec![];
-    let left = ((geometry[0] - pw) * 0.5).max(20.);
-    let mut top = 21.;
-    let mut y = top + margin;
-    let mut i = 0;
-    let mut item = 0;
-    while i < d.lines.len() {
-        let paragraph = &d.lines[i];
-        let table = paragraph.cell;
-        let end = table.map_or(i + 1, |cell| {
-            i + d.lines[i..]
-                .iter()
-                .take_while(|l| l.cell.is_some_and(|a| a.row == cell.row))
-                .count()
-        });
-        let n = table.map_or(1, |cell| cell.cols);
-        let w = cw / n as f32;
-        let width = if table.is_some() {
-            (w - 14. * scale).max(1.)
-        } else {
-            w
-        };
-        let mut offsets = vec![0f32; n];
-        let mut new = vec![];
-        for j in i..end {
-            let p = &d.lines[j];
-            let col = p.cell.map_or(0, |c| c.col);
-            item = if p.list == Some(List::Number) {
-                item + 1
-            } else {
-                0
-            };
-            let inset = p.inset() * scale;
-            let width = (width - inset).max(5.);
-            let h = height(ui, p, width, scale)
-                + p.images
-                    .iter()
-                    .map(|im| (im.height * scale).min(width * im.height / im.width))
-                    .sum::<f32>();
-            let x = left + margin + col as f32 * w + inset;
-            new.push(Row {
-                page: 0,
-                index: j,
-                rect: Rect::from_min_size(pos2(x, offsets[col]), vec2(w - inset, h)),
-                marker: p.marker(item),
-                cell: table.is_some(),
-            });
-            offsets[col] += h;
-        }
-        let extra = if table.is_some() { 9. * scale } else { 0. };
-        let h = offsets.into_iter().fold(0., f32::max) + extra;
-        if y > top + margin
-            && (paragraph.page_break || y + h + paragraph.before * scale > top + ph - margin)
-        {
-            let bottom = (top + ph).max(y + margin);
-            pages.push(Rect::from_min_max(pos2(left, top), pos2(left + pw, bottom)));
-            top = bottom + 20.;
-            y = top + margin;
-        }
-        if table.is_none() {
-            y += paragraph.before * scale
-        }
-        for mut row in new {
-            row.page = pages.len();
-            if row.cell && row.rect.top() == 0. {
-                row.rect.max.y = h;
-            }
-            row.rect = row.rect.translate(vec2(0., y));
-            rows.push(row);
-        }
-        y += h + if table.is_none() {
-            paragraph.after * scale
-        } else {
-            0.
-        };
-        i = end;
+fn paint_pictures(ui: &Pane, v: &mut View, p: &Paragraph, rect: &mut Rect, scale: f32) {
+    for pic in p.block_images() {
+        let w = (pic.width * scale).min(rect.width());
+        let h = w * pic.height / pic.width;
+        let dx = edit::align(p.style.align).offset(rect.width() - w);
+        let r = Rect::from_min_size(rect.min + vec2(dx, 0.), vec2(w, h));
+        edit::image(ui, v, pic, r);
+        rect.min.y += h;
     }
-    let bottom = (top + ph).max(y + margin);
-    pages.push(Rect::from_min_max(pos2(left, top), pos2(left + pw, bottom)));
-    let count = d
-        .lines
-        .iter()
-        .map(|p| p.text.chars().filter(|c| !c.is_whitespace()).count())
-        .sum::<usize>();
-    Paper {
-        geometry,
-        rows,
-        pages,
-        characters: count,
+}
+
+fn paint_inline(
+    ui: &mut Pane,
+    v: &mut View,
+    p: &Paragraph,
+    layout: &ParagraphLayout,
+    origin: Location,
+) {
+    if p.drawings.is_empty() {
+        return;
+    }
+    for row in &layout.rows {
+        for &(i, x, size) in &row.objects {
+            let drawing = &p.drawings[i];
+            let align = if drawing.on_baseline() { 1. } else { 0.5 };
+            let rect = Rect::from_min_size(
+                origin + vec2(x, row.y + (row.height - size.y) * align),
+                size,
+            );
+            use qingban::office::word::Graphic;
+            match &drawing.content {
+                Graphic::Reference(note) => {
+                    let s = size.y / drawing.size[1];
+                    label(
+                        ui.painter(),
+                        origin + vec2(x, row.y + size.y * 0.5),
+                        Align2::LEFT_CENTER,
+                        &note.label,
+                        face(note.marker, s),
+                        rgb(note.marker.color),
+                    );
+                }
+                Graphic::Image(pic) => edit::image(ui, v, pic, rect),
+                Graphic::Chart(scene) | Graphic::Equation(scene) => {
+                    super::slides::paint_drawing(ui, rect, drawing.size[0], scene, v)
+                }
+            }
+        }
     }
 }
 pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
@@ -381,14 +328,12 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
         outline(ui, d, v, &mut area)
     }
     let mut main = sub(ui, area, "paper");
+    let ([w, _], margins) = dimensions(d);
     if v.fit {
-        v.zoom = ((area.width() - 50.) / 762.).clamp(0.4, 2.)
+        v.zoom = ((area.width() - 50.) / (w * 1.28)).clamp(0.4, 2.)
     }
-    let zoom = v.zoom;
-    let scale = zoom * 1.28;
-    let pw = 595. * scale;
-    let margin = 61. * scale;
-    let cw = pw - margin * 2.;
+    let scale = v.zoom * 1.28;
+    let cw = (w - margins[1] - margins[3]) * scale;
     keys(ui, d, v, cw, scale);
     // Text shaping and pagination are invalidated by edits or a change of
     // scale, not by a scroll, a hover, a caret blink or switching back to a tab.
@@ -400,7 +345,7 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
         .unwrap_or_else(|| layout_paper(ui, d, geometry));
     let rows = &paper.rows;
     let pages = &paper.pages;
-    let bottom = pages.last().unwrap().bottom();
+    let bottom = pages.last().unwrap().rect.bottom();
     let mut page = rows[v.index].page + 1;
     let base_id = ui.id();
     let only_one = d.lines.len() == 1;
@@ -409,24 +354,28 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
         .id_salt("word")
         .auto_shrink([false, false])
         .show(&mut main, |ui| {
-            ui.set_min_size(vec2(pw + 40., bottom + 20.));
+            ui.set_min_size(vec2(paper.width + 40., bottom + 20.));
             let origin = ui.min_rect().min.to_vec2();
             let mut blank_click = None;
             let mut paste_here = false;
             let mut copy_all = false;
             let clip = ui.clip_rect().translate(-origin).expand(18.);
-            let first = pages.partition_point(|p| p.bottom() < clip.top());
-            let end = pages.partition_point(|p| p.top() <= clip.bottom());
-            let start_row = rows.partition_point(|r| r.page < first);
-            let end_row = rows.partition_point(|r| r.page < end);
-            let visible = &rows[start_row..end_row];
+            let first = pages.partition_point(|p| p.rect.bottom() < clip.top());
+            let end = pages.partition_point(|p| p.rect.top() <= clip.bottom());
+            let mut indices: Vec<_> = pages[first..end]
+                .iter()
+                .flat_map(|p| p.indices.iter().copied())
+                .collect();
+            indices.sort_unstable();
+            indices.dedup();
+            let visible = indices.iter().map(|&i| &rows[i]).filter(|r| !r.covered);
             if !v.jump && !(first..end).contains(&rows[v.index].page) {
                 page = (first + 1).min(pages.len());
             }
             for (page_id, sheet) in pages.iter().enumerate().take(end).skip(first) {
-                let rect = sheet.translate(origin);
+                let rect = sheet.rect.translate(origin);
                 if ui.is_rect_visible(rect) {
-                    frame(ui.painter(), rect, 1, WHITE, LINE);
+                    paper.paint(ui, v, d, page_id, origin);
                     let page_response = ui
                         .interact(rect, ui.id().with(("page", page_id)), Interaction::click())
                         .on_hover_cursor(Cursor::Text);
@@ -441,7 +390,12 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
             }
             let mut next = None;
             if let Some(pt) = blank_click
-                && let Some(near) = visible.iter().min_by(|a, b| {
+                && let Some(index) = paper.repeated_at(pt)
+            {
+                v.goto(index);
+                v.focus = Some(0);
+            } else if let Some(pt) = blank_click
+                && let Some(near) = visible.clone().min_by(|a, b| {
                     a.rect
                         .distance_sq_to_pos(pt)
                         .total_cmp(&b.rect.distance_sq_to_pos(pt))
@@ -456,8 +410,11 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                 v.focus = Some(end)
             }
             // Still service an off-screen focused editor or an explicit jump.
-            let extra = (!(start_row..end_row).contains(&v.index)).then(|| &rows[v.index]);
-            for row in visible.iter().chain(extra) {
+            let extra = indices
+                .binary_search(&v.index)
+                .is_err()
+                .then(|| &rows[v.index]);
+            for row in visible.chain(extra) {
                 let j = row.index;
                 let p = &mut d.lines[j];
                 let id = base_id.with(("paragraph", v.revision, j));
@@ -472,16 +429,6 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                 {
                     continue;
                 }
-                if row.cell {
-                    frame(
-                        ui.painter(),
-                        rect,
-                        0,
-                        if p.style.bold { PALE } else { WHITE },
-                        LINE,
-                    );
-                    rect = rect.shrink2(vec2(7., 4.5) * scale);
-                }
                 if v.find.matches(&p.text) {
                     ui.painter().rect_filled(
                         rect.expand(2.),
@@ -493,38 +440,37 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                         },
                     );
                 }
-                for pic in &p.images {
-                    let w = (pic.width * scale).min(rect.width());
-                    let h = w * pic.height / pic.width;
-                    let r = Rect::from_min_size(
-                        rect.min + vec2((rect.width() - w) * 0.5, 0.),
-                        vec2(w, h),
-                    );
-                    edit::image(ui, v, pic, r);
-                    rect.min.y += h;
-                }
+                paint_pictures(ui, v, p, &mut rect, scale);
                 let st = p.style;
-                let spacing = p.line_spacing;
-                if !row.marker.is_empty() && !row.cell {
+                let mut format = Format::with_objects(p, &p.drawings, &p.tabs);
+                format.cuts = Some(&row.cuts);
+                let spacing = format.height / st.size;
+                if !row.marker.is_empty() {
+                    let dx = p.inset() - p.indent;
+                    let (x, anchor) = match p.marker_align() {
+                        qingban::Align::Left => (-dx, Align2::LEFT_CENTER),
+                        qingban::Align::Center => (-dx * 0.5, Align2::CENTER_CENTER),
+                        qingban::Align::Right => (-2., Align2::RIGHT_CENTER),
+                    };
                     label(
                         ui.painter(),
-                        rect.left_top() + vec2(-6. * scale, st.size * scale * spacing * 0.5),
-                        Align2::RIGHT_CENTER,
+                        rect.left_top() + vec2(x * scale, st.size * scale * spacing * 0.5),
+                        anchor,
                         &row.marker,
                         font(st.size * scale),
                         rgb(st.color),
                     );
                 }
                 let previous = p.tracks_positions().then(|| p.text.clone());
-                let mut lay = |u: &Pane, s: &str, width: f32| {
-                    rich_layout(u, s, &p.runs, st, width, scale, spacing)
+                let mut lay = |u: &Pane, s: &str, _: f32| {
+                    rich_layout(u, s, &p.runs, format, row.line_width, scale, &row.starts)
                 };
-                let mut inner = sub(ui, rect.expand2(vec2(0., 1.)), ("p", j));
+                let mut inner = sub(ui, rect, ("p", j));
                 let needs_focus = j == v.index && v.focus.is_some();
                 if needs_focus && let Some(pos) = v.focus.take() {
                     edit::focus(&mut inner, id, pos, pos)
                 }
-                let hint = if only_one && p.images.is_empty() {
+                let hint = if only_one && p.images.is_empty() && p.drawings.is_empty() {
                     "开始输入正文…"
                 } else {
                     ""
@@ -536,12 +482,13 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                     .desired_width(rect.width())
                     .desired_rows(1)
                     .min_size(vec2(rect.width(), st.size * scale * spacing))
-                    .font(font(st.size * scale))
+                    .font(face(st, scale))
                     .text_color(rgb(st.color))
-                    .horizontal_align(edit::align(st.align))
+                    .horizontal_align(edit::align(format.style.align))
                     .layouter(&mut lay)
                     .hint_text(hint)
                     .show(&mut inner);
+                paint_inline(ui, v, p, &out.paragraph, out.paragraph_pos);
                 let mut style_change = None;
                 menus::text_with(&out, &p.text, |u, range| {
                     u.separator();
@@ -696,6 +643,9 @@ fn paragraph_controls(ui: &mut Pane, p: &mut Paragraph, v: &mut View) {
             ui.checkbox(&mut p.page_break, "段前分页");
         }
     });
+    if p.line_spacing != old.1 {
+        p.set_multiple_spacing(p.line_spacing);
+    }
     if old
         != (
             p.indent,
@@ -709,20 +659,83 @@ fn paragraph_controls(ui: &mut Pane, p: &mut Paragraph, v: &mut View) {
         v.edit();
     }
 }
+#[derive(Clone, Copy)]
+struct Format<'a> {
+    objects: &'a [qingban::office::word::Drawing],
+    tabs: &'a [qingban::office::word::TabStop],
+    tab_interval: f32,
+    inset: f32,
+    terminal_break: bool,
+    cuts: Option<&'a qingban::office::word::Exclusions>,
+    style: RunStyle,
+    first: f32,
+    height: f32,
+    justify: bool,
+    baseline: Option<f32>,
+}
+impl<'a> Format<'a> {
+    fn new(p: &'a Paragraph) -> Self {
+        Self::with_objects(p, &p.drawings, &p.tabs)
+    }
+    fn with_objects(
+        p: &Paragraph,
+        objects: &'a [qingban::office::word::Drawing],
+        tabs: &'a [qingban::office::word::TabStop],
+    ) -> Self {
+        let mut style = p.style;
+        if p.text.is_empty()
+            && let Some(d) = objects.first()
+        {
+            style.align = d.align;
+        }
+        Self {
+            objects,
+            tabs,
+            inset: p.inset(),
+            tab_interval: p.tab_interval(),
+            terminal_break: p.break_after(),
+            cuts: None,
+            style,
+            first: p.first_indent(),
+            height: p.line_height(p.largest_size()),
+            baseline: p.grid_baseline(p.largest_size()),
+            justify: p.justified(),
+        }
+    }
+}
+fn face(style: RunStyle, scale: f32) -> Typeface {
+    let mut f = if style.bold {
+        heavy(style.size * scale)
+    } else {
+        font(style.size * scale)
+    };
+    f.family = style.font;
+    f
+}
+
 fn rich_layout(
     ui: &Pane,
     text: &str,
     spans: &[Run],
-    fallback: RunStyle,
+    format: Format<'_>,
     w: f32,
     scale: f32,
-    spacing: f32,
+    starts: &[(usize, Delta)],
 ) -> std::sync::Arc<ParagraphLayout> {
-    if spans.is_empty() || text.is_empty() {
-        return edit::layout(ui, text, fallback, w, scale, spacing);
-    }
+    let fallback = format.style;
     let mut job = text::AttributedText::default();
     job.width = w.max(1.);
+    let row_height = format.height * scale;
+    if text.is_empty() {
+        job.append(
+            "",
+            TextFormat {
+                font_id: face(fallback, scale),
+                line_height: Some(row_height),
+                ..Default::default()
+            },
+        );
+    }
     let mut offset = 0;
     let mut chars = text
         .char_indices()
@@ -730,12 +743,6 @@ fn rich_layout(
         .chain([text.len()])
         .enumerate()
         .peekable();
-    let row_height = spans
-        .iter()
-        .map(|r| r.style.size)
-        .fold(fallback.size, f32::max)
-        * scale
-        * spacing;
     for run in spans.iter().copied().chain([Run {
         end: usize::MAX,
         style: fallback,
@@ -752,7 +759,7 @@ fn rich_layout(
         job.append(
             &text[offset..end],
             TextFormat {
-                font_id: if style.bold { heavy(size) } else { font(size) },
+                font_id: face(style, scale),
                 color: rgb(style.color),
                 italics: style.italic,
                 underline: if style.underline {
@@ -766,7 +773,55 @@ fn rich_layout(
         );
         offset = end;
     }
-    ui.text_system(|f| f.layout_job(job))
+    let mut layout = ui.text_system(|f| {
+        f.layout_paragraph(
+            job,
+            text::ParagraphFormat {
+                first: format.first * scale,
+                justify: format.justify,
+                hanging_spaces: true,
+                tab_interval: format.tab_interval * scale,
+                tab_origin: -format.inset * scale,
+                word_tabs: format
+                    .tabs
+                    .iter()
+                    .map(|t| qingban::office::word::TabStop {
+                        pos: (t.pos - format.inset) * scale,
+                        ..*t
+                    })
+                    .collect(),
+                cuts: format.cuts.map(|c| c.scaled(scale)).unwrap_or_default(),
+                inline: format
+                    .objects
+                    .iter()
+                    .map(|d| (d.at, vec2(d.size[0], d.size[1]) * scale))
+                    .collect(),
+                ..Default::default()
+            },
+        )
+    });
+    if let Some(block) = std::sync::Arc::get_mut(&mut layout) {
+        if format.terminal_break {
+            block.keep_terminal_break_on_page();
+        }
+        block.position_rows(
+            starts,
+            w,
+            edit::align(fallback.align),
+            format.baseline.map(|v| v * scale),
+        );
+        for row in &mut block.rows {
+            if row
+                .objects
+                .iter()
+                .any(|(i, _, _)| format.objects[*i].on_baseline())
+            {
+                let dy = (row.height - row_height).max(0.) * 0.5;
+                row.parts.iter_mut().for_each(|part| part.dy += dy);
+            }
+        }
+    }
+    layout
 }
 
 fn table_items(u: &mut Pane) -> Option<TableAction> {

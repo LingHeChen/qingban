@@ -13,9 +13,13 @@ pub use pages::{PageChoice, page_numbers};
 use crate::{
     Align, Body, Style,
     native::Writer,
-    office::{sheet::Book, slides::Deck, word::Paragraph},
+    office::{
+        sheet::Book,
+        slides::Deck,
+        word::{PageContent, PageLayout, Paragraph, Section},
+    },
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -237,13 +241,14 @@ struct Frame {
 pub enum Source {
     Grid(Book, SheetView),
     Text(Vec<Paragraph>),
+    Word(Vec<Paragraph>, Arc<Section>),
     Markdown(String, Option<PathBuf>),
     Slides(Deck),
 }
 impl Source {
     pub fn capture(body: &Body, path: Option<&Path>, view: SheetView) -> Result<Arc<Self>> {
         Ok(Arc::new(match body {
-            Body::Word(d) => Self::Text(d.lines.clone()),
+            Body::Word(d) => Self::Word(d.lines.clone(), d.final_section.clone()),
             Body::Markdown(d) => Self::Markdown(d.text.clone(), path.map(Path::to_owned)),
             Body::Sheet(b) => Self::Grid(b.clone(), view),
             Body::Slides(d) => Self::Slides(d.clone()),
@@ -257,11 +262,19 @@ enum Layout {
     Slides,
 }
 
+struct PrintSection {
+    first: usize,
+    size: [f32; 2],
+    frame: Frame,
+    bands: PageLayout,
+}
+
 pub struct Plan {
     source: Arc<Source>,
     settings: Settings,
     name: String,
     frame: Frame,
+    sections: Vec<PrintSection>,
     layout: Layout,
     count: usize,
 }
@@ -280,11 +293,70 @@ impl Plan {
     ) -> Result<Self> {
         check(stop)?;
         let frame = settings.frame()?;
+        let mut sections = vec![];
         let (layout, count) = match source.as_ref() {
             Source::Grid(book, view) => {
                 let tables = grid::paginate(book, view, frame, &settings.grid, stop)?;
                 let pages = tables.iter().map(grid::Table::pages).sum();
                 (Layout::Grid(tables), pages)
+            }
+            Source::Word(lines, last) => {
+                let mut doc = document::Document::default();
+                let mut numbering = Default::default();
+                let ranges = last.ranges(lines);
+                let first = ranges.first().context("没有可打印的内容")?.1;
+                // Keep the original page setup across section breaks unless
+                // the user explicitly selected a different paper or margins.
+                let original_size = first.page_size.is_some_and(|[w, h]| {
+                    settings.paper == Paper::from_size([w, h]) && settings.landscape == (w > h)
+                });
+                let original_margins = first.margins.is_some_and(|m| {
+                    m.map(|v| (v / POINTS_PER_MM * 10.).round() * 0.1) == settings.margins
+                });
+                for (range, section) in ranges {
+                    check(stop)?;
+                    let mut local = settings.clone();
+                    if original_size && let Some([w, h]) = section.page_size {
+                        local.paper = Paper::from_size([w, h]);
+                        local.landscape = w > h;
+                    }
+                    if original_margins && let Some(m) = section.margins {
+                        local.margins = m.map(|v| v / POINTS_PER_MM);
+                    }
+                    let [w, h] = local.size();
+                    let mut f = local.frame().or_else(|_| {
+                        // Invalid margins in a later section must not reuse a
+                        // frame computed for a different paper or orientation.
+                        local.margins = [(w.min(h) * 0.1).min(60.) / POINTS_PER_MM; 4];
+                        local.frame()
+                    })?;
+                    let margins = [f.y, w - f.x - f.w, h - f.y - f.h, f.x];
+                    let bands = section.layout([w, h], margins);
+                    let [top, _, bottom, _] = bands.margins;
+                    f.y = top;
+                    f.h = h - top - bottom;
+                    sections.push(PrintSection {
+                        first: doc.0.len(),
+                        size: [w, h],
+                        frame: f,
+                        bands,
+                    });
+                    let endnotes = if range.end == lines.len() {
+                        lines.as_slice()
+                    } else {
+                        &[]
+                    };
+                    doc.append(document::paginate_columns(
+                        &lines[range],
+                        f,
+                        section.columns(f.w),
+                        &mut numbering,
+                        endnotes,
+                        stop,
+                    )?)?;
+                }
+                let pages = doc.0.len();
+                (Layout::Text(doc), pages)
             }
             Source::Text(lines) => {
                 let doc = document::paginate(lines, frame, stop)?;
@@ -315,6 +387,7 @@ impl Plan {
             settings,
             name,
             frame,
+            sections,
             layout,
             count,
         })
@@ -332,6 +405,17 @@ impl Plan {
     }
     pub fn size(&self) -> [f32; 2] {
         self.settings.size()
+    }
+    fn section_at(&self, page: usize) -> Option<&PrintSection> {
+        self.sections
+            .partition_point(|s| s.first <= page)
+            .checked_sub(1)
+            .map(|i| &self.sections[i])
+    }
+    /// Paper size in points, indexed by the original zero-based page.
+    pub fn page_size(&self, page: usize) -> [f32; 2] {
+        self.section_at(page)
+            .map_or_else(|| self.size(), |s| s.size)
     }
     pub fn settings(&self) -> &Settings {
         &self.settings
@@ -408,11 +492,24 @@ impl Plan {
         self.validate_output(pages)?;
         check(stop)?;
         let mut out = Writer::new()?;
-        let [w, h] = self.size();
-        let f = self.frame;
         for (completed, &page) in pages.iter().enumerate() {
             check(stop)?;
+            let section = self.section_at(page);
+            let [w, h] = section.map_or_else(|| self.size(), |s| s.size);
+            let f = section.map_or(self.frame, |s| s.frame);
             out.page(w, h);
+            if let Some(section) = section {
+                for item in section.bands.items_in_section(page, section.first) {
+                    check(stop)?;
+                    match &item.content {
+                        PageContent::Image(pic) => out.picture(&pic.bytes, item.rect),
+                        PageContent::Rule(color) => out.geom(0, item.rect, *color),
+                        PageContent::Text(text, style) => {
+                            out.line(&PageLayout::text(text, page, self.count), item.rect, *style)
+                        }
+                    }
+                }
+            }
             let mut title = self.name.as_str();
             match (&self.layout, self.source.as_ref()) {
                 (Layout::Grid(tables), Source::Grid(book, _)) => {

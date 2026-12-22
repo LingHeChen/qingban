@@ -1,6 +1,6 @@
 //! Paragraph-level metrics for document display. Leave the normal text-field
 //! path alone: a field uses fixed tab advances and no margin on wrapped rows.
-use super::{AttributedText, Row};
+use super::{AttributedText, Delta, Row};
 
 #[derive(Default)]
 pub(crate) struct ParagraphFormat {
@@ -10,9 +10,15 @@ pub(crate) struct ParagraphFormat {
     /// Tab stops are in the same coordinates. The repeating grid starts at
     /// the text frame, which can be to the left of this line box.
     pub tab_stops: Vec<f32>,
+    pub word_tabs: Vec<qingban::office::word::TabStop>,
     pub tab_interval: f32,
     pub tab_origin: f32,
     pub justify: bool,
+    pub hanging_spaces: bool,
+    /// Inline objects occupy space at a scalar boundary without adding
+    /// placeholder characters to the editable text or clipboard.
+    pub inline: Vec<(usize, Delta)>,
+    pub cuts: qingban::office::word::Exclusions,
 }
 
 impl ParagraphFormat {
@@ -42,6 +48,31 @@ impl ParagraphFormat {
     // Tabs must not be shaped as spaces. Justification moves entire words,
     // retaining GPUI's shaping within words (including ligatures).
     pub(super) fn prepare(&self, job: &mut AttributedText) {
+        if !self.inline.is_empty() {
+            let mut objects = self.inline.iter().peekable();
+            let mut split = Vec::with_capacity(job.spans.len() + self.inline.len());
+            let mut scalar = 0;
+            let mut prev = 0;
+            for &(end, style) in &job.spans {
+                for (offset, _) in job.text[prev..end].char_indices() {
+                    if objects.next_if(|(i, _)| *i == scalar).is_some() {
+                        while objects.next_if(|(i, _)| *i == scalar).is_some() {}
+                        if offset > 0 {
+                            split.push((prev + offset, style));
+                        }
+                    }
+                    scalar += 1;
+                }
+                split.push((end, style));
+                prev = end;
+            }
+            if let Some(&last) = split.last()
+                && objects.peek().is_some()
+            {
+                split.push(last);
+            }
+            job.spans = split;
+        }
         if !self.justify && (self.tab_interval <= 0. || !job.text.contains('\t')) {
             return;
         }
@@ -79,7 +110,10 @@ pub(super) fn justify(rows: &mut [Row], text: &str, width: f32) {
     for row in &mut rows[..last] {
         let start = row.start();
         let end = row.end();
-        if chars.get(end) == Some(&'\n') || chars[start..end].contains(&'\t') {
+        if !row.objects.is_empty()
+            || chars.get(end) == Some(&'\n')
+            || chars[start..end].contains(&'\t')
+        {
             continue;
         }
         let Some(last_word) = chars[start..end].iter().rposition(|c| !c.is_whitespace()) else {
@@ -99,7 +133,7 @@ pub(super) fn justify(rows: &mut [Row], text: &str, width: f32) {
                 seen_word = true;
             }
         }
-        if gaps.is_empty() || right >= width {
+        if gaps.is_empty() || (right - width).abs() < 0.01 {
             continue;
         }
         let extra = (width - right) / gaps.len() as f32;
@@ -169,6 +203,27 @@ mod tests {
             assert_eq!(row.end(), row.start() + 1);
         }
         assert_eq!(layout.rows.last().unwrap().end(), 7);
+    }
+
+    #[test]
+    fn word_justification_can_reduce_spaces_without_scaling_letters() {
+        let line = |width| {
+            Typesetter::default().layout_paragraph(
+                job("AA BB CC DDDD", width),
+                ParagraphFormat {
+                    justify: true,
+                    hanging_spaces: true,
+                    ..Default::default()
+                },
+            )
+        };
+        let layout = line(47.);
+        let first = &layout.rows[0];
+        assert_eq!(first.end(), 9);
+        assert_eq!(first.x_for(2), 12.);
+        assert_eq!(first.x_for(3), 17.5);
+        assert_eq!(first.x_for(8), 47.);
+        assert_eq!(line(45.).rows[0].end(), 6);
     }
 
     #[test]

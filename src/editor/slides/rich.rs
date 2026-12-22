@@ -88,6 +88,10 @@ fn line(
         tab_interval: (p.tab_interval * s).max(0.1),
         tab_origin: -margin,
         justify: p.justify,
+        hanging_spaces: false,
+        inline: vec![],
+        word_tabs: vec![],
+        cuts: Default::default(),
     };
     if shape.design.text.as_ref().is_some_and(|r| r.wrap) {
         job.width = space + 0.5;

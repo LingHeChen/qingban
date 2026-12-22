@@ -139,7 +139,8 @@ impl FieldState {
         use Key::*;
         let caret = self.selection.primary;
         let selected = self.selection.as_sorted_char_range();
-        let row = &block.rows[block.row_for(caret)];
+        let line = block.row_for(caret);
+        let row = &block.rows[line];
         let at = match k {
             ArrowLeft | ArrowRight => {
                 let right = k == ArrowRight;
@@ -158,18 +159,14 @@ impl FieldState {
                 } else {
                     let x = *self
                         .preferred_x
-                        .get_or_insert_with(|| row.x_for(caret.index));
-                    let y = if down {
-                        row.y + row.height + 1.
-                    } else {
-                        row.y - 1.
-                    };
-                    if y < 0. {
-                        0
-                    } else if y >= block.size().y {
+                        .get_or_insert_with(|| row.x_for(caret.index) - block.column_x(line));
+                    if down && line + 1 >= block.rows.len() {
                         s.chars().count()
+                    } else if !down && line == 0 {
+                        0
                     } else {
-                        block.cursor_from_pos(vec2(x, y)).index
+                        let next = if down { line + 1 } else { line - 1 };
+                        block.rows[next].at_x(x + block.column_x(next))
                     }
                 }
             }
@@ -421,7 +418,7 @@ impl<'a> TextField<'a> {
         let r = u.reserve(self.minimum.max(vec2(width, h) + self.padding * 2.));
         let content = r.shrink2(self.padding);
         let enabled = self.interactive && u.enabled;
-        let mut hit = u.interact(
+        let mut hit = u.interact_region(
             r,
             id,
             if enabled {
@@ -429,6 +426,7 @@ impl<'a> TextField<'a> {
             } else {
                 Interaction::hover()
             },
+            block.hit_test(content.min),
         );
         let position = move |g: &ParagraphLayout, x: f32| {
             let extra = (content.size() - g.size()).max(Delta::ZERO);

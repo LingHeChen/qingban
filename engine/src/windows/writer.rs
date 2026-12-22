@@ -14,12 +14,17 @@ use ttf_parser::{Face, GlyphId};
 
 const ROOT: Ref = Ref::new(1);
 const PAGES: Ref = Ref::new(2);
-const FONT: Ref = Ref::new(3);
-const CID: Ref = Ref::new(4);
-const DESC: Ref = Ref::new(5);
-const FILE: Ref = Ref::new(6);
-const CMAP: Ref = Ref::new(7);
-const FACE: Name = Name(b"QF");
+// One resource per face, shared by all pages in this PDF.
+struct FontUse {
+    id: Ref,
+    resource: String,
+    base_name: String,
+    face: &'static Face<'static>,
+    glyphs: GlyphRemapper,
+    chars: BTreeMap<u16, char>,
+    on_page: bool,
+}
+
 fn compress(data: &[u8]) -> Vec<u8> {
     compress_to_vec_zlib(data, 5)
 }
@@ -36,9 +41,7 @@ pub(crate) struct Writer {
     width: f32,
     height: f32,
     images: Vec<(String, Ref)>,
-    face: Face<'static>,
-    glyphs: GlyphRemapper,
-    chars: BTreeMap<u16, char>,
+    fonts: BTreeMap<&'static str, FontUse>,
     error: Option<anyhow::Error>,
 }
 
@@ -48,15 +51,13 @@ impl Writer {
         pdf.catalog(ROOT).pages(PAGES);
         Ok(Self {
             pdf,
-            next: Ref::new(8),
+            next: Ref::new(3),
             pages: vec![],
             current: Content::new(),
             width: 0.,
             height: 0.,
             images: vec![],
-            face: font::export_face(),
-            glyphs: GlyphRemapper::new(),
-            chars: BTreeMap::new(),
+            fonts: BTreeMap::new(),
             error: None,
         })
     }
@@ -81,8 +82,12 @@ impl Writer {
             .parent(PAGES)
             .contents(stream);
         let mut resources = page.resources();
-        if !self.chars.is_empty() {
-            resources.fonts().pair(FACE, FONT);
+        if self.fonts.values().any(|f| f.on_page) {
+            let mut fonts = resources.fonts();
+            for f in self.fonts.values_mut().filter(|f| f.on_page) {
+                fonts.pair(Name(f.resource.as_bytes()), f.id);
+                f.on_page = false;
+            }
         }
         if !self.images.is_empty() {
             let mut objects = resources.x_objects();
@@ -179,8 +184,15 @@ impl Writer {
     }
     pub fn advance(&self, text: &str, style: Style) -> f32 {
         let mut width = 0.0;
-        font::lines(&self.face, text, style.size, f32::MAX, |_, _, w| width = w);
+        let (_, face) = font::select(style.font, text);
+        font::lines(face, text, style.size, f32::MAX, |_, _, w| width = w);
         width
+    }
+    pub fn line_at(&mut self, s: &str, mut r: [f32; 4], style: Style, baseline: Option<f32>) {
+        if let Some(b) = baseline {
+            r[1] += b - style.size;
+        }
+        self.line(s, r, style);
     }
     pub fn line(&mut self, s: &str, r: [f32; 4], style: Style) {
         self.draw_text(s, r, style, true, false);
@@ -207,13 +219,35 @@ impl Writer {
                 .end_path();
             c.set_fill_rgb(r, g, b).set_stroke_rgb(r, g, b);
         }
+        let (family, face) = font::select(style.font, s);
+        let mut font = None;
+        if draw {
+            let n = self.fonts.len();
+            font = Some(self.fonts.entry(family).or_insert_with(|| FontUse {
+                id: self.next.bump(),
+                resource: format!("QF{n}"),
+                // The fixed face list has fewer than 26 entries.
+                base_name: format!(
+                    "QNGBA{}+{}",
+                    (b'A' + n as u8) as char,
+                    family.replace(' ', "")
+                ),
+                face,
+                glyphs: GlyphRemapper::new(),
+                chars: BTreeMap::new(),
+                on_page: false,
+            }));
+        }
         let height = font::lines(
-            &self.face,
+            face,
             s,
             size,
             if wrap { w } else { f32::MAX },
             |dy, glyphs, width| {
-                if !draw || dy >= h || glyphs.is_empty() {
+                let Some(f) = font.as_deref_mut() else {
+                    return;
+                };
+                if dy >= h || glyphs.is_empty() {
                     return;
                 }
                 let x = x + match style.align {
@@ -222,16 +256,17 @@ impl Writer {
                     Align::Right => w - width,
                 };
                 let baseline = y - size - dy;
+                f.on_page = true;
                 let mut encoded = Vec::with_capacity(glyphs.len() * 2);
                 for &(id, ch) in glyphs {
-                    let cid = self.glyphs.remap(id.0);
-                    self.chars.entry(cid).or_insert(ch);
+                    let cid = f.glyphs.remap(id.0);
+                    f.chars.entry(cid).or_insert(ch);
                     encoded.extend_from_slice(&cid.to_be_bytes());
                 }
                 let skew = if style.italic { 0.18 } else { 0. };
                 c.set_line_width(size * 0.028)
                     .begin_text()
-                    .set_font(FACE, size);
+                    .set_font(Name(f.resource.as_bytes()), size);
                 if style.bold {
                     c.set_text_rendering_mode(TextRenderingMode::FillStroke);
                 }
@@ -252,27 +287,45 @@ impl Writer {
         }
         height
     }
-    fn embed_font(&mut self) -> Result<()> {
+    pub fn finish(mut self) -> Result<Vec<u8>> {
+        if let Some(e) = self.error.take() {
+            return Err(e.context("导出 PDF 图片失败"));
+        }
+        self.end_page();
+        ensure!(!self.pages.is_empty(), "没有可导出的 PDF 页面");
+        for font in self.fonts.values() {
+            font.embed(&mut self.pdf, &mut self.next)?;
+        }
+        self.pdf
+            .pages(PAGES)
+            .count(self.pages.len() as i32)
+            .kids(self.pages);
+        Ok(self.pdf.finish())
+    }
+}
+
+impl FontUse {
+    fn embed(&self, pdf: &mut Pdf, next: &mut Ref) -> Result<()> {
         if self.chars.is_empty() {
             return Ok(());
         }
-        let font = Name(b"QNGBAA+QingbanSansSC");
+        let font = Name(self.base_name.as_bytes());
+        let [cid_ref, desc, file, cmap] = std::array::from_fn(|_| next.bump());
         let system = SystemInfo {
             registry: Str(b"Adobe"),
             ordering: Str(b"Identity"),
             supplement: 0,
         };
-        self.pdf
-            .type0_font(FONT)
+        pdf.type0_font(self.id)
             .base_font(font)
             .encoding_predefined(Name(b"Identity-H"))
-            .descendant_font(CID)
-            .to_unicode(CMAP);
-        let mut cid = self.pdf.cid_font(CID);
+            .descendant_font(cid_ref)
+            .to_unicode(cmap);
+        let mut cid = pdf.cid_font(cid_ref);
         cid.subtype(CidFontType::Type2)
             .base_font(font)
             .system_info(system)
-            .font_descriptor(DESC)
+            .font_descriptor(desc)
             .cid_to_gid_map_predefined(Name(b"Identity"));
         let k = 1000. / (self.face.units_per_em() as f32);
         let widths = self
@@ -282,8 +335,7 @@ impl Writer {
         cid.widths().consecutive(0, widths);
         cid.finish();
         let bounds = self.face.global_bounding_box();
-        self.pdf
-            .font_descriptor(DESC)
+        pdf.font_descriptor(desc)
             .name(font)
             .flags(FontFlags::SYMBOLIC)
             .bbox(Rect::new(
@@ -297,11 +349,11 @@ impl Writer {
             .cap_height(self.face.capital_height().unwrap_or(self.face.ascender()) as f32 * k)
             .italic_angle(0.)
             .stem_v(80.)
-            .font_file2(FILE);
+            .font_file2(file);
         let subset = subsetter::subset(self.face.raw_face().data, 0, &self.glyphs)
             .context("无法嵌入 PDF 字体")?;
         let data = compress(&subset);
-        let mut stream = self.pdf.stream(FILE, &data);
+        let mut stream = pdf.stream(file, &data);
         stream.filter(Filter::FlateDecode);
         stream.pair(Name(b"Length1"), subset.len() as i32);
         stream.finish();
@@ -316,20 +368,7 @@ impl Writer {
             map.pair(cid, ch);
         }
         let map = compress(map.finish().as_slice());
-        self.pdf.stream(CMAP, &map).filter(Filter::FlateDecode);
+        pdf.stream(cmap, &map).filter(Filter::FlateDecode);
         Ok(())
-    }
-    pub fn finish(mut self) -> Result<Vec<u8>> {
-        if let Some(e) = self.error.take() {
-            return Err(e.context("导出 PDF 图片失败"));
-        }
-        self.end_page();
-        ensure!(!self.pages.is_empty(), "没有可导出的 PDF 页面");
-        self.embed_font()?;
-        self.pdf
-            .pages(PAGES)
-            .count(self.pages.len() as i32)
-            .kids(self.pages);
-        Ok(self.pdf.finish())
     }
 }

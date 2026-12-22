@@ -29,8 +29,8 @@ fn render(plan: &Plan, pages: &[usize]) -> Result<Pdf> {
     let pdf = Pdf::read(&bytes)?;
     assert_eq!(pdf.pages.len(), pages.len());
     assert!(pdf.printable());
-    for page in &pdf.pages {
-        for (w, expected) in page.size().into_iter().zip(plan.size()) {
+    for (page, &index) in pdf.pages.iter().zip(pages) {
+        for (w, expected) in page.size().into_iter().zip(plan.page_size(index)) {
             assert!((w - expected).abs() < 1.1, "{w} vs {expected}")
         }
     }
@@ -340,5 +340,246 @@ fn slide_handouts_markdown_and_original_pdf() -> Result<()> {
     };
     assert!(pdf.printable());
     assert_eq!(qingban::export::pdf(&body)?, Kind::Pdf.example().1);
+    Ok(())
+}
+
+#[path = "../support/word_form.rs"]
+mod word_form;
+
+#[test]
+fn word_grid_spans_header_and_footer_survive_edits() -> Result<()> {
+    use qingban::office::word::PageContent;
+    let mut document = Body::read(Kind::Word, word_form::form(30))?;
+    let Body::Word(w) = &mut document else {
+        unreachable!()
+    };
+    let bands = w
+        .final_section
+        .layout(w.page_size.unwrap(), w.margins.unwrap());
+    assert_eq!(bands.margins, [57., 36., 45., 36.]);
+    let items = bands.items(0);
+    assert!(matches!(items[0].content, PageContent::Image(_)));
+    assert_eq!(items[0].rect, [36., 30., 120., 24.]);
+    assert!(matches!(items[1].content, PageContent::Rule(0)));
+    assert_eq!(items[1].rect, [36., 56., 523.3, 1.]);
+    let row = w.lines[1].table_row(523.3).unwrap();
+    assert_eq!(
+        row.columns
+            .iter()
+            .map(|c| (c.x, c.width))
+            .collect::<Vec<_>>(),
+        vec![(10., 90.), (100., 150.), (250., 210.)]
+    );
+    assert_eq!(w.lines[3].first_indent(), 20.);
+    let merged = w.lines[4].table_row(523.3).unwrap();
+    assert_eq!(merged.columns.len(), 1);
+    assert_eq!(merged.columns[0].width, 450.);
+    assert_eq!(w.lines[4].style.size, 10.);
+    assert_eq!(w.lines[4].line_height(10.), 16.);
+    w.lines[2].text = "V-001".into();
+    let copy = Body::read(Kind::Word, document.bytes()?)?;
+    let p = plan(&copy, SheetView::default(), Settings::for_body(&copy))?;
+    assert_eq!(p.pages(), 1);
+    let text = first(&p)?;
+    assert!(text.contains("V-001") && text.contains("Sheet-1/1") && text.contains("Row029"));
+    Ok(())
+}
+
+#[test]
+fn word_tall_merged_cell_uses_space_on_the_first_page_and_keeps_all_lines() -> Result<()> {
+    let body = Body::read(Kind::Word, word_form::form(55))?;
+    let p = plan(&body, SheetView::default(), Settings::for_body(&body))?;
+    assert_eq!(p.pages(), 2);
+    assert_eq!(p.start_page(4), 0);
+    assert_eq!(p.start_page(58), 1);
+    let pdf = render(&p, &[0, 1])?;
+    assert!(pdf.pages[0].text().contains("Sheet-1/2"));
+    assert!(pdf.pages[1].text().contains("Sheet-2/2"));
+    for page in &pdf.pages {
+        assert_eq!(page.text().matches("Code").count(), 1);
+    }
+    let text = pdf.pages.iter().map(|p| p.text()).collect::<String>();
+    for i in 0..55 {
+        assert_eq!(text.matches(&format!("Row{i:03}")).count(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn word_section_paper_columns_and_linked_footers() -> Result<()> {
+    let body = Body::read(Kind::Word, word_form::columns())?;
+    let p = plan(&body, SheetView::default(), Settings::for_body(&body))?;
+    assert_eq!(p.pages(), 2);
+    assert_eq!(p.start_page(1), 1);
+    let pdf = render(&p, &[1, 0])?;
+    assert_eq!(pdf.pages[1].size(), [250., 300.]);
+    assert_eq!(pdf.pages[0].size(), [300., 250.]);
+    let text = pdf.pages[0].text();
+    assert!(text.contains("Sheet-2/2") && text.contains("Closing"));
+    for i in 0..20 {
+        assert_eq!(text.matches(&format!("line{i:02}")).count(), 1);
+    }
+    assert!(pdf.pages[1].text().contains("Opening"));
+    Ok(())
+}
+
+#[test]
+fn word_numbering_and_character_styles_survive_paragraph_edits() -> Result<()> {
+    use qingban::office::word::ListState;
+    let entries = [(2,0),(2,1),(4,0),(2,1),(2,0),(2,1)].into_iter().map(|(id,level)|format!(
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{id}"/></w:numPr></w:pPr><w:r><w:t>List</w:t></w:r></w:p>"#
+    )).collect::<String>();
+    let body = word_form::package(format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+    {entries}
+    <w:p><w:pPr><w:spacing w:line="310" w:lineRule="exact"/>
+      <w:ind w:right="500" w:firstLineChars="150"/><w:jc w:val="both"/></w:pPr>
+      <w:r><w:rPr><w:rStyle w:val="Em"/><w:b w:val="0"/></w:rPr><w:t>Style</w:t></w:r>
+      <w:r><w:rPr><w:rStyle w:val="Base"/></w:rPr><w:t>tail</w:t></w:r></w:p>
+    </w:body></w:document>"#
+    ));
+    let Body::Word(mut w) = Body::read(Kind::Word, body)? else {
+        unreachable!()
+    };
+    let markers = |lines: &[Paragraph]| {
+        let mut state = ListState::default();
+        lines.iter().map(|p| state.advance(p)).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        markers(&w.lines),
+        ["1)", "1.a)", "7)", "1.b)", "2)", "2.a)", ""]
+    );
+    assert_eq!((w.lines[0].inset(), w.lines[1].inset()), (18., 36.));
+    w.lines[6].after = 8.;
+    w.lines[6].indent = 14.;
+    assert!(w.split(1, 2));
+    let Body::Word(reopened) = Body::read(Kind::Word, w.bytes()?)? else {
+        unreachable!()
+    };
+    assert_eq!(
+        markers(&reopened.lines),
+        ["1)", "1.a)", "1.b)", "7)", "1.c)", "2)", "2.a)", ""]
+    );
+    assert_eq!(reopened.lines[2].inset(), 36.);
+    let p = &reopened.lines[7];
+    assert!(p.justified());
+    assert_eq!(p.line_height(10.), 15.5);
+    assert_eq!(
+        (p.indent, p.first_indent(), p.right_indent(), p.after),
+        (14., 15., 25., 8.)
+    );
+    assert!(p.style_at(0).italic && !p.style_at(0).bold && p.style_at(6).bold);
+    assert_eq!(p.style_at(0).color, 0x123456);
+    Ok(())
+}
+
+#[test]
+fn word_formula_anchor_and_continued_notes_survive_edits() -> Result<()> {
+    use qingban::office::word::{Exclusions, Graphic};
+    let mut doc = Body::read(Kind::Word, word_form::objects(42))?;
+    let Body::Word(ref mut w) = doc else {
+        unreachable!()
+    };
+    let p = &mut w.lines[0];
+    assert_eq!(p.text, "LeftRight");
+    assert!(matches!(p.drawings[0].content, Graphic::Equation(_)));
+    assert_eq!((p.drawings[0].at, p.drawings[1].at), (4, 9));
+    assert_eq!(p.replace_all("Left", "Prefix"), 1);
+    assert_eq!((p.drawings[0].at, p.drawings[1].at), (6, 11));
+    let image = w.lines[1].floating[0].place(36., 36., 228.);
+    assert_eq!(image.rect, [120., 70., 60., 15.]);
+    let cuts = Exclusions::new(&[image], 36., 36.);
+    assert_eq!(cuts.slot(0., 35., 228., 11.), (0., 81., Some(147.)));
+    assert_eq!(cuts.slot(147., 35., 228., 11.), (147., 228., None));
+    let saved = Body::read(Kind::Word, doc.bytes()?)?;
+    let Body::Word(ref w) = saved else {
+        unreachable!()
+    };
+    assert_eq!(w.lines[0].drawings[0].at, 6);
+    let p = plan(&saved, SheetView::default(), Settings::for_body(&saved))?;
+    assert!(p.pages() >= 3 && p.pages() <= 6);
+    let pdf = render(&p, &(0..p.pages()).collect::<Vec<_>>())?;
+    let text = pdf.pages.iter().map(|p| p.text()).collect::<String>();
+    for s in ["Prefix", "Right", "Num", "Den", "Conclusion", "EndRemark"] {
+        assert_eq!(text.matches(s).count(), 1, "{s} in {text}");
+    }
+    for i in 0..42 {
+        assert_eq!(text.matches(&format!("Foot{i:03}")).count(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn word_vertical_merge_shares_height_and_trailing_break_moves_next_paragraph() -> Result<()> {
+    use qingban::office::word::TableRow;
+    let bytes = word_form::merged_report();
+    let body = Body::read(Kind::Word, bytes.clone())?;
+    let Body::Word(w) = &body else { unreachable!() };
+    let group = TableRow::group(&w.lines, 0, 378., 148., |_, _| 16.);
+    assert_eq!(group.len(), 2);
+    // Thirty points of height plus half of the shared half-point rule.
+    assert_eq!(group[0].1.columns[0].extra, 30.25);
+    assert!(group[1].1.columns[0].covered);
+    // The horizontal rule belongs to the right column only.
+    assert_eq!(group[0].1.columns[0].rules(30.).count(), 0);
+    assert_eq!(group[0].1.columns[1].rules(30.).count(), 1);
+    let index = &w.lines[6];
+    assert!(index.break_after());
+    assert_eq!(index.tabs.len(), 1);
+    assert_eq!(index.tabs[0].leader, Some('.'));
+    assert_eq!(index.tabs[0].target(12.), 328.);
+    let p = plan(&body, SheetView::default(), Settings::for_body(&body))?;
+    assert_eq!(p.pages(), 2);
+    assert_eq!((p.start_page(6), p.start_page(7)), (0, 1));
+    let pdf = render(&p, &[0, 1])?;
+    for name in ["Alpha", "Beta", "Gamma", "Top", "Bottom", "Index", "45"] {
+        assert_eq!(pdf.pages[0].text().matches(name).count(), 1, "{name}");
+    }
+    assert!(pdf.pages[1].text().contains("Next"));
+    assert_eq!(body.bytes()?, bytes);
+    Ok(())
+}
+
+#[test]
+fn word_mixed_script_runs_keep_font_slots_and_theme_on_edit() -> Result<()> {
+    let input = word_form::package(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body><w:p><w:pPr><w:pStyle w:val="Bilingual"/></w:pPr>
+          <w:r><w:t>ID中文é42</w:t></w:r>
+          <w:r><w:rPr><w:rFonts w:ascii="Arial"/></w:rPr><w:t>名称ABC</w:t></w:r>
+      </w:p></w:body></w:document>"#
+            .into(),
+    );
+    let mut body = Body::read(Kind::Word, input.clone())?;
+    assert_eq!(body.bytes()?, input);
+    let chinese = if cfg!(windows) { "SimSun" } else { "Songti SC" };
+    let verify = |p: &Paragraph| {
+        for (i, family) in [
+            (0, "Courier New"),
+            (2, chinese),
+            (4, "Georgia"),
+            (5, "Courier New"),
+            (7, chinese),
+            (9, "Arial"),
+        ] {
+            assert_eq!(p.style_at(i).font, Some(family), "character {i}");
+        }
+    };
+    let Body::Word(w) = &mut body else {
+        unreachable!()
+    };
+    verify(&w.lines[0]);
+    assert_eq!(w.lines[0].replace_all("ABC", "XYZ"), 1);
+    let saved = Body::read(Kind::Word, body.bytes()?)?;
+    let Body::Word(w) = &saved else {
+        unreachable!()
+    };
+    assert_eq!(w.lines[0].text, "ID中文é42名称XYZ");
+    verify(&w.lines[0]);
+    let p = plan(&saved, SheetView::default(), Settings::for_body(&saved))?;
+    let text = first(&p)?;
+    for word in ["ID", "中文", "42", "名称", "XYZ"] {
+        assert!(text.contains(word), "{word} in {text}");
+    }
     Ok(())
 }

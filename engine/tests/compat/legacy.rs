@@ -287,3 +287,100 @@ fn dual_format_uses_workbook_even_if_book_is_present() -> Result<()> {
     assert_eq!(book.sheets[0].name, "总计");
     Ok(())
 }
+
+/// A small generated Word 97 story. The row terminators are PAPX runs at
+/// physical file offsets; the header PLC is relative to the end of footnotes.
+#[test]
+fn doc_row_edges_and_header_story_survive_conversion() -> Result<()> {
+    use qingban::office::word::PageContent;
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("form.doc");
+    let mut doc = vec![0u8; 2048];
+    let mut table = vec![];
+    let body = "A\u{7}B\u{7}\u{7}C\u{7}\u{7}\r";
+    let text = format!("{body}x\rLogo\r\r\r");
+    let u32_at = |data: &mut [u8], pos: usize, value: usize| {
+        data[pos..pos + 4].copy_from_slice(&(value as u32).to_le_bytes())
+    };
+    doc[0..4].copy_from_slice(&[0xec, 0xa5, 0xc1, 0]);
+    doc[152] = 64;
+    u32_at(&mut doc, 76, body.len());
+    u32_at(&mut doc, 80, 2);
+    u32_at(&mut doc, 84, 7);
+    for (offset, ch) in text.encode_utf16().enumerate() {
+        doc[1024 + 2 * offset..1026 + 2 * offset].copy_from_slice(&ch.to_le_bytes());
+    }
+    let mut pair = |id: usize, bytes: &[u8]| {
+        u32_at(&mut doc, 154 + 8 * id, table.len());
+        u32_at(&mut doc, 158 + 8 * id, bytes.len());
+        table.extend_from_slice(bytes);
+    };
+    let mut clx = [0u8; 21];
+    clx[0] = 2;
+    u32_at(&mut clx, 1, 16);
+    u32_at(&mut clx, 9, text.len());
+    u32_at(&mut clx, 15, 1024);
+    pair(33, &clx);
+    let mut plc = [0u8; 56];
+    for i in 8..=12 {
+        u32_at(&mut plc, i * 4, 6);
+    }
+    u32_at(&mut plc, 52, 9);
+    pair(11, &plc);
+    let mut bte = [0u8; 12];
+    for (i, v) in [1024, 1024 + text.len() * 2, 3].into_iter().enumerate() {
+        u32_at(&mut bte, i * 4, v);
+    }
+    pair(13, &bte);
+    let fkp = &mut doc[1536..];
+    fkp[511] = 5;
+    for (i, offset) in [0, 4, 5, 7, 8, text.len()].into_iter().enumerate() {
+        u32_at(fkp, 4 * i, 1024 + offset * 2);
+    }
+    for (index, at, edges) in [(1, 200, &[0u16, 1600, 8000][..]), (3, 300, &[0, 8000][..])] {
+        let mut props = vec![
+            0,
+            0,
+            0x17,
+            0x24,
+            1,
+            0x07,
+            0x94,
+            0x58,
+            2,
+            0x08,
+            0xd6,
+            (2 + edges.len() * 2) as u8,
+            0,
+            (edges.len() - 1) as u8,
+        ];
+        for edge in edges {
+            props.extend_from_slice(&edge.to_le_bytes());
+        }
+        fkp[24 + 13 * index] = (at / 2) as u8;
+        fkp[at + 1] = (props.len() / 2) as u8;
+        fkp[at + 2..at + 2 + props.len()].copy_from_slice(&props);
+    }
+    {
+        let mut ole = cfb::create(&path)?;
+        ole.create_stream("WordDocument")?.write_all(&doc)?;
+        ole.create_stream("0Table")?.write_all(&table)?;
+    }
+    let original = fs::read(&path)?;
+    let imported = legacy::import(&path, &LoadProgress::default())?;
+    let Body::Word(w) = Body::read(Kind::Word, imported.bytes)? else {
+        unreachable!()
+    };
+    assert_eq!(
+        w.lines.iter().map(|p| p.text.as_str()).collect::<String>(),
+        "ABC"
+    );
+    let row = w.lines[0].table_row(500.).unwrap();
+    assert_eq!(row.columns[0].width, 80.);
+    assert_eq!(row.columns[1].width, 320.);
+    assert_eq!(w.lines[2].table_row(500.).unwrap().columns[0].width, 400.);
+    let layout = w.final_section.layout([595., 842.], [60.; 4]);
+    assert!(matches!(&layout.items(0)[0].content,PageContent::Text(s,_) if s=="Logo"));
+    assert_eq!(fs::read(&path)?, original);
+    Ok(())
+}

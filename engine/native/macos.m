@@ -1,6 +1,7 @@
 // Deliberately narrow C bridge. Objects crossing this interface are retained,
 // and strings/data returned to Rust are malloc copies owned by the caller.
 #import <AppKit/AppKit.h>
+#import <CoreText/CoreText.h>
 #import <objc/runtime.h>
 #import <PDFKit/PDFKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -304,20 +305,51 @@ void qb_picture(const uint8_t *data,size_t len,const float *rc){
         [im drawInRect:NSMakeRect(rc[0],rc[1],rc[2],rc[3]) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1. respectFlipped:YES hints:nil];
     }
 }
-float qb_text_width(const char *s,float size,int bold){
+// Keep measurement and PDF drawing on the same face. CoreText performs
+// glyph fallback for text outside a family's character set.
+int qb_font_available(const char *name) {
+    @autoreleasepool { return [NSFont fontWithName:str(name) size:12] != nil; }
+}
+static NSFont *qbFont(const char *family, CGFloat size, int flags) {
+    if (family) {
+        // Matching a family-only descriptor can return nil on a later call,
+        // making measurement and drawing use different fonts. Start with
+        // the named regular face and request only the traits it can supply.
+        NSFont *face=[NSFont fontWithName:str(family) size:size];
+        if (face) {
+            CTFontSymbolicTraits traits=((flags&1)?kCTFontTraitBold:0) | ((flags&2)?kCTFontTraitItalic:0);
+            if (traits) {
+                CTFontRef styled=CTFontCreateCopyWithSymbolicTraits((__bridge CTFontRef)face,size,NULL,traits,traits);
+                if (styled) return CFBridgingRelease(styled);
+            }
+            return face;
+        }
+    }
+    return [NSFont systemFontOfSize:size weight:(flags&1)?NSFontWeightSemibold:NSFontWeightRegular];
+}
+float qb_line_ratio(const char *family) {
     @autoreleasepool {
-        NSFont *font=[NSFont systemFontOfSize:size weight:bold?NSFontWeightSemibold:NSFontWeightRegular];
+        NSFont *font=qbFont(family,256,0);
+        return (font.ascender-font.descender+font.leading)/font.pointSize;
+    }
+}
+float qb_text_width(const char *s,float size,int flags,const char *family){
+    @autoreleasepool {
+        NSFont *font=qbFont(family,size,flags);
         return [str(s) sizeWithAttributes:@{NSFontAttributeName:font}].width;
     }
 }
-float qb_text(const char *s,const float *rc,uint32_t color,float size,int flags,int align,int draw){
+float qb_text(const char *s,const float *rc,uint32_t color,float size,int flags,int align,int draw,const char *family,float baseline){
     @autoreleasepool {
-        NSFont *font=[NSFont systemFontOfSize:size weight:(flags&1)?NSFontWeightSemibold:NSFontWeightRegular];
+        NSFont *font=qbFont(family,size,flags);
         NSMutableParagraphStyle *p=[NSMutableParagraphStyle new];
         p.alignment=align==1?NSTextAlignmentCenter:align==2?NSTextAlignmentRight:NSTextAlignmentLeft;
         p.lineSpacing=size*0.18;
+        BOOL synthItalic=(flags&2) && !(font.fontDescriptor.symbolicTraits & NSFontItalicTrait);
+        BOOL synthBold=family && (flags&1) && !(font.fontDescriptor.symbolicTraits & NSFontBoldTrait);
         NSDictionary *attrs=@{NSFontAttributeName:font,NSForegroundColorAttributeName:rgb(color),NSParagraphStyleAttributeName:p,
-            NSObliquenessAttributeName:@((flags&2)?0.18:0.),NSUnderlineStyleAttributeName:@((flags&4)?1:0)};
+            NSStrokeWidthAttributeName:@(synthBold?-2.25:0.),
+            NSObliquenessAttributeName:@(synthItalic?0.18:0.),NSUnderlineStyleAttributeName:@((flags&4)?1:0)};
         NSString *text=str(s);
         NSStringDrawingOptions opts=NSStringDrawingUsesLineFragmentOrigin|NSStringDrawingUsesFontLeading;
         if(draw) {
@@ -327,7 +359,8 @@ float qb_text(const char *s,const float *rc,uint32_t color,float size,int flags,
                 // The document paginator already placed this single line.
                 CGFloat w=[text sizeWithAttributes:attrs].width;
                 CGFloat dx=align==1?(r.size.width-w)/2:align==2?r.size.width-w:0;
-                [text drawAtPoint:NSMakePoint(r.origin.x+dx,r.origin.y) withAttributes:attrs];
+                CGFloat dy=baseline>=0?baseline-round(font.ascender):0;
+                [text drawAtPoint:NSMakePoint(r.origin.x+dx,r.origin.y+dy) withAttributes:attrs];
             } else [text drawWithRect:r options:opts attributes:attrs];
             [NSGraphicsContext restoreGraphicsState];
             return 0;

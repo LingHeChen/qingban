@@ -2,10 +2,13 @@
 //! a fast-saved document can contain stale/deleted text elsewhere.
 mod floating;
 mod format;
+mod stories;
+mod table;
 use super::*;
 use crate::Picture;
 use crate::office::{TYPES, add_rel, add_type, word::drawing};
 use format::{Props, Runs};
+use table::Table;
 
 fn pair<'a>(doc: &[u8], table: &'a [u8], index: usize) -> Result<&'a [u8]> {
     ensure!(word(doc, 152)? > index, "Word 文档索引不完整");
@@ -24,7 +27,7 @@ struct Paragraph {
     xml: String,
 }
 impl Paragraph {
-    fn flush(&mut self) {
+    fn flush(&mut self, fonts: &[String]) {
         if self.chars.is_empty() {
             return;
         }
@@ -35,83 +38,31 @@ impl Paragraph {
             .replace('\n', r#"</w:t><w:br/><w:t xml:space="preserve">"#);
         self.xml.push_str(&format!(
             r#"<w:r>{}<w:t xml:space="preserve">{text}</w:t></w:r>"#,
-            self.style.run()
+            self.style.run(fonts)
         ));
     }
-    fn push(&mut self, c: u16, style: Props) {
+    fn push(&mut self, c: u16, style: Props, fonts: &[String]) {
         if self.style != style {
-            self.flush();
+            self.flush(fonts);
             self.style = style;
         }
         self.chars.push(c);
     }
-    fn finish(&mut self, style: Props) -> String {
-        self.flush();
-        let xml = format!("<w:p>{}{}</w:p>", style.paragraph(), self.xml);
+    fn finish(&mut self, style: Props, mark: Props, fonts: &[String]) -> String {
+        self.flush(fonts);
+        let xml = format!(
+            "<w:p>{}{}</w:p>",
+            style.paragraph(&mark.run(fonts)),
+            self.xml
+        );
         self.xml.clear();
         xml
     }
 }
 
-#[derive(Default)]
-struct Table {
-    rows: String,
-    cells: String,
-    paragraphs: String,
-    columns: usize,
-    current: usize,
-}
-impl Table {
-    fn cell(&mut self) {
-        self.cells.push_str("<w:tc>");
-        if self.paragraphs.is_empty() {
-            self.cells.push_str("<w:p/>");
-        }
-        self.cells.push_str(&self.paragraphs);
-        self.cells.push_str("</w:tc>");
-        self.paragraphs.clear();
-        self.current += 1;
-    }
-    fn row(&mut self) {
-        if !self.paragraphs.is_empty() {
-            self.cell();
-        }
-        if self.current > 0 {
-            self.rows.push_str("<w:tr>");
-            self.rows.push_str(&self.cells);
-            self.rows.push_str("</w:tr>");
-            self.columns = self.columns.max(self.current);
-            self.cells.clear();
-            self.current = 0;
-        }
-    }
-    fn flush(&mut self, xml: &mut String) {
-        self.row();
-        if self.columns == 0 {
-            return;
-        }
-        xml.push_str(r#"<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>"#);
-        for tag in ["top", "left", "bottom", "right", "insideH", "insideV"] {
-            xml.push_str(&format!(
-                r#"<w:{tag} w:val="single" w:sz="4" w:color="BFC8CE"/>"#
-            ));
-        }
-        xml.push_str("</w:tblBorders></w:tblPr><w:tblGrid>");
-        for _ in 0..self.columns {
-            xml.push_str(&format!(
-                r#"<w:gridCol w:w="{}"/>"#,
-                9000 / self.columns.max(1)
-            ));
-        }
-        xml.push_str("</w:tblGrid>");
-        xml.push_str(&self.rows);
-        xml.push_str("</w:tbl>");
-        self.rows.clear();
-        self.columns = 0;
-    }
-}
-
-struct Writer {
+struct Writer<'a> {
+    styles: &'a format::Styles,
+    row: Option<table::RowSpec>,
     xml: String,
     table: Table,
     line: Paragraph,
@@ -125,9 +76,11 @@ struct Writer {
     image_bytes: usize,
     paragraphs: usize,
 }
-impl Writer {
-    fn new(pkg: &Package) -> Result<Self> {
+impl<'a> Writer<'a> {
+    fn new(pkg: &Package, styles: &'a format::Styles) -> Result<Self> {
         Ok(Self {
+            styles,
+            row: None,
             xml: String::new(),
             table: Table::default(),
             line: Paragraph::default(),
@@ -143,12 +96,7 @@ impl Writer {
         })
     }
     fn size(&self) -> usize {
-        self.xml.len()
-            + self.table.rows.len()
-            + self.table.cells.len()
-            + self.table.paragraphs.len()
-            + self.line.xml.len()
-            + self.line.chars.len() * 2
+        self.xml.len() + self.table.size() + self.line.xml.len() + self.line.chars.len() * 2
     }
     fn picture(&mut self, data: &[u8], style: Props) -> Result<()> {
         let p = style.picture.context("缺少图片位置")?;
@@ -190,24 +138,26 @@ impl Writer {
         )?;
         self.changes
             .insert(format!("word/{file}"), image.bytes.to_vec());
-        self.line.flush();
+        self.line.flush(&self.styles.fonts);
         self.line.xml.push_str(&drawing(&image, id));
         Ok(())
     }
-    fn finish_line(&mut self, style: Props, cell: bool) -> Result<()> {
+    fn finish_line(&mut self, style: Props, mark: Props, cell: bool) -> Result<()> {
         self.paragraphs += 1;
         ensure!(self.paragraphs <= 200_000, "文档段落过多");
         if cell && style.row_end {
-            self.table.row();
+            self.table.row(self.row.take().unwrap_or_default());
             self.line = Paragraph::default();
         } else if cell || style.in_table {
-            self.table.paragraphs.push_str(&self.line.finish(style));
+            self.table
+                .push(&self.line.finish(style, mark, &self.styles.fonts));
             if cell {
                 self.table.cell();
             }
         } else {
             self.table.flush(&mut self.xml);
-            self.xml.push_str(&self.line.finish(style));
+            self.xml
+                .push_str(&self.line.finish(style, mark, &self.styles.fonts));
         }
         Ok(())
     }
@@ -240,7 +190,7 @@ impl Writer {
                 }
             }
             _ if self.instructions != 0 => {}
-            7 | 13 => self.finish_line(para, c == 7)?,
+            7 | 13 => self.finish_line(para, style, c == 7)?,
             _ if style.hidden => {}
             1 => {
                 if self.picture(data, style).is_err() {
@@ -255,29 +205,33 @@ impl Writer {
                     reader.warn("部分浮动对象未导入")
                 }
             }
-            9 => self.line.push(9, style),
-            11 | 14 => self.line.push(10, style),
+            9 => self.line.push(9, style, &self.styles.fonts),
+            11 | 14 => self.line.push(10, style, &self.styles.fonts),
             12 => {
-                self.line.flush();
+                self.line.flush(&self.styles.fonts);
                 self.line
                     .xml
                     .push_str(r#"<w:r><w:br w:type="page"/></w:r>"#);
             }
-            30 => self.line.push(0x2011, style),
-            31 => self.line.push(0xad, style),
-            32.. => self.line.push(c, style),
+            30 => self.line.push(0x2011, style, &self.styles.fonts),
+            31 => self.line.push(0xad, style, &self.styles.fonts),
+            32.. => self.line.push(c, style, &self.styles.fonts),
             _ => {}
         }
         Ok(())
     }
-    fn finish(mut self, pkg: Package, section: &str) -> Result<Vec<u8>> {
+    fn flush_story(&mut self) -> Result<()> {
+        ensure!(self.fields.is_empty(), "Word 域数据不完整");
         if !self.line.chars.is_empty() || !self.line.xml.is_empty() {
-            self.finish_line(Props::default(), false)?;
+            self.finish_line(Props::default(), Props::default(), false)?;
         }
         self.table.flush(&mut self.xml);
         if self.xml.is_empty() {
             self.xml.push_str("<w:p/>");
         }
+        Ok(())
+    }
+    fn finish(mut self, pkg: Package, section: &str) -> Result<Vec<u8>> {
         let mut xml = pkg.xml("word/document.xml")?;
         let start = xml.find("<w:body>").context("缺少正文模板")? + "<w:body>".len();
         let end = xml
@@ -291,7 +245,8 @@ impl Writer {
         xml.replace_range(start..end, &self.xml);
         self.changes
             .insert("word/document.xml".into(), xml.into_bytes());
-        if self.images > 0 {
+        self.styles.defaults(&pkg, &mut self.changes)?;
+        if self.images > 0 || section.contains("Reference") {
             self.changes.insert(
                 "word/_rels/document.xml.rels".into(),
                 self.rels.into_bytes(),
@@ -360,7 +315,7 @@ pub(super) fn convert(reader: &mut Reader<'_>) -> Result<Vec<u8>> {
     })?;
     let len = dword(&doc, 76)?;
     ensure!(len <= 16 * 1024 * 1024, "Word 正文超过 1600 万字");
-    let parts = pieces(&doc, &table, len)?;
+    let main = pieces(&doc, &table, len)?;
     let chars = Runs::load(&doc, &table, false, reader)?;
     let paras = Runs::load(&doc, &table, true, reader)?;
     let data = if reader.ole.is_stream("Data") {
@@ -368,50 +323,28 @@ pub(super) fn convert(reader: &mut Reader<'_>) -> Result<Vec<u8>> {
     } else {
         Vec::new()
     };
-    let section = format::section(&doc, &table, reader)?;
-    if [80, 84, 92, 96, 100, 104]
+    let mut section = format::section(&doc, &table, reader)?;
+    if [80, 92, 96, 100, 104]
         .iter()
         .any(|&p| dword(&doc, p).unwrap_or(0) != 0)
     {
-        reader.warn("页眉页脚、注释或文本框等附属内容未导入");
+        reader.warn("注释、脚注或文本框等附属内容未导入");
     }
     let pkg = Package::new(Kind::Word.template().to_vec())?;
-    let mut writer = Writer::new(&pkg)?;
+    let styles = format::Styles::read(&doc, &table);
+    let mut writer = Writer::new(&pkg, &styles)?;
+    let stories = stories::Stories {
+        doc: &doc,
+        table: &table,
+        data: &data,
+        chars,
+        paras,
+    };
     writer.floating = floating::read(&doc, &table).unwrap_or_else(|_| {
         reader.warn("部分浮动对象未导入");
         Default::default()
     });
-    let mut counter = 0;
-    for (offset, count, single) in parts {
-        let width = if single { 1 } else { 2 };
-        let text = slice(&doc, offset, count * width)?;
-        for (i, bytes) in text.chunks_exact(width).enumerate() {
-            if counter % 1024 == 0 {
-                reader.progress.report(10 + 70 * counter / len.max(1))?;
-                ensure!(writer.size() <= 64 * 1024 * 1024, "正文格式展开后过大");
-            }
-            counter += 1;
-            let pos = offset + i * width;
-            let c = if !single {
-                u16::from_le_bytes([bytes[0], bytes[1]])
-            } else if (128..160).contains(&bytes[0]) {
-                encoding_rs::WINDOWS_1252
-                    .decode_without_bom_handling(bytes)
-                    .0
-                    .encode_utf16()
-                    .next()
-                    .unwrap_or(0xfffd)
-            } else {
-                bytes[0] as u16
-            };
-            let para = if matches!(c, 7 | 13) {
-                paras.at(pos)
-            } else {
-                Props::default()
-            };
-            writer.unit(c, counter - 1, chars.at(pos), para, &data, reader)?;
-        }
-    }
-    ensure!(writer.fields.is_empty(), "Word 域数据不完整");
+    stories.write(&main, 0..len, &mut writer, reader)?;
+    stories.headers(&pkg, &mut writer, &mut section, reader)?;
     writer.finish(pkg, &section)
 }

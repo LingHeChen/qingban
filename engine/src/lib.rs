@@ -251,6 +251,8 @@ pub enum Align {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Style {
+    /// Resolved family for runs with an explicit, known Office font.
+    pub font: Option<&'static str>,
     pub size: f32,
     pub bold: bool,
     pub italic: bool,
@@ -261,6 +263,7 @@ pub struct Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
+            font: None,
             size: 12.,
             bold: false,
             italic: false,

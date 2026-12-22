@@ -169,12 +169,12 @@ pub(super) fn selection(
     if range.is_empty() {
         return;
     }
-    let first = layout
-        .rows
-        .partition_point(|r| r.end() < range.start || origin.y + r.y + r.height < brush.clip.top());
-    for row in &layout.rows[first..] {
-        if row.start() >= range.end || origin.y + row.y > brush.clip.bottom() {
+    for row in layout.visible_rows(brush.clip.top() - origin.y, brush.clip.bottom() - origin.y) {
+        if row.start() >= range.end {
             break;
+        }
+        if row.end() < range.start {
+            continue;
         }
         let x = row.x_for(range.start);
         let right = row.x_for(range.end) + if row.end() < range.end { 3. } else { 0. };

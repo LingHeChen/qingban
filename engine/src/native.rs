@@ -40,7 +40,9 @@ unsafe extern "C" {
     fn qb_finish(w: Ptr, len: *mut usize) -> Ptr;
     fn qb_geom(kind: i32, rc: *const f32, color: u32);
     fn qb_picture(data: *const u8, len: usize, rc: *const f32);
-    fn qb_text_width(text: *const c_char, size: f32, bold: i32) -> f32;
+    fn qb_font_available(name: *const c_char) -> i32;
+    fn qb_line_ratio(family: *const c_char) -> f32;
+    fn qb_text_width(text: *const c_char, size: f32, flags: i32, family: *const c_char) -> f32;
     fn qb_text(
         text: *const c_char,
         rc: *const f32,
@@ -49,7 +51,15 @@ unsafe extern "C" {
         flags: i32,
         align: i32,
         draw: i32,
+        family: *const c_char,
+        baseline: f32,
     ) -> f32;
+}
+pub(crate) fn line_ratio(name: &str) -> f32 {
+    unsafe { qb_line_ratio(c(name).as_ptr()) }.clamp(1., 2.)
+}
+pub(crate) fn font_available(name: &str) -> bool {
+    unsafe { qb_font_available(c(name).as_ptr()) != 0 }
 }
 struct Handle(Ptr);
 impl Drop for Handle {
@@ -294,21 +304,33 @@ impl Writer {
         unsafe { qb_picture(bytes.as_ptr(), bytes.len(), r.as_ptr()) }
     }
     pub fn advance(&self, text: &str, style: Style) -> f32 {
-        unsafe { qb_text_width(c(text).as_ptr(), style.size, style.bold as i32) }
+        let font = style.font.map(c);
+        unsafe {
+            qb_text_width(
+                c(text).as_ptr(),
+                style.size,
+                style.bold as i32 + 2 * style.italic as i32,
+                font.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            )
+        }
     }
     pub fn line(&mut self, text: &str, r: [f32; 4], style: Style) {
-        self.draw_text(text, r, style, 2);
+        self.line_at(text, r, style, None);
+    }
+    pub fn line_at(&mut self, text: &str, r: [f32; 4], style: Style, baseline: Option<f32>) {
+        self.draw_text(text, r, style, 2, baseline);
     }
     pub fn text(&self, s: &str, r: [f32; 4], st: Style, draw: bool) -> f32 {
-        self.draw_text(s, r, st, draw as i32)
+        self.draw_text(s, r, st, draw as i32, None)
     }
-    fn draw_text(&self, s: &str, r: [f32; 4], st: Style, draw: i32) -> f32 {
+    fn draw_text(&self, s: &str, r: [f32; 4], st: Style, draw: i32, baseline: Option<f32>) -> f32 {
         let flags = st.bold as i32 + 2 * st.italic as i32 + 4 * st.underline as i32;
         let align = match st.align {
             Align::Left => 0,
             Align::Center => 1,
             Align::Right => 2,
         };
+        let font = st.font.map(c);
         unsafe {
             qb_text(
                 c(s).as_ptr(),
@@ -318,6 +340,8 @@ impl Writer {
                 flags,
                 align,
                 draw,
+                font.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                baseline.unwrap_or(-1.),
             )
         }
     }

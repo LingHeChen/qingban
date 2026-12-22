@@ -24,6 +24,7 @@ fn main() {
         .compile("qingban_macos");
     for framework in [
         "AppKit",
+        "CoreText",
         "PDFKit",
         "CoreGraphics",
         "Foundation",

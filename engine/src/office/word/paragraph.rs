@@ -5,89 +5,19 @@ pub enum List {
     Bullet,
     Number,
 }
-const NUMBERING: &str = "word/numbering.xml";
+pub(super) const NUMBERING: &str = "word/numbering.xml";
 const CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
-pub(super) fn read_lists(pkg: &Package) -> HashMap<u32, List> {
-    let mut lists = HashMap::new();
-    if let Ok(text) = pkg.xml(NUMBERING)
-        && let Ok(doc) = Document::parse(&text)
-    {
-        let mut types = HashMap::new();
-        for a in doc
-            .root_element()
-            .children()
-            .filter(|&n| tag(n, "abstractNum"))
-        {
-            if let Some(id) = attr(a, "abstractNumId")
-                && let Some(fmt) = desc(a, "numFmt").and_then(|n| attr(n, "val"))
-            {
-                match fmt {
-                    "bullet" => {
-                        types.insert(id, List::Bullet);
-                    }
-                    "decimal" | "decimalZero" => {
-                        types.insert(id, List::Number);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        for n in doc.root_element().children().filter(|&n| tag(n, "num")) {
-            if let Some(id) = attr(n, "numId").and_then(|s| s.parse().ok())
-                && let Some(k) = child(n, "abstractNumId")
-                    .and_then(|n| attr(n, "val"))
-                    .and_then(|a| types.get(a))
-            {
-                lists.insert(id, *k);
-            }
-        }
-    }
-    lists
-}
 impl Paragraph {
-    pub(super) fn read_paragraph_props(&mut self, pr: Node, lists: &HashMap<u32, List>) {
-        if let Some(n) = child(pr, "numPr")
-            .and_then(|n| child(n, "numId"))
-            .and_then(|n| attr(n, "val"))
-            .and_then(|s| s.parse().ok())
-        {
-            self.list = lists.get(&n).copied();
-            self.list_id = Some(n);
-        }
-        if let Some(ind) = child(pr, "ind") {
-            let left = number(ind, "left")
-                .or_else(|| number(ind, "start"))
-                .unwrap_or(0.);
-            let hanging = if self.list.is_some() {
-                number(ind, "hanging").unwrap_or(0.)
-            } else {
-                0.
-            };
-            self.indent = ((left - hanging) / 20.).clamp(0., 280.);
-        }
-        if let Some(sp) = child(pr, "spacing")
-            && matches!(attr(sp, "lineRule"), None | Some("auto"))
-            && let Some(line) = number(sp, "line")
-        {
-            self.line_spacing = (line / 240.).clamp(1., 3.);
-        }
-    }
     pub(super) fn paragraph_changed(&self, old: &Self) -> bool {
         self.style.align != old.style.align
             || self.indent != old.indent
             || self.before != old.before
             || self.after != old.after
             || self.line_spacing != old.line_spacing
+            || self.metrics.line != old.metrics.line
             || self.list != old.list
             || self.page_break != old.page_break
-    }
-    pub fn inset(&self) -> f32 {
-        if self.cell.is_some() {
-            0.
-        } else {
-            self.indent + if self.list.is_some() { 20. } else { 0. }
-        }
     }
     pub fn marker(&self, index: usize) -> String {
         match self.list {
@@ -104,13 +34,18 @@ pub(super) fn paragraph_props(
     id: Option<u32>,
 ) -> String {
     let align = match p.style.align {
+        Align::Left if p.justified() => "both",
         Align::Left => "left",
         Align::Right => "right",
         Align::Center => "center",
     };
+    let align_changed = orig.is_none_or(|o| o.style.align != p.style.align);
     let list_changed = orig.is_none_or(|o| p.list != o.list);
     let spacing = orig.is_none_or(|o| {
-        o.line_spacing != p.line_spacing || o.before != p.before || o.after != p.after
+        o.line_spacing != p.line_spacing
+            || o.metrics.line != p.metrics.line
+            || o.before != p.before
+            || o.after != p.after
     });
     let indent = orig.is_none_or(|o| o.indent != p.indent || list_changed);
     let page = orig.is_none_or(|o| o.page_break != p.page_break);
@@ -118,7 +53,8 @@ pub(super) fn paragraph_props(
     if let Some(pr) = old {
         for c in pr.children().filter(Node::is_element) {
             let order = match c.tag_name().name() {
-                "jc" => continue,
+                "jc" if align_changed => continue,
+                "jc" => 7,
                 "numPr" if list_changed => continue,
                 "spacing" if spacing => continue,
                 "ind" if indent => continue,
@@ -135,37 +71,71 @@ pub(super) fn paragraph_props(
             kept.push((order, raw(c).into()));
         }
     }
-    if page && p.page_break {
-        kept.push((2, "<w:pageBreakBefore/>".into()));
-    }
-    if list_changed && let Some(id) = id {
+    if page && (p.page_break || orig.is_some()) {
         kept.push((
-            3,
-            format!(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{id}"/></w:numPr>"#),
+            2,
+            format!(r#"<w:pageBreakBefore w:val="{}"/>"#, p.page_break as u8),
         ));
     }
+    if list_changed {
+        if let Some(id) = id {
+            let level = p.list_reference().map_or(0, |r| r.index);
+            kept.push((
+                3,
+                format!(r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{id}"/></w:numPr>"#),
+            ));
+        } else if orig.is_some_and(|o| o.list.is_some()) {
+            // Explicitly cancel numbering inherited from a paragraph style.
+            kept.push((3, r#"<w:numPr><w:numId w:val="0"/></w:numPr>"#.into()));
+        }
+    }
     if spacing {
+        let (line, rule) = match p.metrics.line {
+            Some((h, true)) => (h * 20., "exact"),
+            Some((h, false)) => (h * 20., "atLeast"),
+            None => (p.line_spacing * 240., "auto"),
+        };
         kept.push((
             5,
             format!(
-                r#"<w:spacing w:before="{}" w:after="{}" w:line="{}" w:lineRule="auto"/>"#,
+                r#"<w:spacing w:before="{}" w:after="{}" w:line="{}" w:lineRule="{rule}"/>"#,
                 (p.before * 20.).round(),
                 (p.after * 20.).round(),
-                (p.line_spacing * 240.).round()
+                line.round()
             ),
         ));
     }
-    if indent && (p.indent > 0. || p.list.is_some() || old.is_some()) {
-        let hanging = if p.list.is_some() { 400 } else { 0 };
+    if indent
+        && (p.inset() != 0. || p.first_indent() != 0. || p.right_indent() != 0. || old.is_some())
+    {
+        let (key, amount) = if p.list.is_some() {
+            ("hanging", (p.inset() - p.indent) * 20.)
+        } else if let Some(n) = p.metrics.first_chars {
+            (
+                if n < 0. {
+                    "hangingChars"
+                } else {
+                    "firstLineChars"
+                },
+                n.abs() * 100.,
+            )
+        } else {
+            let n = p.first_indent();
+            (if n < 0. { "hanging" } else { "firstLine" }, n.abs() * 20.)
+        };
         kept.push((
             6,
             format!(
-                r#"<w:ind w:left="{}" w:hanging="{hanging}"/>"#,
-                (p.indent * 20.).round() as i32 + hanging
+                r#"<w:ind w:left="{}" w:right="{}" w:{key}="{}"/>"#,
+                (p.inset() * 20.).round(),
+                (p.right_indent() * 20.).round(),
+                amount.round()
             ),
         ));
     }
-    kept.push((7, format!(r#"<w:jc w:val="{align}"/>"#)));
+    if align_changed {
+        kept.push((7, format!(r#"<w:jc w:val="{align}"/>"#)));
+    }
     kept.sort_by_key(|v| v.0);
     let xml: String = kept.into_iter().map(|v| v.1).collect();
     format!("<w:pPr>{xml}</w:pPr>")
@@ -223,8 +193,13 @@ pub(super) fn prepare_lists(
             prev = None;
             continue;
         };
+        if let Some(r) = line.list_reference() {
+            ids[idx] = Some(r.id);
+            prev = Some((kind, r.id));
+            continue;
+        }
         if !changed(line) {
-            prev = line.list_id.map(|id| (kind, id));
+            prev = None;
             continue;
         }
         if let Some((k, id)) = prev

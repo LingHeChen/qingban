@@ -19,10 +19,15 @@ pub(super) struct Props {
     before: Option<usize>,
     after: Option<usize>,
     first: Option<i16>,
+    font: Option<u16>,
+    line: Option<(i16, bool)>,
+    border: Option<(u8, u8)>,
+    snap: Option<bool>,
+    pub style_id: u16,
 }
 
 impl Props {
-    pub fn paragraph(&self) -> String {
+    pub fn paragraph(&self, mark: &str) -> String {
         let mut xml = String::new();
         if let Some(n) = self.heading {
             xml.push_str(&format!(r#"<w:pStyle w:val="Heading{n}"/>"#));
@@ -30,9 +35,26 @@ impl Props {
         if self.before_break {
             xml.push_str("<w:pageBreakBefore/>");
         }
-        if self.before.is_some() || self.after.is_some() {
+        if let Some((size, space)) = self.border {
+            xml.push_str(&format!(r#"<w:pBdr><w:bottom w:val="single" w:sz="{size}" w:space="{space}" w:color="000000"/></w:pBdr>"#));
+        }
+        if self.snap == Some(false) {
+            xml.push_str(r#"<w:snapToGrid w:val="0"/>"#);
+        }
+        if self.before.is_some() || self.after.is_some() || self.line.is_some() {
+            let mut line = String::new();
+            if let Some((height, multiple)) = self.line {
+                let rule = if multiple {
+                    "auto"
+                } else if height < 0 {
+                    "exact"
+                } else {
+                    "atLeast"
+                };
+                line = format!(r#" w:line="{}" w:lineRule="{rule}""#, height.unsigned_abs());
+            }
             xml.push_str(&format!(
-                r#"<w:spacing w:before="{}" w:after="{}"/>"#,
+                r#"<w:spacing w:before="{}" w:after="{}"{line}/>"#,
                 self.before.unwrap_or(0),
                 self.after.unwrap_or(0)
             ));
@@ -44,14 +66,27 @@ impl Props {
         if let Some(a) = self.align {
             xml.push_str(&format!(r#"<w:jc w:val="{a}"/>"#));
         }
+        // The end-of-paragraph character has its own CHPX. It controls the
+        // line box and the initial typing style even in empty table cells.
+        xml.push_str(mark);
         if xml.is_empty() {
             xml
         } else {
             format!("<w:pPr>{xml}</w:pPr>")
         }
     }
-    pub fn run(&self) -> String {
+    pub fn run(&self, fonts: &[String]) -> String {
         let mut xml = String::new();
+        if let Some(name) = self
+            .font
+            .and_then(|id| fonts.get(id as usize))
+            .filter(|f| !f.is_empty())
+        {
+            let name = esc(name);
+            xml.push_str(&format!(
+                r#"<w:rFonts w:ascii="{name}" w:hAnsi="{name}" w:eastAsia="{name}"/>"#
+            ));
+        }
         for (tag, value) in [("b", self.bold), ("i", self.italic)] {
             if let Some(v) = value {
                 xml.push_str(&format!(r#"<w:{tag} w:val="{}"/>"#, u8::from(v)));
@@ -79,6 +114,7 @@ impl Props {
         let mut prop = Self::default();
         if para {
             let style = word(b, 0)? & 0x0fff;
+            prop.style_id = style as u16;
             if (1..=9).contains(&style) {
                 prop.heading = Some(style);
             }
@@ -103,6 +139,15 @@ impl Props {
                     })
                 }
                 0x2407 => prop.before_break = flag()?,
+                0x2447 => prop.snap = Some(flag()?),
+                0x6412 => prop.line = Some((word(op, 0)? as i16, word(op, 2)? != 0)),
+                0x4a50 => prop.font = Some(word(op, 0)? as u16),
+                0x6426 if op[1] != 0 && op[1] != 255 => {
+                    prop.border = Some((op[0].clamp(2, 96), op[3] & 31))
+                }
+                0xc650 if op.len() >= 8 && op[5] != 0 && op[5] != 255 => {
+                    prop.border = Some((op[4].clamp(2, 96), op[6] & 31))
+                }
                 0xa413 => prop.before = Some(word(op, 0)?),
                 0xa414 => prop.after = Some(word(op, 0)?),
                 0x8411 | 0x8460 => prop.first = Some(word(op, 0)? as i16),
@@ -118,7 +163,10 @@ impl Props {
 }
 
 // sprm.spra determines the operand width, with a two-byte size on TDefTable.
-fn sprms(mut data: &[u8], mut handle: impl FnMut(usize, &[u8]) -> Result<()>) -> Result<()> {
+pub(super) fn sprms(
+    mut data: &[u8],
+    mut handle: impl FnMut(usize, &[u8]) -> Result<()>,
+) -> Result<()> {
     while data.len() >= 2 {
         let code = word(data, 0)?;
         data = &data[2..];
@@ -145,8 +193,18 @@ fn sprms(mut data: &[u8], mut handle: impl FnMut(usize, &[u8]) -> Result<()>) ->
 }
 
 #[derive(Default)]
-pub(super) struct Runs(Vec<(usize, usize, Props)>);
+pub(super) struct Runs(
+    Vec<(usize, usize, Props)>,
+    std::collections::HashMap<usize, table::RowSpec>,
+);
 impl Runs {
+    pub fn row(&self, offset: usize) -> table::RowSpec {
+        self.0
+            .get(self.0.partition_point(|&(_, end, _)| end <= offset))
+            .and_then(|r| self.1.get(&r.0))
+            .cloned()
+            .unwrap_or_default()
+    }
     pub fn at(&self, offset: usize) -> Props {
         self.0
             .get(self.0.partition_point(|&(_, end, _)| end <= offset))
@@ -157,8 +215,9 @@ impl Runs {
     pub fn load(doc: &[u8], table: &[u8], para: bool, reader: &mut Reader<'_>) -> Result<Self> {
         let b = pair(doc, table, if para { 13 } else { 12 })?;
         let mut runs = Vec::new();
+        let mut rows = std::collections::HashMap::new();
         if b.is_empty() {
-            return Ok(Self(runs));
+            return Ok(Self(runs, rows));
         }
         ensure!(b.len() >= 4 && b.len() % 8 == 4, "文档格式索引无效");
         let count = b.len() / 8;
@@ -189,11 +248,18 @@ impl Runs {
                     continue;
                 };
                 ensure!(runs.len() < 500_000, "文档格式段过多");
+                if para && style.row_end {
+                    if let Ok(row) = table::RowSpec::read(&props[2..]) {
+                        rows.insert(start, row);
+                    } else {
+                        reader.warn("部分表格使用默认列宽");
+                    }
+                }
                 runs.push((start, end, style));
             }
         }
         runs.sort_unstable_by_key(|r| r.1);
-        Ok(Self(runs))
+        Ok(Self(runs, rows))
     }
 }
 
@@ -211,7 +277,7 @@ pub(super) fn section(doc: &[u8], table: &[u8], reader: &mut Reader<'_>) -> Resu
         return Ok(String::new());
     }
     let b = slice(doc, offset + 2, word(doc, offset)?)?;
-    let mut values = [11906, 16838, 1440, 1440, 1440, 1440];
+    let mut values = [11906, 16838, 1440, 1440, 1440, 1440, 720, 720, 0, 0, 0];
     sprms(b, |code, op| {
         let index = match code {
             0xb01f => 0,
@@ -220,17 +286,130 @@ pub(super) fn section(doc: &[u8], table: &[u8], reader: &mut Reader<'_>) -> Resu
             0xb022 => 3,
             0x9023 => 4,
             0x9024 => 5,
+            0xb017 => 6,
+            0xb018 => 7,
+            0x9031 => 8,
+            0x5032 => 9,
+            0x300a => {
+                values[10] = byte(op, 0)? as usize;
+                return Ok(());
+            }
             _ => return Ok(()),
         };
         values[index] = word(op, 0)?;
-        if index >= 4 {
+        if matches!(index, 4 | 5) {
             values[index] = (values[index] as i16).unsigned_abs() as usize;
         }
         Ok(())
     })?;
-    let [w, h, l, r, t, b] = values;
+    let [w, h, l, r, t, b, header, footer, pitch, mode, first] = values;
+    let grid = match mode {
+        1 => "linesAndChars",
+        2 => "lines",
+        3 => "snapToChars",
+        _ => "default",
+    };
+    let grid = if mode != 0 && pitch > 0 {
+        format!(r#"<w:docGrid w:type="{grid}" w:linePitch="{pitch}"/>"#)
+    } else {
+        String::new()
+    };
+    let title = if first != 0 { "<w:titlePg/>" } else { "" };
     let orientation = if w > h { "landscape" } else { "portrait" };
     Ok(format!(
-        r#"<w:sectPr><w:pgSz w:w="{w}" w:h="{h}" w:orient="{orientation}"/><w:pgMar w:top="{t}" w:bottom="{b}" w:left="{l}" w:right="{r}" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#
+        r#"<w:sectPr><w:pgSz w:w="{w}" w:h="{h}" w:orient="{orientation}"/><w:pgMar w:top="{t}" w:bottom="{b}" w:left="{l}" w:right="{r}" w:header="{header}" w:footer="{footer}" w:gutter="0"/>{title}{grid}</w:sectPr>"#
     ))
+}
+
+/// Paragraph styles are stored in STSH, independently of direct formatting
+/// (PAPX/CHPX). Empty form lines in particular inherit the Normal point size.
+#[derive(Default)]
+pub(super) struct Styles {
+    styles: Vec<(Props, Props)>,
+    pub fonts: Vec<String>,
+}
+impl Styles {
+    pub fn read(doc: &[u8], table: &[u8]) -> Self {
+        Self {
+            styles: pair(doc, table, 1)
+                .and_then(Self::styles)
+                .unwrap_or_default(),
+            fonts: pair(doc, table, 15)
+                .and_then(Self::fonts)
+                .unwrap_or_default(),
+        }
+    }
+    fn fonts(data: &[u8]) -> Result<Vec<String>> {
+        let count = word(data, 0)?;
+        ensure!(count <= 8192, "字体过多");
+        let mut pos = 4;
+        let mut fonts = Vec::with_capacity(count);
+        for _ in 0..count {
+            let len = byte(data, pos)? as usize + 1;
+            let f = slice(data, pos, len)?;
+            let name = wide(f.get(40..).unwrap_or_default());
+            fonts.push(
+                name.split('\0')
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(64)
+                    .collect(),
+            );
+            pos += len;
+        }
+        Ok(fonts)
+    }
+    fn styles(data: &[u8]) -> Result<Vec<(Props, Props)>> {
+        let count = word(data, 2)?;
+        let fixed = word(data, 4)?;
+        ensure!(count <= 4096 && fixed >= 6, "样式表结构异常");
+        let mut pos = 2 + word(data, 0)?;
+        let mut out = vec![(Props::default(), Props::default()); count];
+        for style in &mut out {
+            let len = word(data, pos)?;
+            let std = slice(data, pos + 2, len)?;
+            pos += 2 + len;
+            if std.is_empty() || word(std, 2)? & 15 != 1 {
+                continue;
+            }
+            let p = fixed + 4 + word(std, fixed)? * 2;
+            let pap = word(std, p)?;
+            style.0 = Props::read(slice(std, p + 2, pap)?, true).unwrap_or_default();
+            if word(std, 4)? & 15 >= 2 {
+                let ch = p + 2 + pap.next_multiple_of(2);
+                style.1 =
+                    Props::read(slice(std, ch + 2, word(std, ch)?)?, false).unwrap_or_default();
+            }
+        }
+        Ok(out)
+    }
+    pub fn paragraph(&self, mut pr: Props) -> Props {
+        if let Some((default, _)) = self.styles.get(pr.style_id as usize) {
+            pr.border = pr.border.or(default.border);
+            pr.align = pr.align.or(default.align);
+            pr.line = pr.line.or(default.line);
+            pr.before = pr.before.or(default.before);
+            pr.after = pr.after.or(default.after);
+            pr.first = pr.first.or(default.first);
+            pr.snap = pr.snap.or(default.snap);
+        }
+        pr
+    }
+    pub fn defaults(&self, pkg: &Package, changes: &mut Changes) -> Result<()> {
+        let Some((_, normal)) = self.styles.first() else {
+            return Ok(());
+        };
+        let mut xml = pkg.xml("word/styles.xml")?;
+        let doc = roxmltree::Document::parse(&xml)?;
+        let Some(defaults) = crate::office::child(doc.root_element(), "docDefaults") else {
+            return Ok(());
+        };
+        let r = normal.run(&self.fonts);
+        let defaults_range = defaults.range();
+        xml.replace_range(defaults_range,&format!(r#"<w:docDefaults><w:rPrDefault>{r}</w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0"/></w:pPr></w:pPrDefault></w:docDefaults>"#));
+        changes.insert("word/styles.xml".into(), xml.into_bytes());
+        Ok(())
+    }
 }
