@@ -21,12 +21,14 @@ impl LoadProgress {
     pub fn fraction(&self) -> f32 {
         self.percent.load(Relaxed) as f32 / 100.
     }
-    pub(super) fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         ensure!(!self.cancelled(), "已取消打开");
         Ok(())
     }
-    pub(super) fn report(&self, n: usize) -> Result<()> {
-        self.percent.store(n, Relaxed);
+    pub(crate) fn report(&self, n: usize) -> Result<()> {
+        // A BIFF workbook is converted before the ordinary directory scan.
+        // Its progress should not jump back when the XLSX loader takes over.
+        self.percent.fetch_max(n, Relaxed);
         self.check()
     }
 }

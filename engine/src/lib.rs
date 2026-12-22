@@ -131,8 +131,12 @@ impl Body {
         }
     }
     pub fn open(path: &Path) -> Result<Self> {
-        let kind =
-            Kind::from_path(path).context("支持 DOCX、PPTX、XLSX、PDF、Markdown 和 CSV 文件")?;
+        if office::legacy::target(path).is_some() {
+            let import = office::legacy::import(path, &Default::default())?;
+            return Self::read(import.kind, import.bytes);
+        }
+        let kind = Kind::from_path(path)
+            .context("支持 DOC、DOCX、PPT、PPTX、XLS、XLSX、PDF、Markdown 和 CSV 文件")?;
         if matches!(kind, Kind::Sheet | Kind::Csv) {
             return Ok(Self::Sheet(Book::open(path, &Default::default())?));
         }

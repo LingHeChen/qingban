@@ -18,7 +18,7 @@ use std::{
 
 const USAGE: &str = r#"轻办数据分析 · qingban-data
 
-  qingban-data inspect <文件.csv|文件.xlsx> [--sheet 表名或序号] [--header 行号]
+  qingban-data inspect <文件.csv|文件.xls|文件.xlsx> [--sheet 表名或序号] [--header 行号]
       [--encoding utf8|gbk] [--delimiter ','|';'|'|'|tab] [--preview 行数]
   qingban-data run <脚本.luau|-> --input 别名=文件 [--input 别名=文件 ...]
       [--output 新文件.csv] [--report 报表名] [--preview 行数] [--threads 线程数] [--repeat 次数]

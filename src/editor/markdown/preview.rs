@@ -441,7 +441,7 @@ fn follow(m: &mut State, v: &mut View, ui: &Pane, url: &str, cmd: &mut Command) 
     } else if url.starts_with("https://") || url.starts_with("http://") {
         ui.ctx().send(HostCommand::OpenLink(url.to_owned()));
     } else if let Some(path) = md::local_file(m.base.as_deref(), url)
-        && Kind::from_path(&path).is_some()
+        && (Kind::from_path(&path).is_some() || crate::editor::legacy::target(&path).is_some())
     {
         *cmd = Command::Path(path);
     } else {

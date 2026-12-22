@@ -1,4 +1,4 @@
-//! Parse workbooks off the event loop. Queueing multi-file opens keeps just one
+//! Parse workbooks and import binary Office files off the event loop. Queueing multi-file opens keeps just one
 //! decompressor active, and each pending save is committed by the UI thread.
 use super::*;
 use qingban::office::sheet::{Book, LoadProgress};
@@ -19,7 +19,22 @@ struct Opening {
     start: Instant,
     modified: Option<SystemTime>,
     progress: Arc<LoadProgress>,
-    task: JoinHandle<Result<Book>>,
+    task: JoinHandle<Result<Opened>>,
+}
+enum Opened {
+    Workbook(Book, String),
+    Document(legacy::Import),
+}
+fn read_file(path: &Path, progress: &LoadProgress) -> Result<Opened> {
+    if let Some(kind) = legacy::target(path) {
+        let import = legacy::import(path, progress)?;
+        if kind == Kind::Sheet {
+            let book = Book::read_bytes(import.bytes, progress)?;
+            return Ok(Opened::Workbook(book, import.warning));
+        }
+        return Ok(Opened::Document(import));
+    }
+    Ok(Opened::Workbook(Book::open(path, progress)?, String::new()))
 }
 struct Saving {
     path: PathBuf,
@@ -66,9 +81,9 @@ impl Jobs {
         let report = progress.clone();
         let wake = ctx.waker();
         let task = thread::Builder::new()
-            .name("xlsx-open".into())
+            .name("office-open".into())
             .spawn(move || {
-                let result = Book::open(&file, &report);
+                let result = read_file(&file, &report);
                 wake.request_repaint();
                 result
             })?;
@@ -178,7 +193,9 @@ impl Jobs {
                                 ui.painter(),
                                 icon.center(),
                                 25.,
-                                Kind::from_path(&load.path).unwrap_or(Kind::Sheet),
+                                legacy::target(&load.path)
+                                    .or_else(|| Kind::from_path(&load.path))
+                                    .unwrap_or(Kind::Sheet),
                             );
                             ui.add_space(5.);
                             ui.label(
@@ -193,6 +210,8 @@ impl Jobs {
                         let fraction = load.progress.fraction();
                         let note = if load.progress.cancelled() {
                             "正在取消…".into()
+                        } else if legacy::target(&load.path).is_some() {
+                            "正在以兼容模式打开…".into()
                         } else if !self.queue.is_empty() {
                             format!(
                                 "正在打开   {:.0}%      另有 {} 个文件等候",
@@ -211,7 +230,7 @@ impl Jobs {
 }
 fn finish<T>(task: JoinHandle<Result<T>>) -> Result<T> {
     task.join()
-        .map_err(|_| anyhow::anyhow!("处理工作簿时出现异常"))?
+        .map_err(|_| anyhow::anyhow!("处理文件时出现异常"))?
 }
 impl App {
     pub(super) fn poll_workbooks(&mut self, ctx: &CanvasContext) {
@@ -255,13 +274,23 @@ impl App {
             let r = self.io.read.take().unwrap();
             let result = finish(r.task);
             if !r.progress.cancelled() {
-                let book = result?;
+                let opened = result.with_context(|| format!("无法打开 {}", filename(&r.path)))?;
                 ensure!(
                     mtime(&r.path) == r.modified,
-                    "工作簿在打开期间发生变化，请重新打开"
+                    "文件在打开期间发生变化，请重新打开"
                 );
+                let (body, warning) = match opened {
+                    Opened::Workbook(book, warning) => (Body::Sheet(book), warning),
+                    Opened::Document(import) => {
+                        (Body::read(import.kind, import.bytes)?, import.warning)
+                    }
+                };
                 self.home.record(&r.path);
-                self.add(filename(&r.path), Some(r.path), Body::Sheet(book));
+                self.add(filename(&r.path), Some(r.path), body);
+                if !warning.is_empty() {
+                    self.say(format!("兼容模式 · {warning}"), false);
+                    self.tabs.last_mut().unwrap().import_warning = warning;
+                }
             }
             ctx.request_repaint();
         }
@@ -279,6 +308,101 @@ mod tests {
             app.process_workbooks(ctx)?;
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::yield_now();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compatibility_mode_keeps_the_original_until_save_as_succeeds() -> Result<()> {
+        let ctx = CanvasContext::default();
+        let mut app = App::new(&ctx);
+        let mut shell = crate::shell::Shell::new()?;
+        for (ext, kind) in [
+            ("doc", Kind::Word),
+            ("xls", Kind::Sheet),
+            ("ppt", Kind::Slides),
+        ] {
+            let root = tempfile::tempdir()?;
+            let original = root.path().join(format!("旧文件.{ext}"));
+            let bytes = std::fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("engine/tests/fixtures/legacy/mixed.{ext}")),
+            )?;
+            std::fs::write(&original, &bytes)?;
+            let sibling = original.with_extension(kind.ext());
+            std::fs::write(&sibling, b"existing copy")?;
+            app.open(original.clone())?;
+            app.open(original.clone())?;
+            finish_jobs(&mut app, &ctx)?;
+            assert_eq!(app.tabs.len(), 1);
+            assert_eq!(app.tabs[0].path.as_ref(), Some(&original.canonicalize()?));
+            assert_eq!(app.tabs[0].body.kind(), kind);
+            assert!(!app.tabs[0].dirty());
+            assert!(app.title().contains("兼容模式"));
+            assert_eq!(std::fs::read_dir(root.path())?.count(), 2);
+            app.current = None;
+            assert!(
+                app.model(920, 700)
+                    .files
+                    .iter()
+                    .any(|f| f.name == filename(&original))
+            );
+            app.current = Some(0);
+            let view = shell.present(app.model(920, 700))?;
+            let badge = view.find("compat.save").expect("compatible save button");
+            assert!(badge.label().contains(&ext.to_ascii_uppercase()));
+            assert!(badge.tip.contains(&kind.ext().to_ascii_uppercase()));
+            assert_eq!(shell.click("compat.save", "")?.0, "save_as");
+            let name = app.tabs[0].suggested_name();
+            assert_eq!(name, format!("旧文件 (2).{}", kind.ext()));
+            let tab = &mut app.tabs[0];
+            match &mut tab.body {
+                Body::Word(doc) => doc.lines[0].text = "文档编辑".into(),
+                Body::Sheet(book) => assert!(book.sheets[0].set((7, 0), "表格编辑".into())),
+                Body::Slides(deck) => deck.slides[0].shapes[0].text = "幻灯片编辑".into(),
+                _ => unreachable!(),
+            }
+            tab.view.edit();
+            tab.record();
+            assert!(tab.dirty());
+            // A cancelled Save or a failed save must not change the open document.
+            assert!(!app.save(0, false, None)?);
+            assert!(app.take_panel().is_some());
+            assert!(app.save_to(0, original.clone(), true, None).is_err());
+            let alias = root.path().join(format!("别名.{}", kind.ext()));
+            std::fs::hard_link(&original, &alias)?;
+            assert!(app.save_to(0, alias, true, None).is_err());
+            assert!(app.tabs[0].compatible() && app.tabs[0].dirty());
+            app.prompt = Some(Prompt::Close(0, false));
+            let close = shell.present(app.model(920, 700))?;
+            assert!(
+                close
+                    .find("dialog.save")
+                    .unwrap()
+                    .label()
+                    .contains("另存为")
+            );
+            app.prompt = None;
+            let out = root.path().join(name);
+            assert!(app.save_to(0, out.clone(), true, None)?);
+            assert!(!app.tabs[0].dirty());
+            assert_eq!(app.tabs[0].path.as_ref(), Some(&out));
+            assert!(!app.title().contains("兼容模式"));
+            assert!(
+                shell
+                    .present(app.model(920, 700))?
+                    .find("compat.save")
+                    .is_none()
+            );
+            assert_eq!(std::fs::read(&original)?, bytes);
+            assert_eq!(std::fs::read(&sibling)?, b"existing copy");
+            match Body::open(&out)? {
+                Body::Word(doc) => assert_eq!(doc.lines[0].text, "文档编辑"),
+                Body::Sheet(book) => assert_eq!(book.sheets[0].input((7, 0)), "表格编辑"),
+                Body::Slides(deck) => assert_eq!(deck.slides[0].shapes[0].text, "幻灯片编辑"),
+                _ => unreachable!(),
+            }
+            app.remove(0);
         }
         Ok(())
     }

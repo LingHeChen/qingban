@@ -214,6 +214,10 @@ jobs:
           test "${#files[@]}" = 6
           mkdir check
           cat > notes.md <<'EOF'
+          ## 兼容模式
+
+          支持直接打开 Word、Excel 和 PowerPoint 97–2003 的 `.doc`、`.xls`、`.ppt` 文件，无需安装其他办公软件。首次保存时另存为 DOCX、XLSX 或 PPTX，保留原件。暂不支持加密文件，宏不会导入。复杂排版、图表、动画及部分公式可能简化，请在对账或打印前核对。
+
           ## 安装轻办
 
           - **Apple 芯片 Mac** 需要 macOS 13 或更高版本。打开 DMG，把「轻办」拖入「应用程序」。应用和映像均已通过 Developer ID 签名和 Apple 公证。若已有同名应用且希望保留，请先给旧版改名或选择保留两者。

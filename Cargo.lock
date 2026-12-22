@@ -805,6 +805,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfb"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a347dcabdae9c31b0825fd6a8bed285ec9c2acb89c47827126d52fa4f59cece3"
+dependencies = [
+ "fnv",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4101,13 +4112,14 @@ checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
 
 [[package]]
 name = "qingban-engine"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "ahash",
  "anyhow",
  "blake3",
  "bytemuck",
  "cc",
+ "cfb",
  "crc32fast",
  "csv",
  "encoding_rs",
@@ -4135,7 +4147,7 @@ dependencies = [
 
 [[package]]
 name = "qingban-gpui"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",

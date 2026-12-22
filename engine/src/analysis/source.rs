@@ -52,6 +52,8 @@ pub struct Load {
     #[serde(skip_serializing_if = "Option::is_none")]
     sheet: Option<String>,
     pub rows: usize,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    import_warning: String,
     columns: usize,
     cached_formulas: usize,
     missing_formula_values: usize,
@@ -313,15 +315,17 @@ pub fn read(
         .and_then(|s| s.to_str())
         .unwrap_or_default();
     ensure!(
-        ext.eq_ignore_ascii_case("xlsx") || ext.eq_ignore_ascii_case("csv"),
-        "仅支持 .xlsx 和 .csv 文件"
+        ext.eq_ignore_ascii_case("xlsx")
+            || ext.eq_ignore_ascii_case("xls")
+            || ext.eq_ignore_ascii_case("csv"),
+        "仅支持 .xls、.xlsx 和 .csv 文件"
     );
     let cache = cache_dir
         .filter(|_| limit.is_none() && !spec.count_only)
         .map(|root| Cache::open(root, path, spec, ext))
         .transpose()?;
     info.cache = cache.as_ref().map(|_| CacheStats::default());
-    let imported = if ext.eq_ignore_ascii_case("xlsx") {
+    let imported = if !ext.eq_ignore_ascii_case("csv") {
         read_excel(path, spec, limit, &mut info, cache.as_ref())?
     } else {
         read_csv(path, spec, limit, cache.as_ref())?
@@ -409,8 +413,9 @@ fn read_excel(
         !spec.gbk && spec.delimiter == b',',
         "编码与分隔符仅适用于 CSV"
     );
-    ensure!(spec.header <= sheet::ROWS, "XLSX 表头行号超出范围");
-    let book = Book::open_for_analysis(path)?;
+    ensure!(spec.header <= sheet::ROWS, "表头行号超出范围");
+    let (book, warning) = Book::open_for_analysis_with_warning(path)?;
+    info.import_warning = warning;
     let sheet = match &spec.sheet {
         Some(SheetRef::Name(name)) => book.sheets.iter().find(|s| s.name == *name),
         Some(SheetRef::Number(n)) => n.checked_sub(1).and_then(|i| book.sheets.get(i)),

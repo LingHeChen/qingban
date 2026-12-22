@@ -23,6 +23,7 @@ use crate::controls::*;
 use anyhow::{Context as _, Result, ensure};
 use qingban::{
     Align as Justify, Body, Kind, Picture, Style as RunStyle, atomic_save, export, native,
+    office::legacy,
 };
 use std::{
     collections::HashMap,
@@ -147,6 +148,7 @@ struct Tab {
     name: String,
     path: Option<PathBuf>,
     modified: Option<SystemTime>,
+    import_warning: String,
     body: Body,
     view: View,
     states: Vec<Snapshot>,
@@ -167,6 +169,7 @@ impl Tab {
             name,
             path,
             modified,
+            import_warning: String::new(),
             states: vec![Snapshot {
                 body: body.clone(),
                 revision: 0,
@@ -178,6 +181,27 @@ impl Tab {
             body,
             view,
         }
+    }
+    fn compatible(&self) -> bool {
+        self.path.as_deref().and_then(legacy::target).is_some()
+    }
+    fn suggested_name(&self) -> String {
+        let Some(path) = self.path.as_deref().filter(|_| self.compatible()) else {
+            return self.name.clone();
+        };
+        let ext = self.body.kind().ext();
+        let candidate = path.with_extension(ext);
+        if !candidate.exists() {
+            return filename(&candidate);
+        }
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        for n in 2..=1000 {
+            let name = format!("{stem} ({n}).{ext}");
+            if !path.with_file_name(&name).exists() {
+                return name;
+            }
+        }
+        format!("{stem} 副本.{ext}")
     }
     fn dirty(&self) -> bool {
         self.saved != Some(self.states[self.at].revision) || self.view.changed
@@ -363,7 +387,9 @@ impl App {
             self.current = Some(i);
             return Ok(());
         }
-        if matches!(Kind::from_path(&path), Some(Kind::Sheet | Kind::Csv)) {
+        if legacy::target(&path).is_some()
+            || matches!(Kind::from_path(&path), Some(Kind::Sheet | Kind::Csv))
+        {
             self.io.enqueue(path);
             return Ok(());
         }
@@ -387,6 +413,7 @@ impl App {
     fn save(&mut self, i: usize, ask: bool, close: Option<bool>) -> Result<bool> {
         let tab = &self.tabs[i];
         let kind = tab.body.kind();
+        let ask = ask || tab.compatible();
         if ask || tab.path.is_none() {
             let ext =
                 if kind == Kind::Markdown && tab.name.to_ascii_lowercase().ends_with(".markdown") {
@@ -395,7 +422,7 @@ impl App {
                     kind.ext()
                 };
             let id = tab.id;
-            self.destination(tab.name.clone(), ext, move |app, ctx, path| {
+            self.destination(tab.suggested_name(), ext, move |app, ctx, path| {
                 let index = app
                     .tabs
                     .iter()
@@ -417,6 +444,14 @@ impl App {
     }
     fn save_to(&mut self, i: usize, path: PathBuf, ask: bool, close: Option<bool>) -> Result<bool> {
         let tab = &self.tabs[i];
+        if tab.compatible() {
+            ensure!(
+                Kind::from_path(&path) == Some(tab.body.kind())
+                    && !tab.path.as_deref().is_some_and(|p| same_file(p, &path)),
+                "请将兼容模式中的更改另存为 {}，原文件保持不变",
+                tab.body.kind().ext().to_ascii_uppercase()
+            );
+        }
         self.check_target(&path, Some(i))?;
         ensure!(
             !self.io.pending(&path),
@@ -447,6 +482,7 @@ impl App {
         let tab = &mut self.tabs[i];
         tab.saved = Some(tab.states[tab.at].revision);
         tab.modified = mtime(&path);
+        tab.import_warning.clear();
         tab.name = filename(&path);
         tab.path = Some(path.clone());
         tab.last = None;
@@ -507,14 +543,17 @@ impl App {
             }
         }
         match cmd {
-            Open => self.choose_files("docx,xlsx,pptx,pdf,md,markdown,csv", |app, _, files| {
-                for p in files {
-                    if let Err(e) = app.open(p) {
-                        app.say(format!("{e:#}"), true)
+            Open => self.choose_files(
+                "docx,doc,xlsx,xls,pptx,ppt,pdf,md,markdown,csv",
+                |app, _, files| {
+                    for p in files {
+                        if let Err(e) = app.open(p) {
+                            app.say(format!("{e:#}"), true)
+                        }
                     }
-                }
-                Ok(())
-            }),
+                    Ok(())
+                },
+            ),
             Path(p) => self.open(p)?,
             Example(k) => {
                 let (name, data) = k.example();

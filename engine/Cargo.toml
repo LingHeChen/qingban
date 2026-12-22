@@ -1,6 +1,6 @@
 [package]
 name = "qingban-engine"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2024"
 publish = false
 license-file = "../LICENSE"
@@ -19,6 +19,7 @@ analysis = ["engine"]
 engine = ["dep:mlua", "dep:rayon", "dep:csv", "dep:ahash", "dep:bytemuck", "dep:blake3"]
 
 [dependencies]
+cfb = "0.14"
 mlua = { version = "=0.12.3", features = ["luau", "error-send"], optional = true }
 rayon = { version = "1.12", optional = true }
 csv = { version = "1.4", optional = true }

@@ -5,8 +5,8 @@
 type Tab = {id: number, name: string, ext: string, dirty: boolean, selected: boolean, path: boolean}
 type FileInfo = {id: number, name: string, ext: string, kind: string, size: string, star: boolean, available: boolean}
 type Selection = {caption: string, color: string, english: string}
-type Footer = {state: string, info: string, zoom: number, fit: boolean, areas: {Selection}}
-type Dialog = {kind: "new" | "help" | "close", name: string, version: string, media: boolean}
+type Footer = {compatibility: string?, state: string, info: string, zoom: number, fit: boolean, areas: {Selection}}
+type Dialog = {save_as: string?, kind: "new" | "help" | "close", name: string, version: string, media: boolean}
 type Model = {
   mac: boolean, width: number, height: number, tabs: {Tab}, ext: string,
   undo: boolean, redo: boolean, finding: boolean, mcp: string, section: number,
@@ -135,7 +135,8 @@ end
 
 local function actions(m: Model)
   if m.ext=="" or m.immersive then return ui.Div{} end
-  local left: Node = {tool("save","save","save","保存  ⌘S"),tool("save_as","save_as","save-as","另存为  ⇧⌘S")}
+  local save_tip = if m.status and m.status.compatibility then "另存为 "..m.ext:upper().."  ⌘S" else "保存  ⌘S"
+  local left: Node = {tool("save","save","save",save_tip),tool("save_as","save_as","save-as","另存为  ⇧⌘S")}
   if m.ext~="pdf" then table.insert(left,tool("export","export","export","导出 PDF  ⌘E")) end
   table.insert(left,vertical())
   table.insert(left,tool("undo","undo","undo","撤销  ⌘Z",not m.undo))
@@ -163,10 +164,20 @@ local function status(m: Model)
   }
   if fit then table.insert(zoom,scale("fit","fit","适应窗口",s.fit)) end
   local available=m.width-(fit and 203 or 172)
+  local elements: Node = {}
+  if s.compatibility then
+    local label=m.ext:sub(1,-2):upper().." · 兼容模式"
+    table.insert(elements,button("compat.save","save_as",nil,
+      {width=113,height=24,justify_content="center",hover_background=mint},
+      {text(label,12.5,green,500)},s.compatibility))
+    table.insert(elements,ui.Div{style={width=10}})
+    available=math.max(0,available-123)
+  end
   local items: Node = {}
   local tip: string? = nil
   if #s.areas==0 then
-    local description=m.ext:upper().."    ·    "..s.state.."      "..s.info
+    local prefix=if s.compatibility then "" else m.ext:upper().."    ·    "
+    local description=prefix..s.state.."      "..s.info
     table.insert(items,text(description,12.5,sub,400,{width=available}))
     if (utf8.len(description) or #description)*13>available then tip=description end
   else
@@ -194,7 +205,10 @@ local function status(m: Model)
   end
   local details=row({width=available,height=30},items)
   details.id,details.tip="status.details",tip
-  return row({height=32,padding_x=16,background=white},{details,spacer(),row({gap=3},zoom)})
+  table.insert(elements,details)
+  table.insert(elements,spacer())
+  table.insert(elements,row({gap=3},zoom))
+  return row({height=32,padding_x=16,background=white},elements)
 end
 
 local function library(m: Model)
@@ -368,7 +382,8 @@ local function dialog()
   else
     add(text(info.name,15,ink,600,{width=width-48}))
     add(ui.Div{style={height=6}})
-    add(text("此文件有未保存的修改。放弃更改后将无法恢复。",13,sub))
+    local note=if info.save_as then "修改将另存为 "..info.save_as:upper().."，原文件保持不变。" else "此文件有未保存的修改。放弃更改后将无法恢复。"
+    add(text(note,13,sub))
     add(ui.Div{style={height=26}})
     add(row({gap=9,height=34},{
       button("dialog.discard","dialog_discard",nil,{height=34,padding_x=10,hover_background="#fff0ef"},
@@ -376,7 +391,7 @@ local function dialog()
       button("dialog.back","dialog_cancel",nil,{height=34,padding_x=17,background="#f5f7f7",hover_background="#e8efed"},
         {text("取消",13,ink,500)}),
       button("dialog.save","dialog_save",nil,{height=34,padding_x=22,background=green,hover_background="#056452"},
-        {text("保存",13,white,600)})
+        {text(if info.save_as then "另存为…" else "保存",13,white,600)})
     }))
   end
   local card=button("dialog.card","",nil,{flex_direction="column",width=width,padding=23,

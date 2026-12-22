@@ -649,7 +649,7 @@ fn edited_paragraph(
     }
     patch(raw(p), edits)
 }
-fn drawing(pic: &Picture, id: usize) -> String {
+pub(super) fn drawing(pic: &Picture, id: usize) -> String {
     let x = (pic.width * 12700.) as i64;
     let y = (pic.height * 12700.) as i64;
     format!(

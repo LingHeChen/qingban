@@ -647,10 +647,17 @@ impl Book {
     }
     pub fn open(path: &std::path::Path, progress: &LoadProgress) -> Result<Self> {
         progress.check()?;
+        if legacy::target(path) == Some(crate::Kind::Sheet) {
+            let import = legacy::import(path, progress)?;
+            return Self::read_bytes(import.bytes, progress);
+        }
         if crate::Kind::from_path(path) == Some(crate::Kind::Csv) {
             return Self::csv(crate::read_document(path)?, progress);
         }
         Self::read_with_progress(Package::workbook_file(path)?, progress)
+    }
+    pub fn read_bytes(bytes: Vec<u8>, progress: &LoadProgress) -> Result<Self> {
+        Self::read_with_progress(Package::workbook(bytes)?, progress)
     }
     pub fn read_with_progress(pkg: Package, progress: &LoadProgress) -> Result<Self> {
         let book = Self::read_directory(pkg, progress)?;

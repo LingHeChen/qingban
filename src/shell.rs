@@ -337,14 +337,17 @@ impl Shell {
                     || p.immersive != model.immersive
             });
             let tools = self.previous.as_ref().is_none_or(|p| {
-                (p.undo, p.redo, p.finding, p.ext, p.immersive)
-                    != (
-                        model.undo,
-                        model.redo,
-                        model.finding,
-                        model.ext,
-                        model.immersive,
-                    )
+                let compatibility =
+                    |m: &Model| m.status.as_ref().is_some_and(|s| s.compatibility.is_some());
+                compatibility(p) != compatibility(&model)
+                    || (p.undo, p.redo, p.finding, p.ext, p.immersive)
+                        != (
+                            model.undo,
+                            model.redo,
+                            model.finding,
+                            model.ext,
+                            model.immersive,
+                        )
             });
             let status = self.previous.as_ref().is_none_or(|p| {
                 p.status != model.status || p.width != model.width || p.ext != model.ext

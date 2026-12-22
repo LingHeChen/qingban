@@ -59,6 +59,8 @@ pub struct FileInfo {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Dialog {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save_as: Option<&'static str>,
     pub kind: &'static str,
     pub name: String,
     pub version: &'static str,
@@ -74,6 +76,8 @@ pub struct SelectionLabel {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<String>,
     pub state: &'static str,
     pub info: String,
     pub zoom: u32,
@@ -97,8 +101,22 @@ impl Status {
             }
         }
         Self {
+            compatibility: tab.compatible().then(|| {
+                let kind = tab.body.kind();
+                let mut tip = format!(
+                    "另存为 {}，原文件保持不变。",
+                    kind.ext().to_ascii_uppercase()
+                );
+                if !tab.import_warning.is_empty() {
+                    tip.push('\n');
+                    tip.push_str(&tab.import_warning);
+                }
+                tip
+            }),
             state: if tab.dirty() {
                 "未保存"
+            } else if tab.compatible() {
+                "原件未修改"
             } else if tab.path.is_some() {
                 "已保存"
             } else {
@@ -175,6 +193,12 @@ impl App {
             Prompt::Agent | Prompt::Access => return None,
         };
         Some(Dialog {
+            save_as: match self.prompt? {
+                Prompt::Close(i, _) if self.tabs[i].compatible() => {
+                    Some(self.tabs[i].body.kind().ext())
+                }
+                _ => None,
+            },
             kind,
             name,
             version: env!("CARGO_PKG_VERSION"),
@@ -280,7 +304,16 @@ impl App {
     pub fn title(&self) -> String {
         if let Some(i) = self.current {
             let t = &self.tabs[i];
-            format!("{}{}  —  轻办", t.name, if t.dirty() { " •" } else { "" })
+            format!(
+                "{}{}{}  —  轻办",
+                t.name,
+                if t.compatible() {
+                    " [兼容模式]"
+                } else {
+                    ""
+                },
+                if t.dirty() { " •" } else { "" }
+            )
         } else {
             "轻办".to_owned()
         }
@@ -486,7 +519,8 @@ impl home::Home {
             .iter()
             .filter_map(|path| {
                 let id = *self.keys.get(path)?;
-                let k = Kind::from_path(path)?;
+                let old = legacy::target(path);
+                let k = Kind::from_path(path).or(old)?;
                 let name = filename(path);
                 if !name.to_lowercase().contains(&query) {
                     return None;
@@ -496,7 +530,11 @@ impl home::Home {
                     id,
                     name,
                     ext: k.ext(),
-                    kind: k.label(),
+                    kind: if old.is_some() {
+                        "兼容模式"
+                    } else {
+                        k.label()
+                    },
                     size: match bytes {
                         None => "…".into(),
                         Some(None) => "文件已移走".into(),

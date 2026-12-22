@@ -6,9 +6,23 @@ impl Book {
     /// No viewport is prepared. A read-only job can consume stored archives
     /// up to the existing 4 GiB uncompressed package ceiling.
     pub fn open_for_analysis(path: &std::path::Path) -> Result<Self> {
+        Ok(Self::open_for_analysis_with_warning(path)?.0)
+    }
+    pub(crate) fn open_for_analysis_with_warning(path: &std::path::Path) -> Result<(Self, String)> {
+        if legacy::target(path) == Some(crate::Kind::Sheet) {
+            let import = legacy::import(path, &Default::default())?;
+            let pkg = Package::workbook(import.bytes)?;
+            return Ok((
+                Self::read_directory(pkg, &Default::default())?,
+                import.warning,
+            ));
+        }
         let file = Source::open_bounded(path, 4096)?;
         let pkg = Package::with_limit(file, 4 * 1024 * 1024 * 1024)?;
-        Self::read_directory(pkg, &LoadProgress::default())
+        Ok((
+            Self::read_directory(pkg, &LoadProgress::default())?,
+            String::new(),
+        ))
     }
 }
 

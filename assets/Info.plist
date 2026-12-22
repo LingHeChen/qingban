@@ -18,6 +18,12 @@
 <key>CFBundleDocumentTypes</key>
 <array>
 <dict>
+<key>CFBundleTypeName</key><string>旧版 Office 文档（兼容模式）</string>
+<key>LSItemContentTypes</key><array><string>com.microsoft.word.doc</string><string>com.microsoft.excel.xls</string><string>com.microsoft.powerpoint.ppt</string></array>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+</dict>
+<dict>
 <key>CFBundleTypeName</key><string>文字文档</string>
 <key>LSItemContentTypes</key><array><string>org.openxmlformats.wordprocessingml.document</string></array>
 <key>CFBundleTypeRole</key><string>Editor</string>

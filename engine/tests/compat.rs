@@ -11,6 +11,8 @@ mod seek;
 mod analysis;
 #[path = "compat/large_workbook.rs"]
 mod large_workbook;
+#[path = "compat/legacy.rs"]
+mod legacy;
 #[path = "compat/media_playback.rs"]
 mod media_playback;
 #[path = "compat/printing.rs"]
