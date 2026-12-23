@@ -1,15 +1,16 @@
 //! GPUI has its own catalog channel and package format. The public catalog
-//! may advertise an update, but only a signed GPUI delta can be installed.
+//! describes possible routes. Only signed GPUI archives can be installed.
 mod archive;
 mod install;
 mod layout;
 mod patch;
+mod route;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::fixture_release;
 mod transfer;
-pub(crate) use install::{Prepared, acknowledge_launch};
+pub(crate) use install::{InstallIssue, Prepared, acknowledge_launch};
 pub(crate) use transfer::prepare;
 
 use semver::Version;
@@ -30,8 +31,34 @@ pub const TIMEOUT: Duration = Duration::from_secs(8);
 pub struct Release {
     pub version: Version,
     pub notes: String,
-    pub delta: Option<Asset>,
-    pub full_size: Option<u64>,
+    pub deltas: Vec<Delta>,
+    pub full: Option<Asset>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Delta {
+    pub from: Version,
+    pub to: Version,
+    pub asset: Asset,
+}
+
+impl Release {
+    pub fn size(&self) -> u64 {
+        if self.deltas.is_empty() {
+            self.full.as_ref().map_or(0, |a| a.size)
+        } else {
+            self.deltas.iter().map(|d| d.asset.size).sum()
+        }
+    }
+
+    // A full package is tried at most once. Keep the selected target fixed.
+    pub fn switch_to_full(&mut self) -> bool {
+        if self.deltas.is_empty() || self.full.is_none() {
+            return false;
+        }
+        self.deltas.clear();
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,8 +164,8 @@ fn is_hash(raw: &str) -> bool {
     raw.len() == 64 && raw.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-// The version selector on the website includes archived builds and retains
-// legacy packages. Never pick a package from history or from the old updater.
+// The current work alone selects the target. Public history can only supply
+// intermediate deltas, never an alternate latest version or a full download.
 fn available(bytes: &[u8], current: &str, os: &str, arch: &str) -> Check {
     let data: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Error::Catalog)?;
     let item = data[0]["works"]
@@ -151,64 +178,26 @@ fn available(bytes: &[u8], current: &str, os: &str, arch: &str) -> Check {
     {
         return Ok(None);
     }
-    let (platform, target, standalone, suffix) = match (os, arch) {
-        ("macos", "aarch64") => ("GPUI macOS", MAC, "macOS", "macOS-arm64.dmg"),
-        ("windows", "x86_64") => ("GPUI Windows", WIN, "Windows", "windows-x64.zip"),
+    let (platform, target) = match (os, arch) {
+        ("macos", "aarch64") => ("GPUI macOS", MAC),
+        ("windows", "x86_64") => ("GPUI Windows", WIN),
         _ => return Ok(None),
     };
-    let prefix = format!("Qingban-{latest}-{target}-update");
-    let full = format!("{prefix}.zip");
-    let patch = format!("{prefix}-from-{current}.zip");
-    let installer = format!("Qingban-{latest}-{suffix}");
-    let setup = format!("Qingban-{latest}-windows-x64-setup.exe");
-    let mut manual = false;
-    let mut full_size = None;
-    let mut delta = None;
-    let mut duplicate = false;
-    for file in item["downloads"].as_array().ok_or(Error::Catalog)? {
-        if file["version"] != item["version"] {
-            continue;
-        }
-        let Some(key) = file["file"].as_str().filter(|s| !s.is_empty()) else {
-            continue;
+    let (deltas, full) =
+        route::select(item, &data[0]["sizes"], &current, &latest, platform, target)?;
+    if deltas.is_empty() && full.is_none() {
+        return if item["downloads"].as_array().is_some_and(|files| {
+            files.iter().any(|d| {
+                d["version"] == item["version"]
+                    && d["channel"] == CHANNEL
+                    && d["platform"] == platform
+            })
+        }) {
+            Err(Error::Catalog)
+        } else {
+            Ok(None)
         };
-        let Some(name) = file["filename"].as_str() else {
-            continue;
-        };
-        if file["platform"] == standalone && (name == installer || (target == WIN && name == setup))
-        {
-            manual = true;
-            continue;
-        }
-        if file["channel"] != CHANNEL || file["platform"] != platform || !transfer::valid_key(key) {
-            continue;
-        }
-        let Some(size) = data[0]["sizes"][key]
-            .as_u64()
-            .filter(|s| (1..=archive::LIMIT).contains(s))
-        else {
-            continue;
-        };
-        let Some(hash) = file["sha256"].as_str().filter(|s| is_hash(s)) else {
-            continue;
-        };
-        if name == full && file["from"].is_null() {
-            full_size = Some(size);
-        } else if name == patch
-            && file["from"].as_str().and_then(|s| version(s).ok()).as_ref() == Some(&current)
-        {
-            duplicate |= delta.is_some();
-            delta = Some(Asset {
-                key: key.to_owned(),
-                size,
-                sha256: hash.to_ascii_lowercase(),
-            });
-        }
     }
-    if !manual && full_size.is_none() && delta.is_none() {
-        return Ok(None);
-    }
-    let delta = delta.filter(|d| !duplicate && full_size.is_none_or(|n| d.size < n));
     let notes = item["releaseNotes"]
         .as_str()
         .unwrap_or_default()
@@ -223,7 +212,7 @@ fn available(bytes: &[u8], current: &str, os: &str, arch: &str) -> Check {
     Ok(Some(Release {
         version: latest,
         notes,
-        delta,
-        full_size,
+        deltas,
+        full,
     }))
 }

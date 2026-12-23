@@ -24,8 +24,8 @@ struct Manifest {
     channel: String,
     target: String,
     version: Version,
-    from: Version,
-    base_sha256: String,
+    from: Option<Version>,
+    base_sha256: Option<String>,
     release_sha256: String,
     files: Vec<Entry>,
 }
@@ -149,27 +149,33 @@ pub(super) fn installed(root: &Path, name: &str, link: Option<&str>) -> Result<V
     read_file(&path, LIMIT / 2)
 }
 
-pub(super) fn unpack(
-    bytes: &[u8],
-    target: &str,
-    current: &Version,
-    expected: &Version,
-    root: &Path,
-    stop: &AtomicBool,
-) -> Result<Vec<Item>> {
-    verify(bytes, PUBLIC_KEY)?;
-    decode(bytes, target, current, expected, root, stop)
+pub(super) struct Expected<'a> {
+    pub target: &'a str,
+    pub from: Option<&'a Version>,
+    pub to: &'a Version,
+    // For every hop after the first, bind to the previously signed release.
+    pub prior_digest: Option<&'a str>,
 }
 
-fn decode(
+pub(super) struct Decoded {
+    pub items: Vec<Item>,
+    pub release_digest: String,
+}
+
+pub(super) fn unpack(
     bytes: &[u8],
-    target: &str,
-    current: &Version,
-    expected: &Version,
+    expected: Expected<'_>,
     root: &Path,
     stop: &AtomicBool,
-) -> Result<Vec<Item>> {
-    let mut zip = ZipArchive::new(Cursor::new(bytes)).context("增量包格式不正确")?;
+) -> Result<Decoded> {
+    verify(bytes, PUBLIC_KEY)?;
+    let Expected {
+        target,
+        from,
+        to,
+        prior_digest,
+    } = expected;
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).context("更新包格式不正确")?;
     let m: Manifest = serde_json::from_slice(&member(&mut zip, "manifest.json", 64 * 1024)?)
         .context("不支持此更新包的格式")?;
     ensure!(
@@ -177,24 +183,42 @@ fn decode(
             && m.channel == CHANNEL
             && m.target == target
             && matches!(target, MAC | WIN)
-            && m.from == *current
-            && m.version == *expected
-            && m.version.cmp_precedence(current).is_gt()
+            && m.from.as_ref() == from
+            && m.version == *to
             && m.version.pre.is_empty()
             && m.version.build.is_empty()
-            && is_hash(&m.base_sha256)
             && is_hash(&m.release_sha256),
-        "增量包与当前版本或系统不匹配"
+        "更新包与当前版本或系统不匹配"
     );
+    let suffix = if let Some(base) = from {
+        ensure!(
+            to.cmp_precedence(base).is_gt()
+                && m.base_sha256.as_deref().is_some_and(is_hash)
+                && prior_digest.is_none_or(|sha| Some(sha) == m.base_sha256.as_deref()),
+            "增量包与上一步还原的版本不匹配"
+        );
+        format!("-from-{base}")
+    } else {
+        ensure!(
+            prior_digest.is_none()
+                && m.base_sha256.is_none()
+                && m.files
+                    .iter()
+                    .all(|e| e.method == Method::Full && e.source.is_none()),
+            "完整更新包不能依赖旧版数据"
+        );
+        String::new()
+    };
     let tag = format!(
-        "QINGBAN-GPUI-V2:Qingban-{expected}-{target}-update-from-{current}.zip:{}:{}:",
-        m.release_sha256, m.base_sha256
+        "QINGBAN-GPUI-V2:Qingban-{to}-{target}-update{suffix}.zip:{}:{}:",
+        m.release_sha256,
+        m.base_sha256.as_deref().unwrap_or("-")
     );
     let comment = zip.comment();
     ensure!(
         comment.strip_prefix(tag.as_bytes()) == Some(&bytes[bytes.len() - 128..])
             && bytes.ends_with(comment),
-        "增量包标识与版本不匹配"
+        "更新包标识与版本不匹配"
     );
     let length = if target == MAC {
         SOURCE.len() + MAC_FILES.len()
@@ -272,7 +296,10 @@ fn decode(
             original,
         });
     }
-    Ok(items)
+    Ok(Decoded {
+        items,
+        release_digest: m.release_sha256,
+    })
 }
 
 #[cfg(test)]

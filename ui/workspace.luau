@@ -350,17 +350,13 @@ end
 local function update_panel(u: Update, version: string, add: (Node)->())
   local state=u.state
   local error_state=state=="failed" or state=="offline"
-  local offer=state=="available" or state=="manual"
+  local offer=state=="available"
   local function space(n: number) add(ui.Div{style={height=n}}) end
   local function action(cmd: string,label: string,primary: boolean?,disabled: boolean?): Node
     local bg=disabled and "#e8eeee" or (primary and green or "#f2f6f5")
     return button("dialog."..cmd,cmd,nil,{height=33,padding_x=14,background=bg,
       disabled=disabled,hover_background=primary and "#056452" or "#e6efec"},
       {text(label,13,disabled and hint or (primary and white or ink),500)})
-  end
-  local function site(): Node
-    return button("dialog.update_site","update_site",nil,{height=28,padding_x=4,gap=4},
-      {text("个人站下载",12.5,green,500),icon("right",13,green)},"fuyaten.online")
   end
   add(row({gap=12,height=51},{
     icon("logo",39,green),
@@ -376,7 +372,7 @@ local function update_panel(u: Update, version: string, add: (Node)->())
   end
   if u.package~="" and not error_state then
     space(7)
-    add(row({height=28},{text(u.package,13,green,500),spacer(),site()}))
+    add(row({height=28},{text(u.package,13,green,500)}))
   end
   if state=="downloading" or state=="ready" then
     space(7)
@@ -397,8 +393,7 @@ local function update_panel(u: Update, version: string, add: (Node)->())
   add(row({height=30},{
     button("dialog.update_auto","update_auto",nil,{height=30,padding_x=3,gap=8},
       {ui.Div(check),text("启动时检查更新",13,ink)},"仅查询公开版本信息，不发送文档或文件名"),
-    spacer(),
-    if u.package=="" and state~="manual" and not error_state then site() else ui.Div{}
+    spacer()
   }))
   if u.save_failed then add(text("未能保存设置，请检查本地目录权限。",12,"#b2493a")) end
   space(13)
@@ -414,12 +409,12 @@ local function update_panel(u: Update, version: string, add: (Node)->())
     table.insert(controls,action("update_later",if state=="ready" then "稍后安装" else "稍后提醒"))
   end
   if state=="available" then
-    table.insert(controls,action("update_download","下载增量包",true))
+    table.insert(controls,action("update_download",if u.blocked then "仅下载" else "下载并重启安装",true))
   elseif state=="ready" then
     table.insert(controls,action("update_install","重启安装",true,u.blocked))
-  elseif state=="manual" or error_state then
-    if error_state then table.insert(controls,action("update_check","重新检查")) end
-    table.insert(controls,action("update_site","前往个人站",true))
+  elseif error_state then
+    table.insert(controls,action("update_check","重新检查",state=="offline"))
+    if state=="failed" then table.insert(controls,action("update_site","前往个人站",true)) end
   elseif state=="current" then
     table.insert(controls,action("update_check","重新检查",true))
   else

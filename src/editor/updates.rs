@@ -5,7 +5,7 @@ use crate::update::{self, Check, Prepared, Release};
 use serde::{Deserialize, Serialize};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
     mpsc::{self, Receiver, TryRecvError},
 };
 
@@ -69,6 +69,7 @@ impl<T: Send + 'static> Job<T> {
 struct Transfer {
     job: Job<Result<Prepared>>,
     received: Arc<AtomicU64>,
+    step: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
 }
 impl Drop for Transfer {
@@ -76,6 +77,8 @@ impl Drop for Transfer {
         self.stop.store(true, Relaxed);
     }
 }
+
+type Prepare = fn(&Release, &AtomicBool, &mut dyn FnMut(usize, u64)) -> Result<Prepared>;
 
 enum Stage {
     Idle,
@@ -85,6 +88,7 @@ enum Stage {
     Downloading(Transfer),
     Ready(Prepared),
     Installing(Job<Result<()>>),
+    Retry(String),
     Failed(String),
 }
 
@@ -92,10 +96,13 @@ pub(super) struct Updates {
     path: Option<PathBuf>,
     prefs: Preferences,
     deferred: bool,
+    auto_install: bool,
+    fallback: bool,
     save_failed: bool,
     stage: Stage,
     release: Option<Release>,
     check: fn() -> Check,
+    prepare: Prepare,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -134,10 +141,13 @@ impl Updates {
             path,
             prefs,
             deferred: false,
+            auto_install: false,
+            fallback: false,
             save_failed: false,
             stage: Stage::Idle,
             release: None,
             check,
+            prepare: |release, stop, progress| update::prepare(release, stop, progress),
         }
     }
     fn save(&mut self, prefs: Preferences) -> bool {
@@ -168,6 +178,8 @@ impl Updates {
             return;
         }
         self.release = None;
+        self.auto_install = false;
+        self.fallback = false;
         self.deferred = false;
         self.stage = Stage::Checking(Job::start(
             ctx,
@@ -190,19 +202,28 @@ impl Updates {
         )
     }
 
-    fn download(&mut self, ctx: &CanvasContext) {
-        let Some(release) = self.release.as_ref().filter(|r| r.delta.is_some()).cloned() else {
-            return;
-        };
+    fn download(&mut self, ctx: &CanvasContext, auto_install: bool) {
         if !matches!(self.stage, Stage::Available) {
             return;
         }
+        self.auto_install = auto_install;
+        self.begin_transfer(ctx);
+    }
+
+    fn begin_transfer(&mut self, ctx: &CanvasContext) {
+        let Some(release) = self.release.clone() else {
+            return;
+        };
         let received = Arc::new(AtomicU64::new(0));
+        let step = Arc::new(AtomicUsize::new(1));
         let stop = Arc::new(AtomicBool::new(false));
-        let (progress, cancel) = (received.clone(), stop.clone());
+        let (progress, index, cancel) = (received.clone(), step.clone(), stop.clone());
         let wake = ctx.waker();
-        let job = Job::start(ctx, Some(Duration::from_secs(180)), move || {
-            update::prepare(&release, &cancel, |bytes| {
+        let timeout = Duration::from_secs(180 * release.deltas.len().max(1) as u64);
+        let prepare = self.prepare;
+        let job = Job::start(ctx, Some(timeout), move || {
+            prepare(&release, &cancel, &mut |i, bytes| {
+                index.store(i, Relaxed);
                 progress.store(bytes, Relaxed);
                 wake.request_repaint();
             })
@@ -210,8 +231,26 @@ impl Updates {
         self.stage = Stage::Downloading(Transfer {
             job,
             received,
+            step,
             stop,
         });
+    }
+
+    fn failed(&mut self, ctx: &CanvasContext, error: anyhow::Error, installing: bool) {
+        let issue = error.downcast_ref::<update::InstallIssue>();
+        if !matches!(issue, Some(update::InstallIssue::Rollback(_)))
+            && self.release.as_mut().is_some_and(Release::switch_to_full)
+        {
+            self.fallback = true;
+            self.begin_transfer(ctx);
+        } else {
+            self.auto_install = false;
+            self.stage = if installing || issue.is_some() {
+                Stage::Failed(error.to_string())
+            } else {
+                Stage::Retry(error.to_string())
+            };
+        }
     }
 
     fn install(&mut self, ctx: &CanvasContext) {
@@ -221,6 +260,7 @@ impl Updates {
         let Stage::Ready(prepared) = std::mem::replace(&mut self.stage, Stage::Idle) else {
             unreachable!()
         };
+        self.auto_install = true;
         let lock = home::settings().with_file_name("update.lock");
         self.stage = Stage::Installing(Job::start(ctx, None, move || prepared.install(&lock)));
     }
@@ -237,25 +277,27 @@ impl Updates {
                         Stage::Available
                     }
                     Ok(None) => Stage::Current,
-                    Err(update::Error::Network) => Stage::Failed("暂时无法连接更新服务".into()),
-                    Err(update::Error::Catalog) => Stage::Failed("暂时无法读取发布信息".into()),
+                    Err(update::Error::Network) => Stage::Retry("暂时无法连接更新服务".into()),
+                    Err(update::Error::Catalog) => Stage::Retry("暂时无法读取发布信息".into()),
                 };
             }
             Stage::Downloading(transfer) => {
                 let Some(result) = transfer.job.poll(ctx) else {
                     return false;
                 };
-                self.stage = match result.and_then(|r| r) {
-                    Ok(p) => Stage::Ready(p),
-                    Err(e) => Stage::Failed(e.to_string()),
-                };
+                match result.and_then(|r| r) {
+                    Ok(p) => self.stage = Stage::Ready(p),
+                    Err(e) => self.failed(ctx, e, false),
+                }
             }
             Stage::Installing(job) => {
                 let Some(result) = job.poll(ctx) else {
                     return false;
                 };
-                match result.and_then(|r| r) {
-                    Ok(()) => return true,
+                match result {
+                    Ok(Ok(())) => return true,
+                    Ok(Err(e)) => self.failed(ctx, e, true),
+                    // The worker stopped without reporting whether it rolled back.
                     Err(e) => self.stage = Stage::Failed(e.to_string()),
                 }
             }
@@ -272,10 +314,10 @@ impl Updates {
                     .as_ref()
                     .filter(|r| self.prefs.skipped.as_ref() != Some(&r.version))
                 {
-                    let label = if r.delta.is_some() {
-                        "增量更新"
+                    let label = if r.deltas.is_empty() {
+                        "完整更新"
                     } else {
-                        "新版"
+                        "增量更新"
                     };
                     return format!("{label} v{}", r.version);
                 }
@@ -289,7 +331,7 @@ impl Updates {
             }
             Stage::Ready(_) => return "重启安装".into(),
             Stage::Installing(_) => return "正在安装".into(),
-            Stage::Failed(_) if self.release.is_some() && !self.deferred => {
+            Stage::Failed(_) | Stage::Retry(_) if self.release.is_some() && !self.deferred => {
                 return "更新未完成".into();
             }
             _ => {}
@@ -298,11 +340,7 @@ impl Updates {
     }
 
     fn percent(&self, t: &Transfer) -> u64 {
-        let size = self
-            .release
-            .as_ref()
-            .and_then(|r| r.delta.as_ref())
-            .map_or(1, |a| a.size.max(1));
+        let size = self.release.as_ref().map_or(1, Release::size).max(1);
         (t.received.load(Relaxed).saturating_mul(100) / size).min(100)
     }
 
@@ -315,16 +353,22 @@ impl Updates {
             hint: String::new(),
             automatic: self.prefs.automatic,
             save_failed: self.save_failed,
-            blocked: false,
+            blocked: blocker.is_some(),
             percent: 0,
         };
         if let Some(r) = &self.release {
             d.notes = r.notes.clone();
-            if let Some(asset) = &r.delta {
-                d.package = format!("增量更新  ·  {}", size(asset.size));
-                if let Some(full) = r.full_size {
-                    d.package += &format!("    完整包 {}", size(full));
-                }
+            let kind = match r.deltas.len() {
+                0 if self.fallback => "已切换至完整更新".into(),
+                0 => "完整更新".into(),
+                1 => "增量更新".into(),
+                n => format!("链式增量更新  ·  {n} 步"),
+            };
+            d.package = format!("{kind}  ·  {}", size(r.size()));
+            if !r.deltas.is_empty()
+                && let Some(full) = &r.full
+            {
+                d.package += &format!("    完整包 {}", size(full.size));
             }
         }
         match &self.stage {
@@ -336,23 +380,46 @@ impl Updates {
             Stage::Available => {
                 let r = self.release.as_ref().unwrap();
                 d.title = format!("发现新版本 v{}", r.version);
-                if r.delta.is_some() {
-                    d.state = "available";
-                    d.hint = "下载并校验后，由你选择何时重启安装。".into();
+                d.state = "available";
+                let itinerary = if (2..=5).contains(&r.deltas.len()) {
+                    let mut path = r.deltas[0].from.to_string();
+                    for step in &r.deltas {
+                        path += &format!(" → {}", step.to);
+                    }
+                    path + "\n"
                 } else {
-                    d.state = "manual";
-                    d.hint = "没有适用的增量包，请前往个人站下载完整安装包。".into();
-                }
+                    String::new()
+                };
+                let hint = if blocker.is_some() {
+                    "可以先下载。请保存文档并等文件处理完成后再重启安装。"
+                } else if !r.deltas.is_empty() && r.full.is_some() {
+                    "增量更新失败时会自动尝试完整包。校验通过后只重启一次。"
+                } else {
+                    "校验通过后会自动安装并重启轻办。"
+                };
+                d.hint = itinerary + hint;
             }
             Stage::Downloading(t) => {
                 d.state = "downloading";
                 d.percent = self.percent(t);
-                d.title = if d.percent == 100 {
-                    "正在校验并还原新版…".into()
+                let n = self.release.as_ref().unwrap().deltas.len();
+                let step = if n > 1 {
+                    format!("  {}/{}", t.step.load(Relaxed), n)
                 } else {
-                    format!("正在下载增量包  {}%", d.percent)
+                    String::new()
                 };
-                d.hint = "可以收起此面板继续编辑，下载完成后会提示你。".into();
+                d.title = if d.percent == 100 {
+                    format!("正在校验并还原新版{step}…")
+                } else {
+                    let package = if n == 0 { "完整包" } else { "增量包" };
+                    format!("正在下载{package}{step}  {}%", d.percent)
+                };
+                d.hint = if self.auto_install {
+                    "校验后自动重启。选择后台下载可改为稍后安装。"
+                } else {
+                    "可以继续编辑，下载完成后再选择重启安装。"
+                }
+                .into();
             }
             Stage::Ready(_) => {
                 d.state = "ready";
@@ -368,17 +435,17 @@ impl Updates {
                 d.title = "正在安装并重启…".into();
                 d.hint = "新版启动成功后，当前窗口会自动关闭。".into();
             }
-            Stage::Failed(s) => {
-                d.state = if self.release.is_some() {
-                    "failed"
+            Stage::Failed(s) | Stage::Retry(s) => {
+                let install = matches!(self.stage, Stage::Failed(_));
+                d.state = if install { "failed" } else { "offline" };
+                d.title = if install {
+                    "无法安装更新"
+                } else if self.release.is_some() {
+                    "更新包下载或校验失败"
                 } else {
-                    "offline"
-                };
-                d.title = if self.release.is_some() {
-                    "无法完成增量更新".into()
-                } else {
-                    "检查更新失败".into()
-                };
+                    "检查更新失败"
+                }
+                .into();
                 d.notes.clear();
                 d.hint = s.clone();
             }
@@ -396,6 +463,23 @@ fn size(bytes: u64) -> String {
 }
 
 impl App {
+    pub(super) fn poll_updates(&mut self, ctx: &CanvasContext) -> bool {
+        // Automatic restart is scoped to an explicit download-and-install
+        // action. Closing the modal, backgrounding or becoming busy defers it.
+        if self.updates.auto_install
+            && (!matches!(self.prompt, Some(Prompt::Updates)) || self.restart_blocker().is_some())
+        {
+            self.updates.auto_install = false;
+        }
+        if self.updates.poll(ctx) {
+            return true;
+        }
+        if self.updates.auto_install && matches!(self.updates.stage, Stage::Ready(_)) {
+            self.updates.install(ctx);
+        }
+        false
+    }
+
     fn restart_blocker(&self) -> Option<&'static str> {
         if self.tabs.iter().any(Tab::dirty) {
             Some("还有未保存的更改。请先保存文档，再点「重启安装」。")
@@ -419,7 +503,10 @@ impl App {
             return;
         }
         match cmd {
-            "dialog_cancel" => self.prompt = None,
+            "dialog_cancel" => {
+                u.auto_install = false;
+                self.prompt = None;
+            }
             "update_check" => u.start(ctx),
             "update_auto" => {
                 u.save(Preferences {
@@ -441,9 +528,14 @@ impl App {
                     self.prompt = None;
                 }
             }
-            "update_site" => ctx.send(HostCommand::OpenLink(update::DOWNLOAD_PAGE.to_owned())),
-            "update_download" => u.download(ctx),
-            "update_stop" if matches!(u.stage, Stage::Downloading(_)) => u.stage = Stage::Available,
+            "update_site" if matches!(u.stage, Stage::Failed(_)) => {
+                ctx.send(HostCommand::OpenLink(update::DOWNLOAD_PAGE.to_owned()))
+            }
+            "update_download" => u.download(ctx, !blocked),
+            "update_stop" if matches!(u.stage, Stage::Downloading(_)) => {
+                u.auto_install = false;
+                u.stage = Stage::Available;
+            }
             "update_install" if !blocked => u.install(ctx),
             _ => {}
         }

@@ -72,7 +72,7 @@ fn startup_reminder_skip_and_manual_check_are_independent() {
 }
 
 #[test]
-fn unavailable_patch_or_network_failure_offers_personal_page_without_download() {
+fn full_package_stays_in_app_and_only_install_failure_offers_site() {
     let ctx = CanvasContext::default();
     let mut app = App::new(&ctx);
     app.updates = Updates::new(None, || Err(update::Error::Network));
@@ -84,18 +84,54 @@ fn unavailable_patch_or_network_failure_offers_personal_page_without_download() 
     assert_eq!(app.update_details().state, "offline");
     app.updates.check = || {
         let mut release = update::fixture_release()?.unwrap();
-        release.delta = None;
+        assert!(release.switch_to_full());
         Ok(Some(release))
     };
     click(&mut app, &ctx, "dialog.update_check");
     settle(&mut app, &ctx);
-    assert_eq!(app.update_details().state, "manual");
-    assert!(display(&app).find("dialog.update_download").is_none());
-    app.update_action(&ctx, "update_download");
-    assert!(matches!(app.updates.stage, Stage::Available));
+    assert_eq!(app.update_details().state, "available");
+    let view = display(&app);
+    assert!(view.label().contains("完整更新"));
+    assert!(view.label().contains("下载并重启安装"));
+    assert!(view.find("dialog.update_download").is_some());
+    assert!(view.find("dialog.update_site").is_none());
+    app.updates.failed(&ctx, anyhow::anyhow!("下载超时"), false);
+    assert!(display(&app).find("dialog.update_site").is_none());
+    app.updates.failed(&ctx, anyhow::anyhow!("安装失败"), true);
     click(&mut app, &ctx, "dialog.update_site");
     let result = ctx.run(FrameInput::default(), |ctx| app.draw(ctx));
     assert!(result.commands.iter().any(|cmd| matches!(cmd, HostCommand::OpenLink(link) if link == "https://fuyaten.online/#work/qingban")));
+}
+
+#[test]
+fn failed_delta_retries_full_once_and_hiding_defers_restart() {
+    let ctx = CanvasContext::default();
+    let mut app = App::new(&ctx);
+    app.updates = Updates::new(None, update::fixture_release);
+    app.updates.prepare = |r, _, progress| {
+        progress(1, r.size());
+        if r.deltas.is_empty() {
+            anyhow::bail!("完整包下载中断");
+        }
+        anyhow::bail!("增量包校验失败");
+    };
+    click(&mut app, &ctx, "updates");
+    settle(&mut app, &ctx);
+    click(&mut app, &ctx, "dialog.update_download");
+    assert!(app.updates.auto_install);
+    click(&mut app, &ctx, "dialog.dialog_cancel");
+    assert!(!app.updates.auto_install);
+    let until = Instant::now() + Duration::from_secs(3);
+    while matches!(app.updates.stage, Stage::Downloading(_)) {
+        assert!(!app.poll_updates(&ctx));
+        assert!(Instant::now() < until);
+        std::thread::yield_now();
+    }
+    let d = app.update_details();
+    assert!(d.package.contains("已切换至完整更新"));
+    assert_eq!(d.hint, "完整包下载中断");
+    assert_eq!(d.state, "offline");
+    assert!(app.prompt.is_none() && !app.updates.auto_install);
 }
 
 #[test]
@@ -112,6 +148,7 @@ fn background_progress_cancel_and_restart_guards() {
     app.updates.stage = Stage::Downloading(Transfer {
         job: Job { rx, deadline: None },
         received: Arc::new(AtomicU64::new(100)),
+        step: Arc::new(AtomicUsize::new(1)),
         stop: stop.clone(),
     });
     assert_eq!(app.updates.badge(), "下载中 50%");
@@ -119,6 +156,8 @@ fn background_progress_cancel_and_restart_guards() {
     assert_eq!(app.update_details().percent, 50);
     click(&mut app, &ctx, "dialog.update_stop");
     assert!(stop.load(Relaxed) && matches!(app.updates.stage, Stage::Available));
+    assert!(display(&app).label().contains("仅下载"));
+    assert!(app.updates.release.as_mut().unwrap().switch_to_full());
     app.updates.stage = Stage::Failed("安装目录不可写".into());
     assert!(display(&app).find("dialog.update_site").is_some());
     let (tx, rx) = mpsc::channel();

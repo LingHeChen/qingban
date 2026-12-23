@@ -805,7 +805,7 @@ impl App {
         if self.panel_active {
             return;
         }
-        if self.updates.poll(ctx) {
+        if self.poll_updates(ctx) {
             self.closing = true;
             ctx.send(HostCommand::Close);
             return;

@@ -11,7 +11,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -27,6 +27,28 @@ const PREFIX: &str = ".qingban-gpui-update-";
 const SESSION: &str = "QINGBAN_GPUI_UPDATE_SESSION";
 const RESTART: &str = "--relaunch-after-update";
 
+pub(super) struct Package<'a> {
+    pub from: Option<&'a Version>,
+    pub to: &'a Version,
+    pub bytes: Vec<u8>,
+}
+
+// A failed rollback needs manual recovery. Never retry over that directory.
+#[derive(Debug)]
+pub(crate) enum InstallIssue {
+    Location,
+    Rollback(PathBuf),
+}
+
+impl std::fmt::Display for InstallIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Location => f.write_str("当前应用的位置或安装文件无法通过校验，请重新安装。"),
+            Self::Rollback(folder) => write!(f, "恢复未完成，备份保留在 {}", folder.display()),
+        }
+    }
+}
+
 pub(crate) struct Prepared {
     root: PathBuf,
     version: Version,
@@ -35,21 +57,35 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
-    pub(super) fn verify(bytes: &[u8], version: &Version, stop: &AtomicBool) -> Result<Self> {
-        let root = platform::root(&env::current_exe()?)?;
+    pub(super) fn verify(
+        packages: Vec<Package<'_>>,
+        version: &Version,
+        stop: &AtomicBool,
+        progress: impl FnMut(usize),
+    ) -> Result<Self> {
+        let root = platform::root(&env::current_exe()?).context(InstallIssue::Location)?;
         let current = Version::parse(CURRENT)?;
-        Self::from_root(root, bytes, &current, version, stop)
+        Self::from_root(root, packages, &current, version, stop, progress)
     }
 
     fn from_root(
         root: PathBuf,
-        bytes: &[u8],
+        packages: Vec<Package<'_>>,
         current: &Version,
         version: &Version,
         stop: &AtomicBool,
+        progress: impl FnMut(usize),
     ) -> Result<Self> {
-        let files = archive::unpack(bytes, platform::TARGET, current, version, &root, stop)?;
-        platform::check(&root, current).context("安装版本或文件与增量包不匹配")?;
+        platform::check(&root, current).context(InstallIssue::Location)?;
+        let files = reconstruct(
+            &root,
+            platform::TARGET,
+            current,
+            version,
+            packages,
+            stop,
+            progress,
+        )?;
         Ok(Self {
             root,
             version: version.clone(),
@@ -102,7 +138,7 @@ impl Prepared {
         {
             if change.restore().is_err() {
                 let folder = work.keep();
-                bail!("恢复未完成，备份保留在 {}", folder.display());
+                return Err(error.context(InstallIssue::Rollback(folder)));
             }
             return Err(error.context("更新失败，已保留原版"));
         }
@@ -115,6 +151,83 @@ impl Prepared {
         }
         Ok(())
     }
+}
+
+// Only intermediate trees live in this private scratch directory. The final
+// image follows the same checked, reversible commit as a direct update.
+pub(super) fn reconstruct(
+    root: &Path,
+    target: &str,
+    current: &Version,
+    version: &Version,
+    packages: Vec<Package<'_>>,
+    stop: &AtomicBool,
+    mut progress: impl FnMut(usize),
+) -> Result<Vec<Item>> {
+    let count = packages.len();
+    ensure!(
+        version.cmp_precedence(current).is_gt() && count > 0,
+        "更新路径无效"
+    );
+    let mut source = root.to_path_buf();
+    let mut previous = current;
+    let mut scratch = None;
+    let mut prior_digest = None;
+    let mut originals: Vec<(&str, String)> = Vec::new();
+    for (i, package) in packages.into_iter().enumerate() {
+        ensure!(!stop.load(Ordering::Relaxed), "已取消");
+        progress(i + 1);
+        let final_step = i + 1 == count;
+        ensure!(
+            (package.from == Some(previous) || (count == 1 && package.from.is_none()))
+                && package.to.cmp_precedence(previous).is_gt()
+                && (if final_step {
+                    package.to == version
+                } else {
+                    package.to < version
+                }),
+            "增量更新链不连续"
+        );
+        let expected = archive::Expected {
+            target,
+            from: package.from,
+            to: package.to,
+            prior_digest: prior_digest.as_deref(),
+        };
+        let decoded = archive::unpack(&package.bytes, expected, &source, stop)?;
+        let mut items = decoded.items;
+        ensure!(!stop.load(Ordering::Relaxed), "已取消");
+        // The source is no longer needed. Keep at most one staged tree.
+        drop(scratch.take());
+        if final_step {
+            // commit() must compare against the *installed* version, even
+            // when the final patch was applied to a temporary baseline.
+            if i > 0 {
+                ensure!(originals.len() == items.len(), "安装文件清单发生变化");
+                for (file, (name, hash)) in items.iter_mut().zip(originals) {
+                    ensure!(file.name == name, "安装文件顺序不符");
+                    file.original = hash;
+                }
+            }
+            return Ok(items);
+        }
+        if i == 0 {
+            originals = items.iter().map(|f| (f.name, f.original.clone())).collect();
+        }
+        let work = tempfile::Builder::new()
+            .prefix(".qingban-stage-")
+            .suffix(".noindex")
+            .tempdir()?;
+        source = work.path().join("intermediate.app");
+        stage(&source, &items).context("无法还原中间版本")?;
+        if target == platform::TARGET {
+            platform::check(&source, package.to).context("中间版本未通过系统校验")?;
+        }
+        scratch = Some(work);
+        previous = package.to;
+        prior_digest = Some(decoded.release_digest);
+    }
+    bail!("缺少最终更新包")
 }
 
 fn stage(next: &Path, items: &[Item]) -> Result<()> {
@@ -253,10 +366,15 @@ mod tests {
         fn prepare(&self) -> Result<Prepared> {
             Prepared::from_root(
                 self.root.clone(),
-                &self.delta,
+                vec![Package {
+                    from: Some(&self.from),
+                    to: &self.to,
+                    bytes: self.delta.clone(),
+                }],
                 &self.from,
                 &self.to,
                 &AtomicBool::new(false),
+                |_| {},
             )
         }
 
@@ -306,6 +424,97 @@ mod tests {
             "{} → {}: preserved unexpected files, rolled back and installed successfully",
             f.from, f.to
         );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "replays two adjacent signed releases and the matching full packages in an isolated location"]
+    fn signed_chain_and_full_update() -> Result<()> {
+        use crate::update::{MAC, WIN};
+        let f = Fixture::load()?;
+        let mid = Version::parse(&env::var("QB_TEST_MID")?)?;
+        let site = PathBuf::from(env::var("QB_TEST_RELEASES")?);
+        let trees = PathBuf::from(env::var("QB_TEST_ROOT")?);
+        for (target, os) in [(WIN, "windows"), (MAC, "macos")] {
+            let original = if target == MAC {
+                f.root.clone()
+            } else {
+                trees.join("old/windows")
+            };
+            let data = |from: Option<&Version>, to: &Version| {
+                let suffix = from.map_or_else(String::new, |v| format!("-from-{v}"));
+                fs::read(site.join(format!(
+                    "v{to}/updates/Qingban-{to}-{target}-update{suffix}.zip"
+                )))
+            };
+            let chain = || -> Result<Vec<Package<'_>>> {
+                Ok(vec![
+                    Package {
+                        from: Some(&f.from),
+                        to: &mid,
+                        bytes: data(Some(&f.from), &mid)?,
+                    },
+                    Package {
+                        from: Some(&mid),
+                        to: &f.to,
+                        bytes: data(Some(&mid), &f.to)?,
+                    },
+                ])
+            };
+            let stop = AtomicBool::new(false);
+            let mut bad = chain()?;
+            bad[1].bytes[50] ^= 1;
+            let mut steps = vec![];
+            let result = reconstruct(&original, target, &f.from, &f.to, bad, &stop, |i| {
+                steps.push(i)
+            });
+            assert_eq!(steps, [1, 2]);
+            assert!(result.err().unwrap().to_string().contains("签名无效"));
+            f.compare(&f.old)?;
+            let full = vec![Package {
+                from: None,
+                to: &f.to,
+                bytes: data(None, &f.to)?,
+            }];
+            let files = reconstruct(&original, target, &f.from, &f.to, full, &stop, |_| {})?;
+            let via_mid = reconstruct(&original, target, &f.from, &f.to, chain()?, &stop, |_| {})?;
+            assert_eq!(files.len(), via_mid.len());
+            for (a, b) in files.iter().zip(&via_mid) {
+                assert_eq!((a.name, a.mode, a.link), (b.name, b.mode, b.link));
+                assert_eq!(a.original, b.original);
+                assert_eq!(
+                    a.original,
+                    archive::digest(&archive::installed(&original, a.name, a.link)?)
+                );
+                let official = archive::installed(&trees.join("new").join(os), a.name, a.link)?;
+                assert!(a.data == b.data && a.data == official, "{}", a.name);
+            }
+            println!(
+                "{os} {} → {mid} → {}: rejected corrupt second step, chain and full match all {} official files",
+                f.from,
+                f.to,
+                files.len()
+            );
+            if target == MAC {
+                let prepared = |files| Prepared {
+                    root: f.root.clone(),
+                    from: f.from.clone(),
+                    version: f.to.clone(),
+                    files,
+                };
+                let mut launches = vec![];
+                let failed = prepared(files).commit(|_, _, _| bail!("simulated launch failure"));
+                assert!(failed.unwrap_err().to_string().contains("已保留原版"));
+                f.compare(&f.old)?;
+                prepared(via_mid).commit(|_, _, v| {
+                    launches.push(v.clone());
+                    f.compare(&f.new)
+                })?;
+                assert_eq!(launches.as_slice(), std::slice::from_ref(&f.to));
+                f.compare(&f.new)?;
+                println!("Mac: full update rolled back, chain committed the final version once");
+            }
+        }
         Ok(())
     }
 

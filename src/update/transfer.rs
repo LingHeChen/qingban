@@ -1,6 +1,6 @@
 //! Only fetch fixed-origin, signed, short-lived storage URLs. No automatic
-//! fallback to a larger download when the base or signature is invalid.
-use super::{Asset, ORIGIN, PUBLISHABLE, Prepared, Release, archive, client};
+//! redirects. The editor owns cancellation and the one-time full retry.
+use super::{Asset, ORIGIN, PUBLISHABLE, Prepared, Release, archive, client, install::Package};
 use anyhow::{Context, Result, ensure};
 use std::{
     io::{ErrorKind, Read},
@@ -146,19 +146,56 @@ fn read_download<R: Read>(
     }
 }
 
+// Hold only the selected (bounded) compressed route. Do not touch an
+// installation until all downloads match their catalog size and digest.
 pub(crate) fn prepare(
     release: &Release,
     cancelled: &AtomicBool,
-    mut progress: impl FnMut(u64),
+    mut progress: impl FnMut(usize, u64),
 ) -> Result<Prepared> {
-    let asset = release.delta.as_ref().context("当前版本没有增量包")?;
-    let bytes = download(asset, cancelled, &mut progress)?;
-    ensure!(!cancelled.load(Ordering::Relaxed), "已取消");
-    ensure!(
-        archive::digest(&bytes) == asset.sha256,
-        "增量包与发布记录不符"
-    );
-    Prepared::verify(&bytes, &release.version, cancelled)
+    let packages = collect(release, cancelled, &mut progress)?;
+    let total = release.size();
+    Prepared::verify(packages, &release.version, cancelled, |index| {
+        progress(index, total)
+    })
+}
+
+pub(super) fn collect<'a>(
+    release: &'a Release,
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(usize, u64),
+) -> Result<Vec<Package<'a>>> {
+    let total = release.size();
+    ensure!((1..=archive::LIMIT).contains(&total), "更新包总大小异常");
+    let mut received = 0;
+    let mut packages = Vec::new();
+    let mut fetch = |index, asset: &Asset| -> Result<Vec<u8>> {
+        progress(index, received);
+        let data = download(asset, cancelled, |n| progress(index, received + n))?;
+        ensure!(!cancelled.load(Ordering::Relaxed), "已取消");
+        ensure!(
+            archive::digest(&data) == asset.sha256,
+            "更新包与发布记录不符"
+        );
+        received += asset.size;
+        Ok(data)
+    };
+    if release.deltas.is_empty() {
+        packages.push(Package {
+            from: None,
+            to: &release.version,
+            bytes: fetch(1, release.full.as_ref().context("缺少完整更新包")?)?,
+        });
+    } else {
+        for (i, delta) in release.deltas.iter().enumerate() {
+            packages.push(Package {
+                from: Some(&delta.from),
+                to: &delta.to,
+                bytes: fetch(i + 1, &delta.asset)?,
+            });
+        }
+    }
+    Ok(packages)
 }
 
 #[cfg(test)]
