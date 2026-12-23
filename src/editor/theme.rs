@@ -99,6 +99,7 @@ pub enum Icon {
     AlignL,
     AlignC,
     AlignR,
+    Wrap,
     Bold,
     Italic,
     Under,
@@ -364,6 +365,12 @@ pub fn icon(p: &Brush, id: Icon, r: Rect, col: Ink) {
             path(&[(7, 12), (17, 12)]);
             path(&[(10, 9), (7, 12), (10, 15)]);
             path(&[(14, 9), (17, 12), (14, 15)])
+        }
+        Wrap => {
+            path(&[(3, 5), (21, 5)]);
+            path(&[(3, 11), (18, 11), (21, 13), (21, 16), (18, 18), (11, 18)]);
+            path(&[(14, 15), (11, 18), (14, 21)]);
+            path(&[(3, 18), (8, 18)]);
         }
         AlignL | AlignC | AlignR => {
             for (i, y) in [5, 10, 15, 20].iter().enumerate() {

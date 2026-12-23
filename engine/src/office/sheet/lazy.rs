@@ -43,6 +43,7 @@ pub(super) struct Deferred {
     pub pkg: Package,
     pub strings: Arc<Strings>,
     pub paged: bool,
+    pub digit: f32,
 }
 #[derive(Default)]
 pub(super) struct Data {
@@ -53,12 +54,15 @@ pub(super) struct Data {
     pub frozen_header: bool,
     pub hide_grid: bool,
     pub widths: BTreeMap<usize, f32>,
+    pub default_width: Option<f32>,
+    pub default_height: Option<f32>,
+    pub heights: dimensions::RowHeights,
 }
 #[derive(Default)]
 pub(super) struct Layout {
     pub print: printing::PrintLayout,
     pub readonly: bool,
-    pub merges: BTreeMap<Coord, usize>,
+    pub merges: dimensions::Merges,
     pub extent: Coord,
 }
 impl Layout {
@@ -72,15 +76,17 @@ impl Layout {
             for entry in group.children().filter(|&n| tag(n, "mergeCell")) {
                 if let Some((a, b)) = attr(entry, "ref").and_then(|s| s.split_once(':'))
                     && let (Some(start), Some(end)) = (parse_address(a), parse_address(b))
-                    && start.0 == end.0
-                    && start.1 < end.1
+                    && start.0 <= end.0
+                    && start.1 <= end.1
+                    && start != end
                 {
-                    layout.merges.insert(start, end.1);
+                    layout.merges.add(start, end);
                     layout.extent.0 = layout.extent.0.max(end.0);
                     layout.extent.1 = layout.extent.1.max(end.1);
                 }
             }
         }
+        layout.merges.finish();
         layout
     }
 }
@@ -106,21 +112,37 @@ impl Deferred {
             });
         }
         let data = child(root, "sheetData").context("缺少工作表数据区")?;
+        let defaults = child(root, "sheetFormatPr");
+        let default_width = defaults.and_then(|n| {
+            number(n, "defaultColWidth")
+                .filter(|w| w.is_finite() && *w > 0.)
+                .map(|w| dimensions::pixels(w, self.digit))
+                .or_else(|| {
+                    number(n, "baseColWidth")
+                        .filter(|w| w.is_finite() && *w > 0.)
+                        .map(|w| (w * self.digit + 5.).round().clamp(1., 4096.))
+                })
+        });
+        let default_height = defaults
+            .and_then(|n| number(n, "defaultRowHeight"))
+            .filter(|&h| dimensions::valid_height(h))
+            .map(|h| h.clamp(0.75, 409.5));
         let mut widths = BTreeMap::new();
         if let Some(cols) = child(root, "cols") {
             for col in cols.children().filter(|&n| tag(n, "col")) {
+                let Some(width) = number(col, "width").filter(|w| w.is_finite() && *w > 0.) else {
+                    continue;
+                };
                 let left = number(col, "min").unwrap_or(1.) as usize;
                 let right = number(col, "max").unwrap_or(1.) as usize;
                 for c in left.max(1)..=right.min(COLS) {
-                    widths.insert(
-                        c - 1,
-                        (number(col, "width").unwrap_or(12.) * 7.8).clamp(46., 640.),
-                    );
+                    widths.insert(c - 1, dimensions::pixels(width, self.digit));
                 }
             }
         }
         let mut row_index = 0;
         let mut cells = BTreeMap::new();
+        let mut overrides = BTreeMap::new();
         let mut extent = (0, 0);
         for row in data.children().filter(|&n| tag(n, "row")) {
             let r = attr(row, "r")
@@ -129,6 +151,9 @@ impl Deferred {
                 .unwrap_or(row_index);
             ensure!(r < ROWS, "工作表行号超出范围");
             row_index = r + 1;
+            if let Some(h) = number(row, "ht").filter(|&h| dimensions::valid_height(h)) {
+                overrides.insert(r, h);
+            }
             let mut col = 0;
             for node in row.children().filter(|&n| tag(n, "c")) {
                 let at = attr(node, "r").and_then(parse_address).unwrap_or((r, col));
@@ -147,8 +172,15 @@ impl Deferred {
         let hide_grid = child(root, "sheetViews")
             .and_then(|n| child(n, "sheetView"))
             .is_some_and(|n| matches!(attr(n, "showGridLines"), Some("0" | "false")));
+        let mut heights = dimensions::RowHeights::default();
+        for (row, h) in overrides {
+            heights.push(row, h);
+        }
         Ok(Data {
             paged,
+            heights,
+            default_width,
+            default_height,
             cells,
             hide_grid,
             extent,

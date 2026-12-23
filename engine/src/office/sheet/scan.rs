@@ -31,6 +31,7 @@ pub(super) struct Scanner {
     bom: u64,
     next: usize,
     pub last_col: usize,
+    pub heights: Vec<(usize, f32)>,
     data_start: u64,
     data_end: Option<u64>,
     formulas: Vec<u32>,
@@ -96,6 +97,7 @@ impl Scanner {
                 bom,
                 next: 0,
                 last_col: 0,
+                heights: Vec::new(),
                 data_start,
                 data_end: empty.then_some(data_start),
                 formulas: Vec::new(),
@@ -148,6 +150,8 @@ impl Scanner {
             }
             fallback.clear();
             let tail = self.batch(file, self.next, &mut fallback)?;
+            // Projection is a one-pass read. Only the paged index stores layout.
+            self.heights.clear();
             for &entry in &fallback {
                 let row = entry.number as usize;
                 if rows.contains(&row) {
@@ -208,6 +212,12 @@ impl Scanner {
                         );
                         self.next = r + 1;
                         col = 0;
+                        if let Some(a) = t.try_get_attribute("ht")?
+                            && let Ok(h) = a.value.parse::<f32>()
+                            && dimensions::valid_height(h)
+                        {
+                            self.heights.push((r, h));
+                        }
                         let e = Entry {
                             number: r as u32,
                             start: start as u32,

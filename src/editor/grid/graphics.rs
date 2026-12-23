@@ -93,7 +93,7 @@ pub(super) fn extent(used: Coord, items: &[SheetDrawing]) -> Coord {
 pub(super) struct Canvas<'a> {
     pub start: Location,
     pub xs: &'a [f32],
-    pub row: f32,
+    pub axis: &'a layout::Axis<'a>,
     pub scale: f32,
     pub clip: Rect,
 }
@@ -101,7 +101,7 @@ impl Canvas<'_> {
     fn at(&self, (r, c): Coord, off: [f32; 2]) -> Location {
         pos2(
             self.start.x + self.xs[c],
-            (self.start.y as f64 + self.row as f64 * r as f64) as f32,
+            (self.start.y as f64 + self.axis.top(r)) as f32,
         ) + vec2(off[0], off[1]) * self.scale
     }
     pub(super) fn draw(&self, u: &mut Pane, v: &mut View, items: &[SheetDrawing]) {

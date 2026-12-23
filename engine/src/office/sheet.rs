@@ -7,6 +7,8 @@ mod analysis;
 mod borders;
 pub use borders::{Border, BorderLines, BorderPlacement, BorderStyle, Borders};
 mod csv;
+mod dimensions;
+pub use dimensions::Vertical;
 mod drawings;
 pub use drawings::SheetDrawing;
 pub(super) use drawings::import_charts;
@@ -101,6 +103,9 @@ pub struct Format {
     pub fill: Option<u32>,
     pub borders: Borders,
     pub align: Option<Align>,
+    pub vertical: Vertical,
+    pub wrap: bool,
+    pub justify: bool,
     pub size: f32,
     num: NumberFormat,
 }
@@ -112,6 +117,9 @@ impl Default for Format {
             fill: None,
             borders: Borders::default(),
             align: None,
+            vertical: Vertical::default(),
+            wrap: false,
+            justify: false,
             size: 11.,
             num: NumberFormat::General,
         }
@@ -152,17 +160,19 @@ impl Sheet {
         self.edits.len() + self.formats.len() + self.resized.len() + usize::from(self.rebuild_cache)
     }
     pub fn column_width(&self, col: usize) -> f32 {
+        let data = self.data();
         self.resized
             .get(&col)
-            .or_else(|| self.data().widths.get(&col))
+            .or_else(|| data.widths.get(&col))
             .copied()
+            .or(data.default_width)
             .unwrap_or(106.)
     }
     pub fn set_width(&mut self, col: usize, width: f32) -> bool {
         if self.readonly() || col >= COLS || !width.is_finite() {
             return false;
         }
-        let width = width.round().clamp(46., 640.);
+        let width = width.round().clamp(8., 640.);
         if (self.column_width(col) - width).abs() < 0.5 {
             return false;
         }
@@ -249,17 +259,12 @@ impl Sheet {
         self.visible_span(at)
     }
     pub fn visible_span(&self, at: Coord) -> (usize, usize) {
-        if let Some((&(row, left), &right)) = self.layout().merges.range(..=at).next_back()
-            && at.0 == row
-            && at.1 <= right
-        {
-            return (left, right);
-        }
-        (at.1, at.1)
+        let (first, last) = self.merged_bounds(at);
+        (first.1, last.1)
     }
     pub fn locked(&self, at: Coord) -> bool {
         self.layout().readonly
-            || self.visible_span(at).0 != at.1
+            || self.merged_bounds(at).0 != at
             || self.base_cell(at, |c| c.protected).unwrap_or(false)
     }
     pub fn set(&mut self, at: Coord, s: String) -> bool {
@@ -401,7 +406,8 @@ impl Sheet {
         let old = child(root, "cols");
         let mut parts = BTreeMap::new();
         let mut remaining = self.resized.clone();
-        let units = |width: f32| format!("{:.5}", width / 7.8);
+        let digit = self.base.pending.as_ref().map_or(7., |s| s.digit);
+        let units = |width: f32| format!("{:.8}", (width / digit * 256.).floor() / 256.);
         if let Some(cols) = old {
             for col in cols.children().filter(|&n| tag(n, "col")) {
                 let index = |attr_name| attr(col, attr_name)?.parse::<usize>().ok()?.checked_sub(1);
@@ -728,12 +734,12 @@ impl Book {
         let mut archive = pkg.archive();
         progress.report(10)?;
         let shared = Arc::new(Strings::new(&pkg)?);
-        let formats = Arc::new(
-            pkg.xml(STYLE)
-                .ok()
-                .and_then(|v| parse_styles(&v, &pkg).ok())
-                .unwrap_or_default(),
-        );
+        let (formats, digit) = pkg
+            .xml(STYLE)
+            .ok()
+            .and_then(|v| parse_styles(&v, &pkg).ok())
+            .unwrap_or_else(|| (Vec::new(), 7.));
+        let formats = Arc::new(formats);
         let list = child(doc.root_element(), "sheets").context("没有工作表目录")?;
         let mut sheets = vec![];
         // Many small sheets should not collectively bypass the memory bound.
@@ -761,6 +767,7 @@ impl Book {
                         pkg: pkg.clone(),
                         strings: shared.clone(),
                         paged,
+                        digit,
                     }),
                     ..Default::default()
                 }),
@@ -1066,7 +1073,7 @@ fn rich_text(n: Node) -> String {
         .filter_map(|el| el.text())
         .collect()
 }
-fn parse_styles(xml: &str, pkg: &Package) -> Result<Vec<Format>> {
+fn parse_styles(xml: &str, pkg: &Package) -> Result<(Vec<Format>, f32)> {
     let doc = Document::parse(xml)?;
     let root = doc.root_element();
     let records = |name| {
@@ -1076,6 +1083,17 @@ fn parse_styles(xml: &str, pkg: &Package) -> Result<Vec<Format>> {
             .collect::<Vec<_>>()
     };
     let fonts = records("fonts");
+    let named = records("cellStyleXfs");
+    let normal = records("cellStyles")
+        .into_iter()
+        .find(|&n| attr(n, "builtinId") == Some("0"))
+        .and_then(|n| attr(n, "xfId")?.parse::<usize>().ok())
+        .unwrap_or(0);
+    let normal_font = named
+        .get(normal)
+        .and_then(|&n| attr(n, "fontId")?.parse::<usize>().ok())
+        .unwrap_or(0);
+    let digit = dimensions::digit_width(fonts.get(normal_font).copied());
     let fills = records("fills");
     let borders = borders::read(root, pkg);
     let mut custom = HashMap::new();
@@ -1125,12 +1143,27 @@ fn parse_styles(xml: &str, pkg: &Package) -> Result<Vec<Format>> {
                 fmt.color = c
             }
         }
-        fmt.align = match child(xf, "alignment").and_then(|v| attr(v, "horizontal")) {
-            Some("center") => Some(Align::Center),
-            Some("right") => Some(Align::Right),
-            Some("left") => Some(Align::Left),
-            _ => None,
-        };
+        let inherited = named
+            .get(index("xfId"))
+            .and_then(|&x| child(x, "alignment"));
+        let alignment = child(xf, "alignment")
+            .filter(|_| !matches!(attr(xf, "applyAlignment"), Some("0" | "false")))
+            .or(inherited);
+        if let Some(a) = alignment {
+            fmt.align = match attr(a, "horizontal") {
+                Some("center" | "centerContinuous") => Some(Align::Center),
+                Some("right") => Some(Align::Right),
+                Some("left" | "justify" | "distributed") => Some(Align::Left),
+                _ => None,
+            };
+            fmt.justify = matches!(attr(a, "horizontal"), Some("justify" | "distributed"));
+            fmt.wrap = matches!(attr(a, "wrapText"), Some("1" | "true"));
+            fmt.vertical = match attr(a, "vertical") {
+                Some("top") => Vertical::Top,
+                Some("center" | "distributed" | "justify") => Vertical::Center,
+                _ => Vertical::Bottom,
+            };
+        }
         fmt.fill = fills
             .get(index("fillId"))
             .and_then(|&n| desc(n, "fgColor"))
@@ -1138,7 +1171,7 @@ fn parse_styles(xml: &str, pkg: &Package) -> Result<Vec<Format>> {
             .and_then(rgb);
         list.push(fmt)
     }
-    Ok(list)
+    Ok((list, digit))
 }
 fn extend_styles(xml: &str, original: &[Format], formats: &[(usize, Format)]) -> Result<String> {
     let doc = Document::parse(xml)?;
@@ -1181,20 +1214,50 @@ fn extend_styles(xml: &str, original: &[Format], formats: &[(usize, Format)]) ->
             fields.extend([("borderId", id.to_string()), ("applyBorder", "1".into())]);
         }
         let mut inner = contents(xf).to_owned();
-        if old.align != fmt.align {
+        if (old.align, old.wrap, old.justify) != (fmt.align, fmt.wrap, fmt.justify) {
             fields.push(("applyAlignment", "1".into()));
-            let horizontal = match fmt.align {
-                Some(Align::Center) => "center",
-                Some(Align::Right) => "right",
-                Some(Align::Left) => "left",
-                None => "general",
+            let mut attrs = vec![];
+            if old.align != fmt.align || old.justify != fmt.justify {
+                let horizontal = match fmt.align {
+                    _ if fmt.justify => "justify",
+                    Some(Align::Center) => "center",
+                    Some(Align::Right) => "right",
+                    Some(Align::Left) => "left",
+                    None => "general",
+                };
+                attrs.push(("horizontal", horizontal.to_owned()));
+            }
+            if old.wrap != fmt.wrap {
+                attrs.push(("wrapText", u8::from(fmt.wrap).to_string()));
+            }
+            let own = child(xf, "alignment")
+                .filter(|_| !matches!(attr(xf, "applyAlignment"), Some("0" | "false")));
+            let inherited = || {
+                let id = attr(xf, "xfId").and_then(|s| s.parse().ok()).unwrap_or(0);
+                let record = child(root, "cellStyleXfs")?
+                    .children()
+                    .filter(Node::is_element)
+                    .nth(id)?;
+                child(record, "alignment")
+            };
+            let alignment = if let Some(n) = own.or_else(inherited) {
+                format!(
+                    "{}>{}</{}>",
+                    replace_attrs(n, &attrs),
+                    contents(n),
+                    qname(n)
+                )
+            } else {
+                let mut tag = String::from("<alignment");
+                for (key, value) in attrs {
+                    tag.push_str(&format!(r#" {key}="{value}""#));
+                }
+                tag + "/>"
             };
             if let Some(n) = child(xf, "alignment") {
-                let head = replace_attrs(n, &[("horizontal", horizontal.to_owned())]);
-                inner =
-                    inner.replacen(raw(n), &format!("{head}>{}</{}>", contents(n), qname(n)), 1);
+                inner = inner.replacen(raw(n), &alignment, 1);
             } else {
-                inner.insert_str(0, &format!(r#"<alignment horizontal="{horizontal}"/>"#));
+                inner.insert_str(0, &alignment);
             }
         }
         let open = replace_attrs(xf, &fields);

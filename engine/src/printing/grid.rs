@@ -4,7 +4,9 @@ use super::*;
 mod drawings;
 use crate::office::{
     formula::Calc,
-    sheet::{BorderLines, Borders, COLS, Coord, ROWS, Sheet, address, column, parse_address},
+    sheet::{
+        BorderLines, Borders, COLS, Coord, ROWS, Sheet, Vertical, address, column, parse_address,
+    },
 };
 use anyhow::{Context, bail};
 use std::collections::HashSet;
@@ -161,6 +163,7 @@ pub(super) struct Table {
     scale: f32,
     widths: Vec<f32>,
     heights: Vec<f32>,
+    default_height: f32,
     /// One left-aligned label can use the rest of an otherwise empty row.
     /// This is a display decision only. It never merges the source cells.
     labels: HashSet<usize>,
@@ -212,14 +215,7 @@ impl Table {
         let sh = &book.sheets[sheet];
         let area = Area::new(sh, view, opt, stop)?;
         let widths = (area.first.1..area.first.1 + area.cols)
-            .map(|c| {
-                let width = sh.column_width(c) * 0.75;
-                if width.is_finite() {
-                    width.clamp(32., 480.)
-                } else {
-                    80.
-                }
-            })
+            .map(|c| drawings::width(sh, c))
             .collect::<Vec<_>>();
         let full_width = widths.iter().sum::<f32>();
         let fit_width = (f.w / full_width).min(1.);
@@ -244,6 +240,7 @@ impl Table {
             scale,
             widths,
             heights: vec![],
+            default_height: sh.default_row_height().unwrap_or(BASE_ROW),
             labels: HashSet::new(),
             columns: vec![],
             rows: vec![],
@@ -294,9 +291,10 @@ impl Table {
                     let at = (row, first);
                     let fmt = sh.style(at);
                     if fmt.fill.is_none()
+                        && !fmt.wrap
                         && fmt.borders == Borders::default()
                         && fmt.align.unwrap_or_default() == Align::Left
-                        && sh.visible_span(at) == (first, first)
+                        && sh.merged_bounds(at) == (at, at)
                         && sh.is_literal(at)
                     {
                         let text = sh.literal_text(at);
@@ -316,9 +314,17 @@ impl Table {
                         }
                     }
                 }
-                let mut height = BASE_ROW;
+                if let Some(h) = sh.custom_row_height(row) {
+                    plan.heights.push(h);
+                    continue;
+                }
+                let mut height = plan.default_height;
                 let mut cropped = false;
                 plan.cells_at(sh, row, 0..plan.area.cols, |c, width| {
+                    let (a, b) = sh.merged_bounds((row, c));
+                    if a.0 != b.0 && plan.area.mapped.is_none() {
+                        return;
+                    }
                     let fmt = sh.style((row, c));
                     let text = calc.display((row, c));
                     if !text.is_empty() {
@@ -329,7 +335,7 @@ impl Table {
                         } else {
                             measure.text(
                                 value,
-                                [0., 0., (width - 2. * PAD) * scale, 10000.],
+                                [0., 0., (width - 2. * PAD).max(1.) * scale, 10000.],
                                 style,
                                 false,
                             ) / scale
@@ -343,9 +349,21 @@ impl Table {
                 plan.limited |= cropped;
                 plan.heights.push(height);
             }
+        } else if sh.has_custom_heights() {
+            // Reuse indexed heights; never decompress a million rows just
+            // to show the first page of a large worksheet.
+            for r in 0..plan.area.rows {
+                if r % 1024 == 0 {
+                    check(stop)?;
+                }
+                let h = sh
+                    .custom_row_height(plan.area.row(r))
+                    .unwrap_or(plan.default_height);
+                plan.heights.push(h);
+            }
         }
-        let heights = if fixed {
-            BASE_ROW * plan.area.rows as f32
+        let heights = if plan.heights.is_empty() {
+            plan.default_height * plan.area.rows as f32
         } else {
             plan.heights.iter().sum()
         };
@@ -362,7 +380,8 @@ impl Table {
         let cap = available - heading_height;
         ensure!(
             heading_height <= available + 0.01
-                && (header.end == plan.area.rows || cap + 0.01 >= BASE_ROW),
+                && (header.end == plan.area.rows
+                    || cap + 0.01 >= plan.default_height.min(BASE_ROW)),
             "重复表头太高，请减少行数、缩放比例或边距"
         );
         for (i, h) in plan.heights.iter_mut().enumerate() {
@@ -374,7 +393,25 @@ impl Table {
         }
         plan.drawings = drawings::Regions::new(&plan, sh);
         let keep_columns = plan.drawings.protected_bands(false, f.w / scale);
-        let keep_rows = plan.drawings.protected_bands(true, cap);
+        let mut keep_rows = plan.drawings.protected_bands(true, cap);
+        if plan.area.mapped.is_none() {
+            for (a, b) in sh.vertical_merges() {
+                if a.0 < plan.area.first.0
+                    || b.0 >= plan.area.first.0 + plan.area.rows
+                    || a.1 < plan.area.first.1
+                    || a.1 >= plan.area.first.1 + plan.area.cols
+                {
+                    continue;
+                }
+                let span = (a.0 - plan.area.first.0)..(b.0 + 1 - plan.area.first.0);
+                if span.len() as f32 * 0.75 <= cap
+                    && span.clone().map(|i| plan.height(i)).sum::<f32>() <= cap + 0.01
+                {
+                    keep_rows.push(span);
+                }
+            }
+            keep_rows.sort_by_key(|r| std::cmp::Reverse(r.start));
+        }
         let mut first = 0;
         let mut used = 0.;
         for (i, &w) in plan.widths.iter().enumerate() {
@@ -419,8 +456,8 @@ impl Table {
             let space = if title.is_empty() { available } else { cap };
             let end = breaks.peek().copied().unwrap_or(plan.area.rows);
             let mut next = first;
-            if fixed {
-                next = end.min(first + (((space + 0.02) / BASE_ROW) as usize).max(1));
+            if plan.heights.is_empty() {
+                next = end.min(first + (((space + 0.02) / plan.default_height) as usize).max(1));
             } else {
                 let mut used = 0.;
                 while next < end && used + plan.height(next) <= space + 0.02 {
@@ -450,7 +487,10 @@ impl Table {
         Ok(plan)
     }
     fn height(&self, row: usize) -> f32 {
-        self.heights.get(row).copied().unwrap_or(BASE_ROW)
+        self.heights
+            .get(row)
+            .copied()
+            .unwrap_or(self.default_height)
     }
     pub(super) fn pages(&self) -> usize {
         self.columns.len() * self.rows.len()
@@ -574,13 +614,36 @@ impl Table {
             let row = self.area.row(i);
             sh.prepare(row..row + 1, stop)?;
             check(stop)?;
-            let h = self.height(i) * k;
+            let row_height = self.height(i) * k;
+            let band = if rows.heading.contains(&i) {
+                &rows.heading
+            } else {
+                &rows.data
+            };
             let mut x = x0;
             self.cells_at(sh, row, cols.clone(), |col, width| {
                 let width = width * k;
-                let rect = [x, y, width, h];
                 let at = (row, col);
-                let fmt = sh.display_style(at);
+                let (anchor, end) = sh.merged_bounds(at);
+                let vertical = self.area.mapped.is_none() && anchor.0 != end.0;
+                // A merge crossing a manual break gets a clipped perimeter on
+                // each page. The anchor's text is only printed on its own page.
+                if vertical && row != anchor.0 && i != band.start {
+                    x += width;
+                    return;
+                }
+                let h = if vertical {
+                    let last = (end.0 + 1 - self.area.first.0).min(band.end);
+                    (i..last).map(|r| self.height(r)).sum::<f32>() * k
+                } else {
+                    row_height
+                };
+                let rect = [x, y, width, h];
+                let fmt = if self.area.mapped.is_some() && anchor.0 != row {
+                    sh.style(at)
+                } else {
+                    sh.display_style(at)
+                };
                 borders.add(rect, fmt.borders);
                 if let Some(color) = fmt.fill {
                     out.geom(0, rect, color)
@@ -590,31 +653,31 @@ impl Table {
                 }
                 let text = calc.display(at);
                 if !text.is_empty() {
-                    let p = PAD * k;
+                    let p = (PAD * k).min(width * 0.2);
                     let mut st = cell_style(fmt, &text, k);
-                    let room = width - 2. * p;
+                    let room = (width - 2. * p).max(0.1);
                     let numeric = amount(&text);
-                    if self.fixed || numeric {
+                    let multiline = text.contains(['\n', '\r']) || fmt.wrap && opt.wrap;
+                    if self.fixed && !multiline || numeric {
                         let flat = bounded(&text).replace(['\r', '\n'], " ");
                         let advance = out.advance(&flat, st);
                         if numeric && advance > room {
                             st.size = (st.size * room / advance).max(1.)
                         }
-                        st.size = st.size.min((h - 2. * k) / 1.45);
+                        st.size = st.size.min((h - 2. * k) / 1.45).max(1.);
                         let shown = ellipsize(out, &flat, st, room, text.len() > flat.len());
-                        out.line(
-                            &shown,
-                            [x + p, y + (h - st.size * 1.28).max(0.) * 0.5, room, h],
-                            st,
-                        );
+                        let top = text_top(fmt.vertical, h, st.size * 1.28, k);
+                        out.line(&shown, [x + p, y + top, room, h - top], st);
                     } else {
-                        let top = VERTICAL_PAD * k;
-                        out.text(bounded(&text), [x + p, y + top, room, h - top], st, true);
+                        let value = bounded(&text).replace("\r\n", "\n").replace('\r', "\n");
+                        let height = out.text(&value, [0., 0., room, 10000.], st, false);
+                        let top = text_top(fmt.vertical, h, height, k);
+                        out.text(&value, [x + p, y + top, room, h - top], st, true);
                     }
                 }
                 x += width;
             });
-            y += h;
+            y += row_height;
         }
         // User-defined rules print even when the optional gray grid is hidden.
         borders.paint([x0, f.y, w, y - f.y], 0.75 * k, |rect, color| {
@@ -634,6 +697,16 @@ impl Table {
             k,
         );
         Ok(())
+    }
+}
+
+fn text_top(align: Vertical, height: f32, text: f32, scale: f32) -> f32 {
+    let remaining = (height - text).max(0.);
+    let inset = (VERTICAL_PAD * scale).min(remaining * 0.5);
+    match align {
+        Vertical::Top => inset,
+        Vertical::Center => remaining * 0.5,
+        Vertical::Bottom => remaining - inset,
     }
 }
 

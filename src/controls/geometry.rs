@@ -252,9 +252,6 @@ impl Align2 {
     pub const RIGHT_CENTER: Self = Self(Align::Max, Align::Center);
     pub const CENTER_BOTTOM: Self = Self(Align::Center, Align::Max);
     pub const CENTER_CENTER: Self = Self(Align::Center, Align::Center);
-    pub fn anchor_size(self, anchor: Location, size: Delta) -> Rect {
-        Rect::from_min_size(self.origin(anchor, size), size)
-    }
     pub fn origin(self, anchor: Location, size: Delta) -> Location {
         anchor - vec2(self.0.offset(size.x), self.1.offset(size.y))
     }

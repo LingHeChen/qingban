@@ -5,6 +5,7 @@ mod context;
 mod fill;
 mod filter;
 mod graphics;
+mod layout;
 mod prepare;
 mod recalc;
 mod selection;
@@ -31,6 +32,7 @@ pub struct GridState {
     border_pen: Border,
     slot: usize,
     viewport: viewport::Viewport,
+    measured: layout::Measured,
     pending: Option<prepare::Pending>,
     structure: Option<prepare::Structure>,
     cleanup: Option<Box<clean::Dialog>>,
@@ -120,12 +122,22 @@ impl GridState {
     pub(super) fn region(&self) -> (Coord, Coord) {
         Area::bounds(self.at, self.anchor)
     }
-    fn move_by(&mut self, x: isize, y: isize, extend: bool) {
-        let (r, c) = self.at;
-        self.at = (
+    fn merged(&self, sh: &Sheet, at: Coord) -> (Coord, Coord) {
+        layout::bounds(
+            sh,
+            at,
+            self.filter.result.as_ref().map(|p| p.rows.as_slice()),
+        )
+    }
+    fn move_by(&mut self, sh: &Sheet, x: isize, y: isize, extend: bool) {
+        let (a, b) = self.merged(sh, self.at);
+        let r = if y > 0 { b.0 } else { a.0 };
+        let c = if x > 0 { b.1 } else { a.1 };
+        let to = (
             r.saturating_add_signed(y).min(self.last(ROWS - 1)),
             c.saturating_add_signed(x).min(COLS - 1),
         );
+        self.at = self.merged(sh, to).0;
         if !extend {
             self.clear_others();
             self.anchor = self.at
@@ -134,7 +146,7 @@ impl GridState {
     }
     fn edit(&mut self, sh: &Sheet) {
         let old = sh.input(self.physical(self.at));
-        self.expanded = old.contains(['\r', '\n']);
+        self.expanded = old.contains(['\r', '\n']) || sh.style(self.physical(self.at)).wrap;
         self.original = Some(old.into());
         self.inline = !self.expanded;
         self.focus = true;
@@ -166,6 +178,13 @@ fn each(v: &mut View, sh: &mut Sheet, mut op: impl FnMut(&mut Sheet, Coord) -> b
 }
 fn region_size(lo: Coord, hi: Coord) -> usize {
     (hi.0 + 1 - lo.0) * (hi.1 + 1 - lo.1)
+}
+fn set_wrap(v: &mut View, sheet: &mut Sheet, wrap: bool) {
+    each(v, sheet, move |sh, at| {
+        let mut fmt = sh.style(at);
+        fmt.wrap = wrap;
+        sh.set_style(at, fmt)
+    });
 }
 pub fn toolbar(ui: &mut Pane, d: &mut Book, v: &mut View, cmd: &mut Command) {
     if !d.sheets[v.index].initialized() {
@@ -266,13 +285,17 @@ pub fn toolbar(ui: &mut Pane, d: &mut Book, v: &mut View, cmd: &mut Command) {
             (Icon::AlignC, Justify::Center, "居中"),
             (Icon::AlignR, Justify::Right, "右对齐"),
         ] {
-            if button(ui, ic, name, fmt.align == Some(a), writable) {
+            if button(ui, ic, name, fmt.align == Some(a) && !fmt.justify, writable) {
                 each(v, sheet, move |s, at| {
                     let mut f = s.style(at);
                     f.align = Some(a);
+                    f.justify = false;
                     s.set_style(at, f)
                 })
             }
+        }
+        if button(ui, Icon::Wrap, "自动换行", fmt.wrap, writable) {
+            set_wrap(v, sheet, !fmt.wrap);
         }
         sep(ui);
         if !v.grid.projected() && !v.grid.multiple() && filter::compact(ui, None, "自动求和", false)
@@ -401,8 +424,7 @@ fn key_input(ui: &Pane, sh: &mut Sheet, before: &[Sheet], after: &[Sheet], v: &m
             }
         });
         if let Some(at) = target {
-            v.grid
-                .extend_to((at.0, sh.visible_span(v.grid.physical(at)).0), shift);
+            v.grid.extend_to(v.grid.merged(sh, at).0, shift);
             v.jump = true;
             return;
         }
@@ -417,14 +439,7 @@ fn key_input(ui: &Pane, sh: &mut Sheet, before: &[Sheet], after: &[Sheet], v: &m
     ] {
         if ui.input(|i| i.key_pressed(k)) {
             let extend = shift && !matches!(k, Key::Tab | Key::Enter);
-            if x > 0 {
-                v.grid.at.1 = sh.visible_span(v.grid.physical(v.grid.at)).1;
-            }
-            v.grid.move_by(x, y, extend);
-            v.grid.at.1 = sh.visible_span(v.grid.physical(v.grid.at)).0;
-            if !extend {
-                v.grid.anchor = v.grid.at;
-            }
+            v.grid.move_by(sh, x, y, extend);
             v.jump = true;
             return;
         }
@@ -591,6 +606,7 @@ fn input(ui: &mut Pane, r: Rect, sh: &mut Sheet, v: &mut View, inline: bool) {
                 1
             };
             v.grid.move_by(
+                sh,
                 if tab { delta } else { 0 },
                 if tab { 0 } else { delta },
                 false,
@@ -665,9 +681,9 @@ fn formula_bar(ui: &mut Pane, sh: &mut Sheet, v: &mut View, r: Rect) {
         Rect::from_min_max(r.min + vec2(5., 4.), r.left_bottom() + vec2(93., -4.)),
     );
     if v.grid.at == v.grid.anchor {
-        let left = sh.visible_span(v.grid.physical(v.grid.at)).0;
-        v.grid.at.1 = left;
-        v.grid.anchor.1 = left;
+        let anchor = v.grid.merged(sh, v.grid.at).0;
+        v.grid.at = anchor;
+        v.grid.anchor = anchor;
     }
     let p = ui.painter();
     line(p, r.left_bottom(), r.right_bottom(), LINE);
@@ -886,7 +902,7 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
         if key == Key::ArrowDown {
             c = v.grid.at.1;
         }
-        v.grid.extend_to((r, sh.visible_span((r, c)).0), shift);
+        v.grid.extend_to(v.grid.merged(sh, (r, c)).0, shift);
         v.jump = true;
     }
     if ui.is_enabled()
@@ -908,7 +924,6 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
     let grid = Rect::from_min_max(formula.left_bottom(), pos2(area.right(), tabs.top()));
     ui.painter().rect_filled(grid, 0, WHITE);
     let z = v.zoom;
-    let rh = (31. * z).max(15.);
     let mut u = sub(ui, grid, ("grid", v.index));
     // A backwards selection can extend beyond both the active cell and used range.
     let areas = v.grid.areas();
@@ -930,7 +945,11 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
         .grid
         .frozen
         .unwrap_or_else(|| sh.frozen_header() || v.grid.projected_header());
-    let pinned = if frozen { rh } else { 0. };
+    let mut measured = std::mem::take(&mut v.grid.measured);
+    measured.prepare(sh, v, &rows);
+    let axis = layout::Axis::new(sh, &measured, z);
+    let mut adjustments = Vec::new();
+    let pinned = if frozen { axis.height(0) } else { 0. };
     // Leave room for new data, without a viewport full of blank rows at
     // the end of the scrollbar on long sheets.
     let mut col_count = if sh.paged() && sh.has_dimension() {
@@ -981,7 +1000,7 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
             let origin = u.min_rect().min;
             u.set_min_size(vec2(
                 xs[col_count] + heads.x,
-                row_count as f32 * rh + heads.y,
+                axis.top(row_count) as f32 + heads.y,
             ));
             let start = origin + heads;
             let cells = Rect::from_min_max(grid.min + heads, grid.max);
@@ -990,15 +1009,22 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                 if frozen && r == 0 {
                     cells.top()
                 } else {
-                    (start.y as f64 + rh as f64 * r as f64) as f32
+                    (start.y as f64 + axis.top(r)) as f32
                 }
             };
-            let cell = |at: Coord| {
-                let (a, b) = sh.visible_span(real(at));
+            let bounds = |at| layout::bounds(sh, at, rows.as_deref().map(Vec::as_slice));
+            let area_rect = |a: Coord, b: Coord| {
                 Rect::from_min_size(
-                    pos2(start.x + xs[a], row_y(at.0)),
-                    vec2(xs[b + 1] - xs[a], rh),
+                    pos2(start.x + xs[a.1], row_y(a.0)),
+                    vec2(
+                        xs[b.1 + 1] - xs[a.1],
+                        (axis.top(b.0 + 1) - axis.top(a.0)) as f32,
+                    ),
                 )
+            };
+            let cell = |at: Coord| {
+                let (a, b) = bounds(at);
+                area_rect(a, b)
             };
             let selected = cell(v.grid.at);
             let visible_area = if v.grid.at.0 == 0 { cells } else { scrolling };
@@ -1018,10 +1044,11 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                 u.scroll_to_rect(r, None);
                 v.jump = false
             }
-            let first = ((vp.top() / rh) as usize)
+            let first = axis
+                .row(f64::from(vp.top()), row_count)
                 .max(usize::from(frozen))
                 .min(row_count);
-            let last = ((vp.bottom() / rh).ceil() as usize + 1).min(row_count);
+            let last = (axis.row(f64::from(vp.bottom()), row_count) + 2).min(row_count);
             let left = xs.partition_point(|x| *x < vp.left()).saturating_sub(1);
             let right = xs.partition_point(|x| *x < vp.right()).min(col_count);
             let visible = (first..last).chain(frozen.then_some(0));
@@ -1037,19 +1064,31 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
             let show_grid = sh.show_grid_lines();
             let mut rules = BorderLines::default();
             let mut pinned_rules = BorderLines::default();
-            for r in visible.clone() {
-                if !sh.ready(real((r, 0)).0) {
+            for view_row in visible.clone() {
+                let physical = real((view_row, 0)).0;
+                let mut needed = 0_f32;
+                if !sh.ready(physical) {
                     missing = true;
                     continue;
                 }
-                let clip = if r == 0 { cells } else { scrolling };
+                let clip = if view_row == 0 { cells } else { scrolling };
                 let p = u.painter().with_clip_rect(clip);
-                let mut next = sh.visible_span(real((r, left))).0;
+                let mut next = left;
                 while next < right {
-                    let c = next;
+                    let ((r, c), end) = bounds((view_row, next));
+                    next = end.1 + 1;
+                    // Paint one complete, clipped rectangle, even when its
+                    // anchor has scrolled out of view.
+                    if r != view_row && (view_row != first || frozen && r == 0) {
+                        continue;
+                    }
                     let at = real((r, c));
-                    next = sh.visible_span(at).1 + 1;
-                    let rect = cell((r, c));
+                    if r != view_row && !sh.ready(at.0) {
+                        v.grid.viewport.request(u.ctx(), sh, at.0..at.0 + 1, at.0);
+                        missing = true;
+                        continue;
+                    }
+                    let rect = area_rect((r, c), end);
                     let clipped = rect.intersect(clip);
                     if !clipped.is_positive() {
                         continue;
@@ -1136,53 +1175,20 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                         } else {
                             rgb(f.color)
                         };
-                        let size = (f.size * 1.23 * z).clamp(7., rh * 0.76);
                         let numeric = !sh.is_literal(at)
                             && (s.parse::<f64>().is_ok() || sh.input(at).parse::<f64>().is_ok());
-                        let align = f.align.unwrap_or(if numeric {
-                            Justify::Right
-                        } else {
-                            Justify::Left
-                        });
-                        let a = Align2(edit::align(align), Align::Center);
-                        let inner = rect.shrink2(vec2(7. * z, 1.));
-                        let cropped = p.with_clip_rect(inner.intersect(clip));
-                        let pt = match align {
-                            Justify::Left => inner.left_center(),
-                            Justify::Right => inner.right_center(),
-                            _ => inner.center(),
-                        };
-                        let layout = |s: String, px| {
-                            cropped.layout_no_wrap(
-                                s,
-                                if f.bold { heavy(px) } else { font(px) },
-                                color,
-                            )
-                        };
-                        let mut preview = truncate(&s, 170);
-                        if preview.contains(['\n', '\r', '\t']) {
-                            preview = preview
-                                .replace("\r\n", "\n")
-                                .replace(['\n', '\r'], " ↵ ")
-                                .replace('\t', "  ");
-                            overflow = true;
+                        let (cropped, height) = layout::CellText {
+                            value: &s,
+                            format: f,
+                            numeric,
+                            color,
+                            zoom: z,
                         }
-                        let mut text = layout(preview, size);
-                        if numeric && text.size().x > inner.width() {
-                            // Never crop leading digits off a number. Allow a small
-                            // font adjustment for timestamp columns, then use a
-                            // familiar overflow marker with the full value on hover.
-                            let fit = (size * (inner.width() - 2.) / text.size().x)
-                                .max((size * 0.74).max(7.));
-                            text = layout(truncate(&s, 170), fit);
-                            if text.size().x > inner.width() || s.len() > 170 {
-                                text = layout("###".to_owned(), fit);
-                                overflow = true;
-                            }
+                        .paint(u, &p, rect);
+                        overflow = cropped;
+                        if r == end.0 {
+                            needed = needed.max(height);
                         }
-                        overflow |= text.size().x > inner.width() || text.size().y > inner.height();
-                        let bounds = a.anchor_size(pt, text.size());
-                        cropped.paragraph(bounds.min, text);
                     }
                     if direct {
                         // A cell selected by the keyboard can be far from the
@@ -1233,6 +1239,9 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                         }
                     }
                 }
+                if let Some(delta) = axis.adjustment(view_row, physical, needed) {
+                    adjustments.push((view_row, delta));
+                }
             }
             borders::paint(u.painter(), &rules, scrolling, z);
             if frozen {
@@ -1263,14 +1272,14 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                         if frozen && pos.y < scrolling.top() {
                             0
                         } else {
-                            (((pos.y as f64 - start.y as f64) / rh as f64) as usize)
+                            axis.row(pos.y as f64 - start.y as f64, row_count)
                                 .min(row_count - 1)
                         },
                         xs.partition_point(|x| *x <= pos.x - start.x)
                             .saturating_sub(1)
                             .min(col_count - 1),
                     );
-                    let to = (to.0, sh.visible_span(real(to)).0);
+                    let to = bounds(to).0;
                     if to != v.grid.at {
                         v.grid.at = to;
                         v.grid.inline = false;
@@ -1304,7 +1313,7 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
             graphics::Canvas {
                 start,
                 xs: &xs,
-                row: rh,
+                axis: &axis,
                 scale: z / 0.75,
                 clip: scrolling,
             }
@@ -1350,7 +1359,8 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                 let mut bounds = grid;
                 bounds.min.y = if r == 0 { cells.top() } else { scrolling.top() };
                 let header = header.with_clip_rect(bounds);
-                let rect = Rect::from_min_size(pos2(grid.left(), row_y(r)), vec2(heads.x, rh));
+                let rect =
+                    Rect::from_min_size(pos2(grid.left(), row_y(r)), vec2(heads.x, axis.height(r)));
                 let hitbox = rect.intersect(bounds);
                 if hitbox.is_positive() {
                     let resp = u
@@ -1362,6 +1372,14 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
             }
             frame(&header, Rect::from_min_size(grid.min, heads), 0, PALE, LINE)
         });
+    if !adjustments.is_empty() {
+        for (r, delta) in adjustments {
+            measured.add(r, delta);
+        }
+        v.jump |= moving;
+        ui.ctx().request_repaint();
+    }
+    v.grid.measured = measured;
     if let Some((col, width)) = resize {
         resize_column(v, sh, col, width);
         ui.ctx().request_repaint()

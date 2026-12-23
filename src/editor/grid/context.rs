@@ -16,6 +16,7 @@ enum Action {
     Cut,
     Paste,
     Clear,
+    Wrap(bool),
     Outline(borders::Choice),
     Fill(bool),
     Shift(Change),
@@ -121,6 +122,20 @@ impl Menu {
             item(u, "清空内容", "Delete", writable && small, Clear);
             let mut border = None;
             if !sh.is_csv() {
+                if target == Cell {
+                    let wrap = sh.style(real).wrap;
+                    item(
+                        u,
+                        if wrap {
+                            "取消自动换行"
+                        } else {
+                            "自动换行"
+                        },
+                        "",
+                        writable && small,
+                        Wrap(!wrap),
+                    );
+                }
                 u.add_enabled_ui(writable && small, |u| {
                     u.menu_button("边框", |u| {
                         border = borders::menu(u, &mut self.border_pen);
@@ -250,6 +265,7 @@ impl Menu {
             }
             Paste => ui.ctx().send(HostCommand::RequestPaste),
             Clear => each(v, &mut b.sheets[i], |s, at| s.set(at, String::new())),
+            Wrap(on) => set_wrap(v, &mut b.sheets[i], on),
             Outline(choice) => borders::apply(v, &mut b.sheets[i], choice),
             Fill(right) => fill(v, &mut b.sheets[i], right),
             Edit => {

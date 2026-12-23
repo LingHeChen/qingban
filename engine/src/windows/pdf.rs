@@ -306,6 +306,9 @@ impl Page {
         Ok(())
     }
     pub fn render(&self, width: usize) -> Result<([usize; 2], Vec<u8>)> {
+        self.bitmap(width, 0x01 | 0x10)
+    }
+    fn bitmap(&self, width: usize, flags: i32) -> Result<([usize; 2], Vec<u8>)> {
         let [w, h] = self.size();
         let scale = (width as f32 / w).min(4096. / w.max(h));
         let width = (w * scale).round().max(1.) as usize;
@@ -343,37 +346,97 @@ impl Page {
                 width as i32,
                 height as i32,
                 turns,
-                0x01 | 0x10,
+                flags,
             );
         }
         Ok(([width, height], pixels))
     }
-    pub(super) fn print(&self, dc: Ptr, width: i32, height: i32) -> Result<()> {
-        use windows_sys::Win32::Graphics::Gdi::{GetDeviceCaps, LOGPIXELSX, LOGPIXELSY};
-        let [mut w, mut h] = self.size();
-        let dpi = |id| unsafe { GetDeviceCaps(dc, id).max(1) as f32 };
-        let (dx, dy) = (dpi(LOGPIXELSX as i32), dpi(LOGPIXELSY as i32));
-        let (pw, ph) = (width as f32 / dx, height as f32 / dy);
-        let turn = (pw > ph) != (w > h);
-        if turn {
-            std::mem::swap(&mut w, &mut h)
+    fn clear_print_edges(&self, border: f64) -> bool {
+        let [w, h] = self.size();
+        if border <= 0. || w.max(h) > 2048. {
+            return false;
         }
-        let scale = (pw / w).min(ph / h).min(1. / 72.);
-        let (w, h) = (
-            (w * scale * dx).round().max(1.) as i32,
-            (h * scale * dy).round().max(1.) as i32,
-        );
+        // Check the same annotations and print layers as the final GDI draw.
+        // Release the bitmap and PDFium lock before printing the vector page.
+        let Ok(([width, height], pixels)) = self.bitmap(w.ceil() as usize, 0x01 | 0x10 | 0x800)
+        else {
+            return false;
+        };
+        let edge = (border * width as f64 / f64::from(w)).ceil() as usize;
+        if width.min(height) <= 2 * edge {
+            return false;
+        }
+        pixels.chunks_exact(width * 4).enumerate().all(|(y, row)| {
+            let white = |bytes: &[u8]| bytes.iter().all(|&b| b == 255);
+            if y < edge || y >= height - edge {
+                white(row)
+            } else {
+                white(&row[..edge * 4]) && white(&row[(width - edge) * 4..])
+            }
+        })
+    }
+    pub(super) fn print(&self, dc: Ptr, width: i32, height: i32) -> Result<()> {
+        use crate::printing::placement::{Sheet, qb_print_placement};
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetDeviceCaps, LOGPIXELSX, LOGPIXELSY, PHYSICALHEIGHT, PHYSICALOFFSETX,
+            PHYSICALOFFSETY, PHYSICALWIDTH,
+        };
+        let caps = |id| unsafe { GetDeviceCaps(dc, id as i32) };
+        // Printer DC coordinates start at the printable corner. A memory DC
+        // (and some virtual printers) may not report physical dimensions.
+        let axis = |extent, offset, dpi, pixels| {
+            let (paper, start) = (caps(extent), caps(offset));
+            let (paper, start) = if start >= 0 && paper >= pixels && start <= paper - pixels {
+                (paper, start)
+            } else {
+                (pixels, 0)
+            };
+            let unit = 72. / f64::from(caps(dpi).max(1));
+            (f64::from(paper) * unit, f64::from(start) * unit, unit)
+        };
+        let (paper_w, x, dx) = axis(PHYSICALWIDTH, PHYSICALOFFSETX, LOGPIXELSX, width);
+        let (paper_h, y, dy) = axis(PHYSICALHEIGHT, PHYSICALOFFSETY, LOGPIXELSY, height);
+        let sheet = Sheet {
+            paper_w,
+            paper_h,
+            x,
+            y,
+            w: f64::from(width) * dx,
+            h: f64::from(height) * dy,
+        };
+        let [pw, ph] = self.size();
+        let dest = qb_print_placement(sheet, pw.into(), ph.into());
+        ensure!(dest.w > 0. && dest.h > 0., "无法确定打印页面大小");
+        let (left, top, w, h) = if self.clear_print_edges(dest.check_border) {
+            // GDI's origin is inside the paper. Only blank margins extend
+            // outside the DC when placing a same-stock page at actual size.
+            let (w, h) = if dest.rotate == 0 { (pw, ph) } else { (ph, pw) };
+            let (w, h) = (f64::from(w), f64::from(h));
+            (
+                ((paper_w - w) * 0.5 - x) / dx,
+                ((paper_h - h) * 0.5 - y) / dy,
+                w / dx,
+                h / dy,
+            )
+        } else {
+            (
+                (dest.x - x) / dx,
+                (dest.y - y) / dy,
+                dest.w / dx,
+                dest.h / dy,
+            )
+        };
         let api = pdfium::lock()?;
         let page = api.page(self.src.doc, self.index)?;
         let ok = unsafe {
             (api.FPDF_RenderPage)(
                 dc,
                 page.0,
-                (width - w) / 2,
-                (height - h) / 2,
-                w,
-                h,
-                i32::from(turn),
+                left.round() as i32,
+                top.round() as i32,
+                w.round().max(1.) as i32,
+                h.round().max(1.) as i32,
+                dest.rotate,
                 0x01 | 0x800,
             )
         };

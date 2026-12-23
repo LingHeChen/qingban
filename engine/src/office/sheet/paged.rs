@@ -102,6 +102,7 @@ pub(super) struct Paged {
     row_suffix: String,
     scanner: Mutex<Option<Scanner>>,
     rows: RwLock<Vec<Entry>>,
+    pub(super) heights: RwLock<dimensions::RowHeights>,
     pub(super) tail: OnceLock<Tail>,
     pub(super) declared: Option<Coord>,
     position: AtomicUsize,
@@ -128,6 +129,7 @@ impl Paged {
                 row_suffix,
                 scanner: Mutex::new(Some(scanner)),
                 rows: Default::default(),
+                heights: Default::default(),
                 tail: OnceLock::new(),
                 declared,
                 position: AtomicUsize::default(),
@@ -183,6 +185,12 @@ impl Paged {
                 }
             };
             self.last_col.store(scanner.last_col, Relaxed);
+            if !scanner.heights.is_empty() {
+                let mut heights = self.heights.write().unwrap();
+                for (r, h) in scanner.heights.drain(..) {
+                    heights.push(r, h);
+                }
+            }
             if let Some(last) = more.last() {
                 let next = last.number as usize + 1;
                 self.rows.write().unwrap().append(&mut more);

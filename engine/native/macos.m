@@ -409,11 +409,91 @@ void qb_style_window(void) {
     }
 }
 
+// Same physical-sheet layout as GDI. See printing/placement.rs.
+typedef struct { double paperW, paperH, x, y, w, h; } QBPrintSheet;
+typedef struct { double x, y, w, h, checkBorder; int32_t rotate; } QBPrintPlacement;
+extern QBPrintPlacement qb_print_placement(QBPrintSheet, double, double);
+
+// Inspect only the edge strips. The real print remains vector data. If a
+// page has marks in the hardware margins, keep the full-page safe fit.
+static BOOL qb_clear_print_edges(PDFPage *page, NSSize size, CGFloat border) {
+    if (border<=0 || size.width>2048 || size.height>2048 ||
+        MIN(size.width,size.height)<=2*border || page.annotations.count) return NO;
+    size_t w=ceil(size.width), h=ceil(size.height);
+    CGColorSpaceRef space=CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx=CGBitmapContextCreate(NULL,w,h,8,w*4,space,
+                                           kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (!ctx) return NO;
+    @try {
+        uint32_t *pixels=CGBitmapContextGetData(ctx);
+        memset(pixels,255,w*h*4);
+        CGRect outer=CGRectMake(0,0,size.width,size.height);
+        CGContextAddRect(ctx,outer);
+        CGContextAddRect(ctx,CGRectInset(outer,border,border));
+        CGContextEOClip(ctx);
+        [page drawWithBox:kPDFDisplayBoxCropBox toContext:ctx];
+        for (size_t i=0;i<w*h;i++) if (pixels[i]!=UINT32_MAX) return NO;
+        return YES;
+    } @catch (NSException *e) { return NO; }
+    @finally { CGContextRelease(ctx); }
+}
+
+// PDFKit's scale-down operation can scale about the paper origin when the
+// print panel spools a job, even if its Save as PDF preview was centered.
+// Give AppKit a whole sheet per page and place the PDF on it exactly once.
+@interface QBPrintView : NSView
+@property(strong) PDFDocument *document;
+@end
+
+@implementation QBPrintView
+- (BOOL)knowsPageRange:(NSRangePointer)range {
+    if (range) *range=NSMakeRange(1,self.document.pageCount);
+    return YES;
+}
+- (NSRect)rectForPage:(NSInteger)page {
+    NSSize paper=NSPrintOperation.currentOperation.printInfo.paperSize;
+    if (!NSEqualSizes(self.frame.size,paper)) [self setFrameSize:paper];
+    return self.bounds;
+}
+- (NSPoint)locationOfPrintRect:(NSRect)rect {
+    return NSZeroPoint;
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    @autoreleasepool {
+        NSPrintOperation *op=NSPrintOperation.currentOperation;
+        NSInteger index=op.currentPage-1;
+        if (index<0 || (NSUInteger)index>=self.document.pageCount) return;
+        PDFPage *page=[self.document pageAtIndex:(NSUInteger)index];
+        NSSize src=[page boundsForBox:kPDFDisplayBoxCropBox].size;
+        if (page.rotation%180) src=NSMakeSize(src.height,src.width);
+
+        // Read the final printer, stock and orientation after panel changes.
+        NSSize paper=op.printInfo.paperSize;
+        NSRect area=op.printInfo.imageablePageBounds;
+        QBPrintSheet sheet={paper.width,paper.height,area.origin.x,area.origin.y,
+                            area.size.width,area.size.height};
+        QBPrintPlacement dst=qb_print_placement(sheet,src.width,src.height);
+        if (dst.w<=0 || dst.h<=0) return;
+        CGContextRef ctx=NSGraphicsContext.currentContext.CGContext;
+        CGContextSaveGState(ctx);
+        CGContextTranslateCTM(ctx,dst.x+dst.w/2,dst.y+dst.h/2);
+        if (dst.rotate) CGContextRotateCTM(ctx,M_PI_2);
+        CGFloat scale=(dst.rotate?dst.h:dst.w)/src.width;
+        if (qb_clear_print_edges(page,src,dst.checkBorder)) scale=1;
+        CGContextScaleCTM(ctx,scale,scale);
+        CGContextTranslateCTM(ctx,-src.width/2,-src.height/2);
+        [page drawWithBox:kPDFDisplayBoxCropBox toContext:ctx];
+        CGContextRestoreGState(ctx);
+    }
+}
+@end
+
 // The native panel always asks the user to select a printer and confirm.
 int qb_print_panel(const uint8_t *data, size_t length, const char *title) {
     @autoreleasepool { @try {
         PDFDocument *doc=[[PDFDocument alloc] initWithData:[NSData dataWithBytes:data length:length]];
-        if(!doc || !doc.allowsPrinting) return 0;
+        if(!doc.pageCount || doc.isLocked || !doc.allowsPrinting) return 0;
         NSPrintInfo *info=[NSPrintInfo.sharedPrintInfo copy];
         PDFPage *first=[doc pageAtIndex:0];
         NSSize size=[first boundsForBox:kPDFDisplayBoxMediaBox].size;
@@ -432,9 +512,12 @@ int qb_print_panel(const uint8_t *data, size_t length, const char *title) {
         info.orientation=size.width>size.height?NSPaperOrientationLandscape:NSPaperOrientationPortrait;
         // The PDF already includes the requested page margins.
         info.leftMargin=info.rightMargin=info.topMargin=info.bottomMargin=0;
-        NSPrintOperation *op=[doc printOperationForPrintInfo:info
-                              scalingMode:kPDFPrintPageScaleDownToFit autoRotate:YES];
+        info.scalingFactor=1;
+        QBPrintView *view=[[QBPrintView alloc] initWithFrame:(NSRect){NSZeroPoint,info.paperSize}];
+        view.document=doc;
+        NSPrintOperation *op=[NSPrintOperation printOperationWithView:view printInfo:info];
         if(!op) return 0;
+        op.printPanel.options|=NSPrintPanelShowsPaperSize|NSPrintPanelShowsOrientation;
         op.jobTitle=str(title);
         op.showsPrintPanel=YES;
         op.showsProgressPanel=YES;

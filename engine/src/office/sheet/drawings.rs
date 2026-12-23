@@ -175,7 +175,13 @@ fn read(sheet: &Sheet) -> Result<Source> {
                 end.1.saturating_sub(from.1) as f32 * 106. * 0.75
             } + off[0]
                 - offset[0];
-            let height = end.0.saturating_sub(from.0) as f32 * 20. + off[1] - offset[1];
+            let height = if sheet.initialized() {
+                let unit = sheet.default_row_height().unwrap_or(20.);
+                (sheet.row_top(end.0, unit) - sheet.row_top(from.0, unit)) as f32
+            } else {
+                end.0.saturating_sub(from.0) as f32 * 20.
+            } + off[1]
+                - offset[1];
             [width, height]
         } else if let Some(ext) = child(a, "ext") {
             [

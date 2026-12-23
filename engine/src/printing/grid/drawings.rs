@@ -3,8 +3,8 @@
 use super::*;
 use crate::office::sheet::SheetDrawing;
 
-fn width(sh: &Sheet, col: usize) -> f32 {
-    (sh.column_width(col) * 0.75).clamp(32., 480.)
+pub(super) fn width(sh: &Sheet, col: usize) -> f32 {
+    (sh.column_width(col) * 0.75).clamp(0.75, 3072.)
 }
 pub(super) fn extent(sh: &Sheet, used: Coord) -> Coord {
     sh.drawings().iter().fold(used, |(r, c), d| {
@@ -16,14 +16,24 @@ pub(super) fn extent(sh: &Sheet, used: Coord) -> Coord {
             )
         } else {
             let [w, h] = d.object.size();
-            let rows = ((h + d.offset[1]) / BASE_ROW).ceil().clamp(1., ROWS as f32) as usize;
+            let unit = sh.default_row_height().unwrap_or(BASE_ROW);
+            let bottom = sh.row_top(y, unit) + f64::from(h + d.offset[1]);
+            let (mut row, mut last) = (y, ROWS - 1);
+            while row < last {
+                let mid = row + (last - row) / 2;
+                if sh.row_top(mid + 1, unit) + 0.001 < bottom {
+                    row = mid + 1;
+                } else {
+                    last = mid;
+                }
+            }
             let mut room = w + d.offset[0];
             let mut col = x;
             while col < COLS - 1 && room > width(sh, col) + 0.001 {
                 room -= width(sh, col);
                 col += 1;
             }
-            ((y + rows - 1).min(ROWS - 1), col)
+            (row, col)
         };
         (r.max(row).max(y), c.max(col).max(x))
     })
@@ -41,14 +51,12 @@ fn prefix(values: &[f32]) -> Vec<f64> {
 pub(super) struct Regions {
     xs: Vec<f64>,
     ys: Vec<f64>,
+    row_unit: f64,
     positions: Vec<[f64; 4]>,
 }
 impl Regions {
     fn row(&self, i: usize) -> f64 {
-        self.ys
-            .get(i)
-            .copied()
-            .unwrap_or(i as f64 * f64::from(BASE_ROW))
+        self.ys.get(i).copied().unwrap_or(i as f64 * self.row_unit)
     }
     pub(super) fn new(plan: &Table, sh: &Sheet) -> Self {
         if plan.area.mapped.is_some() || sh.is_csv() || sh.drawings().is_empty() {
@@ -57,6 +65,7 @@ impl Regions {
         let mut regions = Self {
             xs: prefix(&plan.widths),
             ys: prefix(&plan.heights),
+            row_unit: f64::from(plan.default_height),
             positions: vec![],
         };
         // No row allocation in fixed-height mode, even for the last sheet row.
@@ -64,11 +73,11 @@ impl Regions {
         let end = c + plan.area.cols;
         let position = |(row, col): Coord, off: [f32; 2]| {
             let y = if row < r {
-                -((r - row) as f64) * f64::from(BASE_ROW)
+                -((r - row) as f64) * regions.row_unit
             } else {
                 let n = row - r;
                 regions.row(n.min(plan.area.rows))
-                    + n.saturating_sub(plan.area.rows) as f64 * f64::from(BASE_ROW)
+                    + n.saturating_sub(plan.area.rows) as f64 * regions.row_unit
             };
             let x = if col < c {
                 -(col..c).map(|n| f64::from(width(sh, n))).sum::<f64>()
@@ -100,7 +109,7 @@ impl Regions {
     pub(super) fn protected_bands(&self, vertical: bool, capacity: f32) -> Vec<Range<usize>> {
         let prefix = if vertical { &self.ys } else { &self.xs };
         let uniform = vertical && prefix.len() <= 1;
-        let unit = f64::from(BASE_ROW);
+        let unit = self.row_unit;
         let i = usize::from(vertical);
         let mut bands = vec![];
         for p in &self.positions {

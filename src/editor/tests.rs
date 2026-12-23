@@ -658,6 +658,27 @@ fn spreadsheet_navigation_handles_wide_reverse_selection() {
 }
 
 #[test]
+fn sheet_wrap_reflows_visible_rows_and_undo_restores_height() {
+    let mut t = Harness::new();
+    t.run(Command::New(Kind::Sheet));
+    t.frame(vec![Event::Paste(
+        "列宽有限时需要显示完整的段落和说明\n下一行".into(),
+    )]);
+    t.idle();
+    let next = |t: &mut Harness| t.painted("下一行", Rect::EVERYTHING).unwrap().y;
+    let before = next(&mut t);
+    t.press(pos2(75., 165.), PointerButton::Secondary);
+    t.click_label("自动换行");
+    t.idle();
+    assert!(t.sheet().style((0, 0)).wrap);
+    assert!(next(&mut t) > before);
+    t.key(Key::Z, Modifiers::COMMAND);
+    t.idle();
+    assert!(!t.sheet().style((0, 0)).wrap);
+    assert_eq!(next(&mut t), before);
+}
+
+#[test]
 fn drag_and_undo_column_width() {
     let mut t = Harness::new();
     t.run(Command::New(Kind::Sheet));

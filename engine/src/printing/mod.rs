@@ -4,6 +4,7 @@
 mod document;
 mod grid;
 mod pages;
+pub(crate) mod placement;
 #[path = "../slides/print.rs"]
 pub(crate) mod slides;
 
@@ -169,6 +170,11 @@ impl Settings {
             s.grid.repeat_rows = b - a + 1;
         }
         if let Some(setup) = sh.print_layout() {
+            if let Some(percent) = setup.scale {
+                s.grid.scale = Scale::Percent;
+                s.grid.percent = percent;
+            }
+            s.grid.grid_lines = setup.grid_lines.unwrap_or_else(|| sh.show_grid_lines());
             s.landscape = setup.landscape.unwrap_or(s.landscape);
             s.paper = match setup.paper {
                 Some(1) => Paper::Letter,

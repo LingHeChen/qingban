@@ -6,14 +6,29 @@ use super::*;
 pub(crate) struct PrintLayout {
     pub landscape: Option<bool>,
     pub paper: Option<u16>,
+    pub scale: Option<u16>,
+    pub grid_lines: Option<bool>,
     pub margins_mm: Option<[f32; 4]>,
     pub row_breaks: Vec<usize>,
 }
 
 impl PrintLayout {
     pub(super) fn read(root: Node) -> Self {
-        let mut setup = Self::default();
+        let mut setup = Self {
+            grid_lines: child(root, "printOptions")
+                .and_then(|p| attr(p, "gridLines"))
+                .map(|v| matches!(v, "1" | "true")),
+            ..Self::default()
+        };
         if let Some(p) = child(root, "pageSetup") {
+            let fit = child(root, "sheetPr")
+                .and_then(|pr| child(pr, "pageSetUpPr"))
+                .is_some_and(|pr| matches!(attr(pr, "fitToPage"), Some("true" | "1")));
+            if !fit {
+                setup.scale = attr(p, "scale")
+                    .and_then(|n| n.parse().ok())
+                    .filter(|n| (10..=200).contains(n));
+            }
             setup.landscape = match attr(p, "orientation") {
                 Some("landscape") => Some(true),
                 Some("portrait") => Some(false),

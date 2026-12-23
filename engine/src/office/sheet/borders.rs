@@ -72,16 +72,19 @@ impl BorderPlacement {
 }
 
 impl Sheet {
-    /// Read the perimeter of a horizontal merge. Some producers store the
-    /// trailing edge on the last (empty) cell, others on the anchor.
+    /// Merged-cell rules can be on the anchor or on the outer corner cells.
     pub fn display_style(&self, at: Coord) -> Format {
-        let mut fmt = self.style(at);
-        if let Some(&end) = self.layout().merges.get(&at) {
-            let tail = self.style((at.0, end)).borders;
+        let (anchor, end) = self.merged_bounds(at);
+        let mut fmt = self.style(anchor);
+        if end != anchor {
+            let tail = self.style(end).borders;
+            let right = self.style((anchor.0, end.1)).borders;
+            let bottom = self.style((end.0, anchor.1)).borders;
             let b = &mut fmt.borders;
-            b.right = tail.right.or(b.right);
-            b.top = b.top.or(tail.top);
-            b.bottom = b.bottom.or(tail.bottom);
+            b.right = right.right.or(tail.right).or(b.right);
+            b.left = b.left.or(bottom.left);
+            b.top = b.top.or(right.top);
+            b.bottom = bottom.bottom.or(tail.bottom).or(b.bottom);
         }
         fmt
     }
@@ -138,7 +141,67 @@ impl Sheet {
                 ensure!(total <= LIMIT, "选区过大，请分批设置边框");
                 let mut col = start;
                 while col <= end {
-                    let last = self.visible_span((row, col)).1;
+                    let (anchor, tail) = self.merged_bounds((row, col));
+                    let last = tail.1;
+                    if anchor.0 != tail.0 {
+                        ensure!(
+                            rows.is_none(),
+                            "请先恢复原始顺序，再设置跨行合并单元格的边框"
+                        );
+                        if row == top.max(anchor.0) {
+                            total += (tail.0 - anchor.0) * (last - col + 1);
+                            ensure!(total <= LIMIT, "选区过大，请分批设置边框");
+                            let [l, r, t, b] = placement.sides(
+                                col == start,
+                                last == end,
+                                anchor.0 <= top,
+                                tail.0 >= bottom,
+                            );
+                            for y in anchor.0..=tail.0 {
+                                for x in col..=last {
+                                    let at = (y, x);
+                                    let sides = &mut changes
+                                        .entry(at)
+                                        .or_insert_with(|| self.style(at))
+                                        .borders;
+                                    if line.is_none() {
+                                        *sides = Borders::default();
+                                    }
+                                    if l && x == col {
+                                        sides.left = line;
+                                    }
+                                    if r && (x == last || at == anchor) {
+                                        sides.right = line;
+                                    }
+                                    if t && y == anchor.0 {
+                                        sides.top = line;
+                                    }
+                                    if b && (y == tail.0 || at == anchor) {
+                                        sides.bottom = line;
+                                    }
+                                    let mut sync = |at: Coord, side: fn(&mut Borders) -> &mut Option<Border>| {
+                                        if self.merged_bounds(at) == (at, at) {
+                                            self.sync_edge(&mut changes, at, side, line);
+                                        }
+                                    };
+                                    if l && x == col && x > 0 {
+                                        sync((y, x - 1), |s| &mut s.right);
+                                    }
+                                    if r && x == last && x + 1 < COLS {
+                                        sync((y, x + 1), |s| &mut s.left);
+                                    }
+                                    if t && y == anchor.0 && y > 0 {
+                                        sync((y - 1, x), |s| &mut s.bottom);
+                                    }
+                                    if b && y == tail.0 && y + 1 < ROWS {
+                                        sync((y + 1, x), |s| &mut s.top);
+                                    }
+                                }
+                            }
+                        }
+                        col = last + 1;
+                        continue;
+                    }
                     let [on_left, on_right, on_top, on_bottom] =
                         placement.sides(col == start, last == end, r == top, r == bottom);
                     if !on_left && !on_right && !on_top && !on_bottom {

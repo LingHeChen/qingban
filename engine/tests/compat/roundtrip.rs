@@ -394,14 +394,15 @@ fn resizing_preserves_neighboring_column_ranges() -> Result<()> {
     let Body::Sheet(mut book) = Body::read(Kind::Sheet, data)? else {
         unreachable!()
     };
-    assert_eq!(book.sheets[0].column_width(2), 156.);
+    // Normal is 11pt Calibri, whose widest digit is 7px at 96 dpi.
+    assert_eq!(book.sheets[0].column_width(2), 140.);
     book.sheets[0].set_width(2, 180.);
     book.sheets[0].set_width(4, 92.);
     let data = book.bytes()?;
     let Body::Sheet(check) = Body::read(Kind::Sheet, data)? else {
         unreachable!()
     };
-    for (i, w) in [156., 156., 180., 156., 92., 156., 156.]
+    for (i, w) in [140., 140., 180., 140., 92., 140., 140.]
         .into_iter()
         .enumerate()
     {
@@ -454,9 +455,10 @@ fn paged_sheet_preserves_sparse_layout_and_edits() -> Result<()> {
         let mut xml = String::from("\u{feff}");
         xml.push_str(r#"<?xml version="1.0" encoding="utf-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:custom="urn:fixture">
         <dimension ref="A1:D900001"/><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" state="frozen"/></sheetView></sheetViews>
+        <sheetFormatPr defaultRowHeight="15"/>
         <sheetData>
           <row r="1" custom:id="1"><c r="A1" t="inlineStr"><is><t>合并说明</t></is></c></row>
-          <row r="2"><c r="A2"><v>20</v></c></row>
+          <row r="2" ht="55" customHeight="1"><c r="A2"><v>20</v></c><c r="B2" t="inlineStr"><is><t>项目&#10;说明</t></is></c></row>
           <row r="3"/>
           <row r="4"><c r="C4"><f>A800000+3</f><v>3</v></c><c r="D4"><f>A2*2</f><v>40</v></c></row>
         "#);
@@ -465,8 +467,8 @@ fn paged_sheet_preserves_sparse_layout_and_edits() -> Result<()> {
             writeln!(xml, r#"<row r="{r}" custom:id="{r}"><c r="B{r}" t="inlineStr"><is><t>{text}{r}</t></is></c></row>"#).unwrap();
         }
         xml.push_str(r#"
-            <row r="900001"><c r="D900001" t="inlineStr"><is><t>End&amp;Final</t></is></c></row>
-          </sheetData><autoFilter ref="A1:D900001"/><mergeCells count="1"><mergeCell ref="A1:C1"/></mergeCells>
+            <row r="900001" ht="90" customHeight="1"><c r="D900001" t="inlineStr"><is><t>End&amp;Final</t></is></c></row>
+          </sheetData><autoFilter ref="A1:D900001"/><mergeCells count="2"><mergeCell ref="A1:C1"/><mergeCell ref="B2:C3"/></mergeCells>
           </worksheet>"#);
         xml
     })?;
@@ -495,6 +497,12 @@ fn paged_sheet_preserves_sparse_layout_and_edits() -> Result<()> {
     assert!(sh.frozen_header());
     assert_eq!(sh.column_span((0, 2)), (0, 2));
     assert!(!sh.set((0, 2), "覆盖".into()));
+    assert_eq!(sh.merged_bounds((2, 2)), ((1, 1), (2, 2)));
+    assert!(!sh.set((2, 2), "覆盖".into()));
+    assert_eq!(sh.row_top(3, 15.), 85.);
+    let mut anchor = sh.style((1, 1));
+    anchor.wrap = true;
+    assert!(sh.set_style((1, 1), anchor));
     assert_eq!(sh.extent(), (900_000, 3));
     assert_eq!(sh.input((900_000, 3)), "End&Final");
     for i in 5..6005 {
@@ -532,6 +540,11 @@ fn paged_sheet_preserves_sparse_layout_and_edits() -> Result<()> {
     assert_eq!(sh.input((750_000, 4)), "End & 改");
     assert_eq!(sh.input((900_000, 3)), "End&Final");
     assert_eq!(sh.input((900_002, 5)), "END final");
+    assert_eq!(sh.input((1, 1)), "项目\n说明");
+    assert!(sh.style((1, 1)).wrap);
+    assert_eq!(sh.merged_bounds((2, 1)), ((1, 1), (2, 2)));
+    assert_eq!(sh.custom_row_height(900_000), Some(90.));
+    assert_eq!(sh.row_top(900_001, 15.), 900_001. * 15. + 115.);
     assert!((sh.column_width(4) - 203.).abs() < 0.001);
     assert!(sh.style((5, 1)).bold);
     let mut z = zip::ZipArchive::new(std::fs::File::open(saved)?)?;

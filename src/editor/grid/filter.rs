@@ -56,6 +56,7 @@ impl GridState {
         self.filter = Default::default();
     }
     pub(in crate::editor) fn mark_changed(&mut self) {
+        self.measured = Default::default();
         self.invalidate_formulas();
         self.filter.job = None;
         self.filter.stale = self.projected();

@@ -179,7 +179,7 @@ pub(in crate::editor) fn poll(ctx: &CanvasContext, tab: &mut Tab) {
                         }
                         text(v, sh, value);
                         if enter {
-                            v.grid.move_by(0, 1, false);
+                            v.grid.move_by(sh, 0, 1, false);
                             v.jump = true;
                         } else {
                             v.grid.inline = true;
