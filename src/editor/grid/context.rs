@@ -16,6 +16,7 @@ enum Action {
     Cut,
     Paste,
     Clear,
+    Outline(borders::Choice),
     Fill(bool),
     Shift(Change),
     Filter,
@@ -33,6 +34,7 @@ pub(super) struct Menu {
     active: bool,
     region: (Coord, Coord),
     areas: Vec<Area>,
+    border_pen: Border,
     append: bool,
     projected: bool,
     can_shift: bool,
@@ -55,6 +57,7 @@ impl Menu {
             active: Popup::is_any_open(ctx),
             region: v.grid.region(),
             areas: v.grid.areas(),
+            border_pen: v.grid.border_pen,
             append: false,
             projected: v.grid.projected(),
             can_shift,
@@ -116,6 +119,14 @@ impl Menu {
             item(u, "复制", "⌘C", small, Copy);
             item(u, "粘贴", "⌘V", writable && !multi, Paste);
             item(u, "清空内容", "Delete", writable && small, Clear);
+            let mut border = None;
+            if !sh.is_csv() {
+                u.add_enabled_ui(writable && small, |u| {
+                    u.menu_button("边框", |u| {
+                        border = borders::menu(u, &mut self.border_pen);
+                    });
+                });
+            }
             if target == Cell && lo != hi && !multi {
                 if hi.0 > lo.0 {
                     item(u, "向下填充", "⌘D", writable && small, Fill(false));
@@ -211,6 +222,9 @@ impl Menu {
                     shifts(u);
                 }
             }
+            if let Some(choice) = border {
+                self.command = Some((Outline(choice), at));
+            }
         });
     }
 
@@ -222,6 +236,7 @@ impl Menu {
 
     pub(super) fn apply(self, ui: &Pane, b: &mut Book, v: &mut View) {
         use Action::*;
+        v.grid.border_pen = self.border_pen;
         let Some((action, at)) = self.command else {
             return;
         };
@@ -235,6 +250,7 @@ impl Menu {
             }
             Paste => ui.ctx().send(HostCommand::RequestPaste),
             Clear => each(v, &mut b.sheets[i], |s, at| s.set(at, String::new())),
+            Outline(choice) => borders::apply(v, &mut b.sheets[i], choice),
             Fill(right) => fill(v, &mut b.sheets[i], right),
             Edit => {
                 v.grid.select(at);

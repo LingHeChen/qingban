@@ -1,4 +1,5 @@
 use super::*;
+mod borders;
 mod clean;
 mod context;
 mod fill;
@@ -20,13 +21,14 @@ pub(super) fn prepare_drawing(
 }
 use qingban::office::{
     formula::{Calc, CalcError, decimal},
-    sheet::{Book, COLS, Coord, ROWS, Sheet, address, column, parse_address},
+    sheet::{Book, Border, BorderLines, COLS, Coord, ROWS, Sheet, address, column, parse_address},
 };
 #[derive(Default)]
 pub struct GridState {
     pub(super) at: Coord,
     anchor: Coord,
     previous: Vec<Area>,
+    border_pen: Border,
     slot: usize,
     viewport: viewport::Viewport,
     pending: Option<prepare::Pending>,
@@ -250,6 +252,13 @@ pub fn toolbar(ui: &mut Pane, d: &mut Book, v: &mut View, cmd: &mut Command) {
                     u.close()
                 }
             }
+        });
+        ui.add_enabled_ui(writable, |ui| {
+            edit::dropdown_width(ui, "边框", 192., |u| {
+                if let Some(choice) = borders::menu(u, &mut v.grid.border_pen) {
+                    borders::apply(v, sheet, choice);
+                }
+            });
         });
         sep(ui);
         for (ic, a, name) in [
@@ -1025,6 +1034,9 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                     .viewport
                     .update(u.ctx(), sh, first..last, v.grid.at.0, moving, frozen);
             }
+            let show_grid = sh.show_grid_lines();
+            let mut rules = BorderLines::default();
+            let mut pinned_rules = BorderLines::default();
             for r in visible.clone() {
                 if !sh.ready(real((r, 0)).0) {
                     missing = true;
@@ -1042,7 +1054,15 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                     if !clipped.is_positive() {
                         continue;
                     }
-                    let f = sh.style(at);
+                    let f = sh.display_style(at);
+                    if f.borders != Default::default() {
+                        let edges = if frozen && r == 0 {
+                            &mut pinned_rules
+                        } else {
+                            &mut rules
+                        };
+                        edges.add(borders::bounds(rect), f.borders);
+                    }
                     if let Some(col) = f.fill {
                         p.rect_filled(rect, 0, rgb(col));
                     }
@@ -1055,8 +1075,12 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                     {
                         p.rect_filled(rect, 0, a.tint());
                     }
-                    line(&p, rect.left_bottom(), rect.right_bottom(), LINE);
-                    line(&p, rect.right_top(), rect.right_bottom(), LINE);
+                    if show_grid && f.borders.bottom.is_none() {
+                        line(&p, rect.left_bottom(), rect.right_bottom(), LINE);
+                    }
+                    if show_grid && f.borders.right.is_none() {
+                        line(&p, rect.right_top(), rect.right_bottom(), LINE);
+                    }
                     let s = calc.display(at);
                     let warning = if sh.is_formula(at) {
                         match calc.value(at) {
@@ -1209,6 +1233,10 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                         }
                     }
                 }
+            }
+            borders::paint(u.painter(), &rules, scrolling, z);
+            if frozen {
+                borders::paint(u.painter(), &pinned_rules, cells, z);
             }
             if let Some((at, dbl, drag, mods)) = selection {
                 v.graphic.close();

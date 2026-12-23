@@ -452,7 +452,7 @@ fn recalculate(sheet: &Sheet, row: Node, r: usize, calc: &mut Calc<'_>) -> Strin
         }
         col += 1;
     }
-    sheet.render_row(r, Some(row), &columns, &BTreeMap::new(), calc)
+    sheet.render_row(r, Some(row), &columns, &BTreeMap::new(), true, calc)
 }
 
 impl Book {

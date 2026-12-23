@@ -494,13 +494,13 @@ impl Paged {
                     let doc = Document::parse(&text)?;
                     let row = desc(doc.root_element(), "row").context("行结构异常")?;
                     pos = entry.end as u64;
-                    sheet.render_row(r, Some(row), &cols, ids, &mut calc)
+                    sheet.render_row(r, Some(row), &cols, ids, !sheet.edits.is_empty(), &mut calc)
                 }
                 Err(i) => {
                     let next = rows.get(i).map_or(tail.data.end, |e| e.start as u64);
                     copy_until(pos, next, output)?;
                     pos = next;
-                    sheet.render_row(r, None, &cols, ids, &mut calc)
+                    sheet.render_row(r, None, &cols, ids, !sheet.edits.is_empty(), &mut calc)
                 }
             };
             let fragment = format!("{}{}{}", self.row_prefix, rendered, self.row_suffix);

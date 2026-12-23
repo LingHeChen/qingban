@@ -51,6 +51,7 @@ pub(super) struct Data {
     pub extent: Coord,
     pub layout: Layout,
     pub frozen_header: bool,
+    pub hide_grid: bool,
     pub widths: BTreeMap<usize, f32>,
 }
 #[derive(Default)]
@@ -143,9 +144,13 @@ impl Deferred {
                 matches!(attr(pane, "state"), Some("frozen" | "frozenSplit"))
                     && number(pane, "ySplit") == Some(1.)
             });
+        let hide_grid = child(root, "sheetViews")
+            .and_then(|n| child(n, "sheetView"))
+            .is_some_and(|n| matches!(attr(n, "showGridLines"), Some("0" | "false")));
         Ok(Data {
             paged,
             cells,
+            hide_grid,
             extent,
             layout: Layout::read(root),
             widths,

@@ -180,6 +180,18 @@ fn rid<'a>(n: Node<'a, 'a>) -> Option<&'a str> {
 fn number(n: Node, name: &str) -> Option<f32> {
     attr(n, name)?.parse::<f32>().ok().filter(|v| v.is_finite())
 }
+// Shared BIFF and SpreadsheetML default indexed colours. Entries 8–15
+// repeat the first eight and are the start of the BIFF custom palette.
+const INDEXED_COLORS: [&str; 64] = [
+    "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF", "000000",
+    "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF", "800000", "008000",
+    "000080", "808000", "800080", "008080", "C0C0C0", "808080", "9999FF", "993366", "FFFFCC",
+    "CCFFFF", "660066", "FF8080", "0066CC", "CCCCFF", "000080", "FF00FF", "FFFF00", "00FFFF",
+    "800080", "800000", "008080", "0000FF", "00CCFF", "CCFFFF", "CCFFCC", "FFFF99", "99CCFF",
+    "FF99CC", "CC99FF", "FFCC99", "3366FF", "33CCCC", "99CC00", "FFCC00", "FF9900", "FF6600",
+    "666699", "969696", "003366", "339966", "003300", "333300", "993300", "993366", "333399",
+    "333333",
+];
 fn rgb(s: &str) -> Option<u32> {
     if !matches!(s.len(), 6 | 8) || !s.is_ascii() {
         return None;

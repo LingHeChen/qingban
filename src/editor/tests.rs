@@ -165,6 +165,61 @@ fn new_word_typing_enter_and_undo() {
     assert!(matches!(t.app.prompt, Some(Prompt::Close(0, true))));
 }
 #[test]
+fn sheet_borders_toolbar_context_and_undo() {
+    use qingban::office::sheet::{Border, BorderStyle, Borders};
+    let mut h = Harness::new();
+    h.activate("new.xlsx");
+    h.frame(vec![Event::Paste("标题\t数值\n样例\t42".into())]);
+    let i = h.app.current.unwrap();
+    h.app.tabs[i]
+        .view
+        .grid
+        .select_addresses("A1:B2,D2:E3")
+        .unwrap();
+    h.idle();
+    h.click_label("边框");
+    h.click_label("全部边框");
+    let thin = Some(Border::default());
+    let all = Borders {
+        left: thin,
+        right: thin,
+        top: thin,
+        bottom: thin,
+    };
+    for at in [(0, 0), (1, 1), (1, 3), (2, 4)] {
+        assert_eq!(h.sheet().style(at).borders, all);
+    }
+    assert_eq!(h.sheet().style((1, 2)).borders, Borders::default());
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.sheet().style((2, 4)).borders, Borders::default());
+    h.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(h.sheet().style((0, 0)).borders, all);
+    h.right("样例");
+    h.click_label("边框");
+    h.click_label("粗外边框");
+    let b = h.sheet().style((1, 0)).borders;
+    assert_eq!(b.bottom.unwrap().style, BorderStyle::Thick);
+    assert_eq!(b.top, thin);
+    assert_eq!(
+        h.sheet().style((2, 4)).borders.right.unwrap().style,
+        BorderStyle::Thick
+    );
+    h.click_label("边框");
+    h.click_label("无边框");
+    assert_eq!(h.sheet().style((0, 0)).borders, Borders::default());
+    assert_eq!(h.sheet().style((2, 4)).borders, Borders::default());
+    assert_eq!(h.sheet().input((1, 1)), "42");
+    // Clearing one cell also removes the opposing copies of its shared edges.
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.app.tabs[i].view.grid.select_addresses("A1").unwrap();
+    h.idle();
+    h.click_label("边框");
+    h.click_label("无边框");
+    assert!(h.sheet().style((0, 1)).borders.left.is_none());
+    assert!(h.sheet().style((1, 0)).borders.top.is_none());
+    assert_eq!(h.sheet().style((1, 0)).borders.right, thin);
+}
+#[test]
 fn grid_edit_and_paste() {
     let mut t = Harness::new();
     t.activate("new.xlsx");

@@ -103,6 +103,16 @@ fn cells() -> Result<()> {
     fmt.fill = Some(0xffcc00);
     fmt.align = Some(Align::Right);
     sh.set_style((24, 2), fmt);
+    let outline = Border {
+        style: BorderStyle::Double,
+        color: 0x146850,
+    };
+    // Include blank cells in the last column, and a formula with its own format.
+    let range = [((22, 2), (24, 5))];
+    assert!(sh.apply_borders(&range, None, BorderPlacement::Outside, outline)?);
+    assert!(!sh.apply_borders(&range, None, BorderPlacement::Outside, outline)?);
+    fmt.borders.left = Some(outline);
+    fmt.borders.bottom = Some(outline);
     let n = book.add_sheet();
     book.sheets[n].set((3, 0), "新表格 <>&".into());
     book.sheets[n].set_width(2, 132.);
@@ -117,6 +127,10 @@ fn cells() -> Result<()> {
     assert_eq!(calc.display((24, 2)), "21");
     assert_eq!(calc.display((15, 27)), "03001234");
     assert_eq!(s.style((24, 2)), fmt);
+    assert_eq!(s.style((22, 5)).borders.right, Some(outline));
+    assert_eq!(s.style((22, 5)).borders.top, Some(outline));
+    assert_eq!(s.style((23, 5)).borders.right, Some(outline));
+    assert_eq!(s.style((23, 3)).borders, Default::default());
     assert!((s.column_width(0) - 213.).abs() < 0.001);
     assert!((b.sheets[n].column_width(2) - 132.).abs() < 0.001);
     assert_eq!(b.sheets[n].input((3, 0)), "新表格 <>&");

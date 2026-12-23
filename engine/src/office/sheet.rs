@@ -4,6 +4,8 @@ use crate::Align;
 use std::{borrow::Cow, collections::BTreeSet};
 #[cfg(feature = "engine")]
 mod analysis;
+mod borders;
+pub use borders::{Border, BorderLines, BorderPlacement, BorderStyle, Borders};
 mod csv;
 mod drawings;
 pub use drawings::SheetDrawing;
@@ -97,6 +99,7 @@ pub struct Format {
     pub bold: bool,
     pub color: u32,
     pub fill: Option<u32>,
+    pub borders: Borders,
     pub align: Option<Align>,
     pub size: f32,
     num: NumberFormat,
@@ -107,6 +110,7 @@ impl Default for Format {
             bold: false,
             color: 0x253039,
             fill: None,
+            borders: Borders::default(),
             align: None,
             size: 11.,
             num: NumberFormat::General,
@@ -234,6 +238,9 @@ impl Sheet {
     pub fn is_formula(&self, at: Coord) -> bool {
         !self.is_csv() && self.input(at).starts_with('=') && !self.is_literal(at)
     }
+    pub fn show_grid_lines(&self) -> bool {
+        !self.data().hide_grid
+    }
     pub fn frozen_header(&self) -> bool {
         self.data().frozen_header
     }
@@ -288,8 +295,22 @@ impl Sheet {
         {
             return false;
         }
-        self.formats.insert(at, fmt);
+        self.store_style(at, fmt);
         true
+    }
+    fn store_style(&mut self, at: Coord, fmt: Format) {
+        if self
+            .base
+            .formats
+            .get(self.style_id(at))
+            .copied()
+            .unwrap_or_default()
+            == fmt
+        {
+            self.formats.remove(&at);
+        } else {
+            self.formats.insert(at, fmt);
+        }
     }
     pub fn extent(&self) -> Coord {
         let _ = self.finish_index(&AtomicBool::new(false));
@@ -440,6 +461,7 @@ impl Sheet {
         row: Option<Node>,
         cols: &BTreeSet<usize>,
         style_ids: &BTreeMap<Coord, usize>,
+        refresh: bool,
         calc: &mut Calc<'_>,
     ) -> String {
         let mut elements = BTreeMap::new();
@@ -474,6 +496,13 @@ impl Sheet {
                 let mut fields = vec![];
                 if style_ids.contains_key(&at) {
                     fields.push(("s", s.to_string()))
+                }
+                if !refresh {
+                    // Style-only saves leave the original formula cache, rich
+                    // text and extension children byte-for-byte intact.
+                    let open = replace_attrs(old, &fields);
+                    elements.insert(col, format!("{open}>{}</{}>", contents(old), qname(old)));
+                    continue;
                 }
                 let mut inside = String::new();
                 let fresh = if self.is_formula(at) && !self.locked(at) {
@@ -599,7 +628,7 @@ impl Sheet {
                 }
                 continue;
             };
-            result.push_str(&self.render_row(r, row, cols, style_ids, &mut calc));
+            result.push_str(&self.render_row(r, row, cols, style_ids, recalc, &mut calc));
         }
         edits.push((data.range(), wrap(data, &result)));
         if let Some(dim) = child(root, "dimension") {
@@ -702,7 +731,7 @@ impl Book {
         let formats = Arc::new(
             pkg.xml(STYLE)
                 .ok()
-                .and_then(|v| parse_styles(&v).ok())
+                .and_then(|v| parse_styles(&v, &pkg).ok())
                 .unwrap_or_default(),
         );
         let list = child(doc.root_element(), "sheets").context("没有工作表目录")?;
@@ -828,7 +857,28 @@ impl Book {
         let mut formats = Vec::new();
         let mut style_ids = vec![];
         let mut base = 0;
-        let styles = pkg.xml(STYLE).unwrap_or_default();
+        let mut by_base: HashMap<usize, Vec<usize>> = HashMap::new();
+        let add_styles = self.sheets.iter().any(|s| !s.formats.is_empty())
+            && pkg.archive().index_for_name(STYLE).is_none();
+        let styles = if add_styles {
+            ensure!(
+                !rels.contains("/relationships/styles"),
+                "工作簿的样式目录缺失"
+            );
+            let mut id = "rIdQBStyle".to_owned();
+            while rels.contains(&id) {
+                id.push('s');
+            }
+            add_rel(&mut rels, &id, "styles", "styles.xml")?;
+            add_type(
+                &mut types,
+                STYLE,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
+            )?;
+            Package::new(include_bytes!("../../assets/blank.xlsx").to_vec())?.xml(STYLE)?
+        } else {
+            pkg.xml(STYLE).unwrap_or_default()
+        };
         if let Ok(d) = Document::parse(&styles)
             && let Some(xfs) = child(d.root_element(), "cellXfs")
         {
@@ -838,16 +888,30 @@ impl Book {
             let mut ids = BTreeMap::new();
             for (&at, &fmt) in &sh.formats {
                 let key = (sh.style_id(at), fmt);
-                let pos = formats.iter().position(|k| *k == key).unwrap_or_else(|| {
-                    formats.push(key);
-                    formats.len() - 1
-                });
+                let candidates = by_base.entry(key.0).or_default();
+                let pos = candidates
+                    .iter()
+                    .copied()
+                    .find(|&i| formats[i] == key)
+                    .unwrap_or_else(|| {
+                        candidates.push(formats.len());
+                        formats.push(key);
+                        formats.len() - 1
+                    });
                 ids.insert(at, base + pos);
             }
             style_ids.push(ids);
         }
         if !formats.is_empty() {
-            changes.insert(STYLE.into(), extend_styles(&styles, &formats)?.into_bytes());
+            ensure!(
+                base + formats.len() <= 65_536,
+                "工作簿中的不同单元格样式过多"
+            );
+            let original = &self.sheets[0].base.formats;
+            changes.insert(
+                STYLE.into(),
+                extend_styles(&styles, original, &formats)?.into_bytes(),
+            );
         }
         let any_edits = self
             .sheets
@@ -939,7 +1003,7 @@ impl Book {
         // The old dependency chain may point at removed or newly changed
         // formulas. Ask full spreadsheet engines to rebuild it on open.
         let mut book_edits = Vec::new();
-        let mut metadata_changed = !added.is_empty() || diagram_metadata;
+        let mut metadata_changed = !added.is_empty() || diagram_metadata || add_styles;
         if !added.is_empty() {
             book_edits.push((
                 list.range(),
@@ -1002,19 +1066,18 @@ fn rich_text(n: Node) -> String {
         .filter_map(|el| el.text())
         .collect()
 }
-fn parse_styles(xml: &str) -> Result<Vec<Format>> {
+fn parse_styles(xml: &str, pkg: &Package) -> Result<Vec<Format>> {
     let doc = Document::parse(xml)?;
     let root = doc.root_element();
-    let fonts: Vec<_> = child(root, "fonts")
-        .context("fonts")?
-        .children()
-        .filter(Node::is_element)
-        .collect();
-    let fills: Vec<_> = child(root, "fills")
-        .context("fills")?
-        .children()
-        .filter(Node::is_element)
-        .collect();
+    let records = |name| {
+        child(root, name)
+            .into_iter()
+            .flat_map(|n| n.children().filter(Node::is_element))
+            .collect::<Vec<_>>()
+    };
+    let fonts = records("fonts");
+    let fills = records("fills");
+    let borders = borders::read(root, pkg);
     let mut custom = HashMap::new();
     if let Some(fmts) = child(root, "numFmts") {
         for n in fmts.children().filter(Node::is_element) {
@@ -1046,6 +1109,9 @@ fn parse_styles(xml: &str) -> Result<Vec<Format>> {
                 .unwrap_or_else(|| NumberFormat::builtin(num)),
             ..Default::default()
         };
+        if !matches!(attr(xf, "applyBorder"), Some("0" | "false")) {
+            fmt.borders = borders.get(index("borderId")).copied().unwrap_or_default();
+        }
         if let Some(&font) = fonts.get(index("fontId")) {
             fmt.bold = child(font, "b").is_some_and(|n| attr(n, "val") != Some("0"));
             fmt.size = child(font, "sz")
@@ -1074,59 +1140,81 @@ fn parse_styles(xml: &str) -> Result<Vec<Format>> {
     }
     Ok(list)
 }
-fn extend_styles(xml: &str, formats: &[(usize, Format)]) -> Result<String> {
+fn extend_styles(xml: &str, original: &[Format], formats: &[(usize, Format)]) -> Result<String> {
     let doc = Document::parse(xml)?;
     let root = doc.root_element();
-    let fonts = child(root, "fonts").context("缺少工作簿字体目录")?;
-    let fills = child(root, "fills").context("缺少工作簿填充目录")?;
+    let fonts = child(root, "fonts");
+    let fills = child(root, "fills");
     let xfs = child(root, "cellXfs").context("缺少工作簿样式目录")?;
+    let records = xfs.children().filter(Node::is_element).collect::<Vec<_>>();
+    let mut borders = borders::Table::new(root);
     let count = |n: Node| n.children().filter(Node::is_element).count();
-    let (mut more_fonts, mut more_fills, mut more_styles) =
-        (String::new(), String::new(), String::new());
-    for (i, &(base, fmt)) in formats.iter().enumerate() {
-        let original = xfs
-            .children()
-            .filter(Node::is_element)
-            .nth(base)
-            .context("无效的单元格样式")?;
-        more_fonts.push_str(&format!(r#"<font><name val="PingFang SC"/><b val="{}"/><color rgb="FF{:06X}"/><sz val="{}"/></font>"#,fmt.bold as u8,fmt.color,fmt.size));
-        more_fills.push_str(&fmt.fill.map_or_else(||r#"<fill><patternFill patternType="none"/></fill>"#.into(),|v|format!(r#"<fill><patternFill patternType="solid"><fgColor rgb="FF{v:06X}"/></patternFill></fill>"#)));
-        let open = replace_attrs(
-            original,
-            &[
-                ("fontId", (count(fonts) + i).to_string()),
-                ("fillId", (count(fills) + i).to_string()),
+    let mut font_count = fonts.map(count).unwrap_or(0);
+    let mut fill_count = fills.map(count).unwrap_or(0);
+    let mut more_fonts = String::new();
+    let mut more_fills = String::new();
+    let mut more_styles = String::new();
+    for &(base, fmt) in formats {
+        let xf = *records.get(base).context("无效的单元格样式")?;
+        let old = original.get(base).copied().unwrap_or_default();
+        // Only override edited attributes. In particular, a border edit must
+        // not flatten a themed font, a pattern fill, wrapText or protection.
+        let mut fields = Vec::new();
+        if (old.bold, old.color, old.size) != (fmt.bold, fmt.color, fmt.size) {
+            fields.extend([
+                ("fontId", font_count.to_string()),
                 ("applyFont", "1".into()),
+            ]);
+            more_fonts.push_str(&format!(r#"<font><name val="PingFang SC"/><b val="{}"/><color rgb="FF{:06X}"/><sz val="{}"/></font>"#,fmt.bold as u8,fmt.color,fmt.size));
+            font_count += 1;
+        }
+        if old.fill != fmt.fill {
+            fields.extend([
+                ("fillId", fill_count.to_string()),
                 ("applyFill", "1".into()),
-                ("applyAlignment", "1".into()),
-            ],
-        );
-        let align = match fmt.align {
-            Some(Align::Center) => "center",
-            Some(Align::Right) => "right",
-            Some(Align::Left) => "left",
-            None => "general",
-        };
-        let other = original
-            .children()
-            .filter(|&n| n.is_element() && !tag(n, "alignment"))
-            .map(raw)
-            .collect::<String>();
-        more_styles.push_str(&format!(
-            r#"{open}><alignment horizontal="{align}"/>{other}</xf>"#
-        ));
+            ]);
+            more_fills.push_str(&fmt.fill.map_or_else(||r#"<fill><patternFill patternType="none"/></fill>"#.into(),|v|format!(r#"<fill><patternFill patternType="solid"><fgColor rgb="FF{v:06X}"/></patternFill></fill>"#)));
+            fill_count += 1;
+        }
+        if old.borders != fmt.borders {
+            let id = borders.id(xf, old.borders, fmt.borders);
+            fields.extend([("borderId", id.to_string()), ("applyBorder", "1".into())]);
+        }
+        let mut inner = contents(xf).to_owned();
+        if old.align != fmt.align {
+            fields.push(("applyAlignment", "1".into()));
+            let horizontal = match fmt.align {
+                Some(Align::Center) => "center",
+                Some(Align::Right) => "right",
+                Some(Align::Left) => "left",
+                None => "general",
+            };
+            if let Some(n) = child(xf, "alignment") {
+                let head = replace_attrs(n, &[("horizontal", horizontal.to_owned())]);
+                inner =
+                    inner.replacen(raw(n), &format!("{head}>{}</{}>", contents(n), qname(n)), 1);
+            } else {
+                inner.insert_str(0, &format!(r#"<alignment horizontal="{horizontal}"/>"#));
+            }
+        }
+        let open = replace_attrs(xf, &fields);
+        more_styles.push_str(&format!("{open}>{inner}</{}>", qname(xf)));
     }
-    patch(
-        xml,
-        [(fonts, more_fonts), (fills, more_fills), (xfs, more_styles)]
-            .into_iter()
-            .map(|(n, extra)| {
-                let open = replace_attrs(n, &[("count", (count(n) + formats.len()).to_string())]);
-                (
-                    n.range(),
-                    format!("{open}>{}{extra}</{}>", contents(n), qname(n)),
-                )
-            })
-            .collect(),
-    )
+    let mut edits = Vec::new();
+    for (node, extra, n) in [
+        (fonts, more_fonts, font_count),
+        (fills, more_fills, fill_count),
+        (Some(xfs), more_styles, records.len() + formats.len()),
+    ] {
+        if !extra.is_empty() {
+            let node = node.context("缺少工作簿字体或填充目录")?;
+            let open = replace_attrs(node, &[("count", n.to_string())]);
+            edits.push((
+                node.range(),
+                format!("{open}>{}{extra}</{}>", contents(node), qname(node)),
+            ));
+        }
+    }
+    borders.finish(&mut edits);
+    patch(xml, edits)
 }

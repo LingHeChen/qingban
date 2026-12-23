@@ -4,7 +4,7 @@ use super::*;
 mod drawings;
 use crate::office::{
     formula::Calc,
-    sheet::{COLS, Coord, ROWS, Sheet, address, column, parse_address},
+    sheet::{BorderLines, Borders, COLS, Coord, ROWS, Sheet, address, column, parse_address},
 };
 use anyhow::{Context, bail};
 use std::collections::HashSet;
@@ -294,6 +294,7 @@ impl Table {
                     let at = (row, first);
                     let fmt = sh.style(at);
                     if fmt.fill.is_none()
+                        && fmt.borders == Borders::default()
                         && fmt.align.unwrap_or_default() == Align::Left
                         && sh.visible_span(at) == (first, first)
                         && sh.is_literal(at)
@@ -304,7 +305,10 @@ impl Table {
                                 > plan.widths[0] - 2. * PAD
                             && (first + 1..first + plan.area.cols).all(|c| {
                                 sh.input((row, c)).is_empty()
-                                    && sh.style((row, c)).fill.is_none()
+                                    && {
+                                        let style = sh.style((row, c));
+                                        style.fill.is_none() && style.borders == Borders::default()
+                                    }
                                     && sh.visible_span((row, c)) == (c, c)
                             })
                         {
@@ -564,6 +568,7 @@ impl Table {
             f.x
         };
         let mut y = f.y;
+        let mut borders = BorderLines::default();
         for i in rows.heading.clone().chain(rows.data.clone()) {
             check(stop)?;
             let row = self.area.row(i);
@@ -575,7 +580,8 @@ impl Table {
                 let width = width * k;
                 let rect = [x, y, width, h];
                 let at = (row, col);
-                let fmt = sh.style(at);
+                let fmt = sh.display_style(at);
+                borders.add(rect, fmt.borders);
                 if let Some(color) = fmt.fill {
                     out.geom(0, rect, color)
                 }
@@ -610,6 +616,10 @@ impl Table {
             });
             y += h;
         }
+        // User-defined rules print even when the optional gray grid is hidden.
+        borders.paint([x0, f.y, w, y - f.y], 0.75 * k, |rect, color| {
+            out.geom(0, rect, color)
+        });
         let body_y = f.y
             + rows
                 .heading
