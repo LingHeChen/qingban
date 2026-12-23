@@ -15,6 +15,8 @@ use std::{collections::BTreeMap, sync::OnceLock};
 
 pub(super) struct Job {
     call: Call,
+    workbook: String,
+    source_name: String,
     scope: Scope,
     full: bool,
     areas: Vec<Area>,
@@ -59,13 +61,18 @@ impl Job {
             "轻办正在分析其他数据，请稍后重试"
         );
         let i = grant.target.index;
-        let (sheets, index) = if scope == Scope::Workbook {
+        let (sheets, index) = if matches!(req.call, Call::CreateChart(_)) {
+            // Chart creation consumes a compact analysis result, never raw cells.
+            (Vec::new(), 0)
+        } else if scope == Scope::Workbook {
             (book.sheets.clone(), i)
         } else {
             (vec![book.sheets[i].clone()], 0)
         };
         Ok(Self {
             call: req.call.clone(),
+            workbook: grant.target.id.clone(),
+            source_name: grant.target.name.clone(),
             scope,
             full: grant.full && subset.is_none(),
             areas: subset.unwrap_or_else(|| grant.areas.clone()),
@@ -228,6 +235,8 @@ impl Job {
         })?;
         let mut reports = BTreeMap::new();
         let mut preview_bytes = 96 * 1024;
+        let mut chart_bytes = charts::RESULT_BUDGET;
+        let mut collected = Vec::new();
         for (name, p) in plans {
             self.check()?;
             let table = engine.execute(&p)?;
@@ -235,7 +244,17 @@ impl Job {
                 table.columns.len() <= 1024,
                 "结果超过 1024 列，请 select 需要的列"
             );
-            reports.insert(name, output::preview(&table, preview, &mut preview_bytes));
+            let mut report = output::preview(&table, preview, &mut preview_bytes);
+            if !inspect {
+                if let Some(data) = output::chart_source(&table, chart_bytes) {
+                    chart_bytes -= data.bytes;
+                    collected.push((name.clone(), data));
+                } else {
+                    report["chart_hint"] =
+                        json!("空结果或超过制图缓存上限，请先汇总或 select、limit 后重新分析");
+                }
+            }
+            reports.insert(name, report);
         }
         let mut out = json!({"reports":reports,"sources":engine.stats,"sample_only":inspect,
             "threads":rayon::current_num_threads(),"elapsed_ms":source::millis(start)});
@@ -246,11 +265,45 @@ impl Job {
         if self.scope == Scope::Workbook && inspect {
             out["sheets"] = json!(self.sheets.iter().map(|s| &s.name).collect::<Vec<_>>());
         }
+        if !collected.is_empty() && serde_json::to_vec(&out)?.len() <= MAX_RESULT {
+            self.check()?;
+            let ids = self
+                .session
+                .charts
+                .lock()
+                .unwrap()
+                .save_results(&self.revoked, collected)?;
+            for (name, id) in ids {
+                out["reports"][&name]["result_id"] = json!(id);
+            }
+        }
         Ok(out)
     }
     fn calculate(&self) -> Result<Value> {
         self.check()?;
         match &self.call {
+            Call::CreateChart(spec) => {
+                let data = self
+                    .session
+                    .charts
+                    .lock()
+                    .unwrap()
+                    .result(&self.revoked, &spec.result_id)?;
+                let chart = charts::Data::new(spec, &data, &self.source_name)?;
+                let id = format!(
+                    "{}/{}",
+                    self.workbook.split_once('/').context("工作簿标识无效")?.0,
+                    token()?
+                );
+                let reply = chart.describe(&id)?;
+                self.check()?;
+                self.session
+                    .charts
+                    .lock()
+                    .unwrap()
+                    .save_chart(&self.revoked, id, chart)?;
+                Ok(reply)
+            }
             Call::ReadSelection {
                 selection,
                 offset,

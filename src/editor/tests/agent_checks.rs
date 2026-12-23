@@ -1,4 +1,5 @@
 use super::*;
+mod charts;
 use crate::editor::agent::testing::Peer;
 use serde_json::{Value, json};
 use std::{
@@ -382,6 +383,8 @@ fn mcp_real_child_process() {
 
 fn check_desktop_binary(full: bool) {
     let mut d = Desktop::new();
+    d.h.run(Command::New(Kind::Sheet));
+    d.h.run(Command::Switch(0));
     let mut child = Process::new(std::env::var_os("QINGBAN_MCP_BINARY").unwrap())
         .env_remove("QINGBAN_GPUI_PROFILE")
         .env("HOME", d.home.path())
@@ -418,7 +421,7 @@ fn check_desktop_binary(full: bool) {
         );
         assert_eq!(init["serverInfo"]["name"], "qingban");
         let names = rpc(2, "tools/list", json!({}));
-        assert_eq!(names["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(names["tools"].as_array().unwrap().len(), 10);
         let list = rpc(
             3,
             "tools/call",
@@ -443,6 +446,51 @@ fn check_desktop_binary(full: bool) {
             data["structuredContent"]["reports"]["result"]["preview"][0]["s"],
             60
         );
+        let data = rpc(
+            51,
+            "tools/call",
+            json!({"name":"run_analysis","arguments":{
+                "grant_id":id,"selections":["蓝色","橙色"],"script":"return qb.read('selection')","preview":0
+            }}),
+        );
+        let report = &data["structuredContent"]["reports"]["result"];
+        assert_eq!(report["preview"], json!([]));
+        let chart = rpc(
+            52,
+            "tools/call",
+            json!({"name":"create_chart","arguments":{
+                "grant_id":id,"result_id":report["result_id"],"category":"A","series":["C"],"kind":"line"
+            }}),
+        );
+        assert_eq!(chart["structuredContent"]["rows"], 3);
+        assert!(chart["structuredContent"].get("preview_png").is_none());
+        assert_eq!(chart["content"][0]["type"], "text");
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(chart["content"][1]["type"], "image");
+            assert_eq!(chart["content"][1]["mimeType"], "image/png");
+            assert!(
+                chart["content"][1]["data"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("iVBORw0KGgo")
+            );
+        }
+        let targets = rpc(
+            53,
+            "tools/call",
+            json!({"name":"list_chart_targets","arguments":{}}),
+        );
+        let target = &targets["structuredContent"]["targets"][0];
+        let inserted = rpc(
+            54,
+            "tools/call",
+            json!({"name":"insert_chart","arguments":{
+                "chart_id":chart["structuredContent"]["chart_id"],"target_id":target["target_id"]
+            }}),
+        );
+        assert_eq!(inserted["structuredContent"]["data_range"], "A1:B4");
+        assert_eq!(inserted["structuredContent"]["saved"], false);
         let released = rpc(
             6,
             "tools/call",
@@ -482,7 +530,12 @@ fn check_desktop_binary(full: bool) {
     } else {
         d.h.click_label("允许读取选区");
     }
+    // The real client must wait for a second, single-use write approval
+    // even when it was given full control over read access.
+    d.prompt();
+    d.h.click_label("允许插入");
     d.wait(worker);
+    assert_eq!(d.h.sheet().drawings().len(), 1);
     assert!(child.wait().unwrap().success());
     let start = Instant::now();
     while d.h.app.agent.granted() && start.elapsed() < Duration::from_secs(3) {

@@ -31,6 +31,30 @@ use std::{
 pub const MAX_OUTPUT_PAGES: usize = 1000;
 pub const POINTS_PER_MM: f32 = 72. / 25.4;
 
+/// Render the same editable object used by the sheet and slide painters.
+/// The temporary page stays in memory, including when running via MCP.
+#[cfg(feature = "mcp")]
+pub fn drawing_preview(object: &crate::office::DrawingObject, pixels: usize) -> Result<Vec<u8>> {
+    let [w, h] = object.size();
+    let mut out = Writer::new()?;
+    out.page(w, h);
+    let rect = [0., 0., w, h];
+    out.geom(0, rect, 0xffffff);
+    slides::draw_embedded(&mut out, object, rect, rect);
+    let pdf = crate::native::Pdf::read(&out.finish()?)?;
+    let ([width, height], rgba) = pdf.pages[0].render(pixels.clamp(1, 1024))?;
+    let mut image = std::io::Cursor::new(Vec::new());
+    image::write_buffer_with_format(
+        &mut image,
+        &rgba,
+        width as u32,
+        height as u32,
+        image::ColorType::Rgba8,
+        image::ImageFormat::Png,
+    )?;
+    Ok(image.into_inner())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Paper {
     #[default]

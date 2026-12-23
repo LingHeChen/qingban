@@ -4310,7 +4310,7 @@ checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
 
 [[package]]
 name = "qingban-engine"
-version = "0.6.6"
+version = "0.6.7"
 dependencies = [
  "ahash",
  "anyhow",
@@ -4345,10 +4345,11 @@ dependencies = [
 
 [[package]]
 name = "qingban-gpui"
-version = "0.6.6"
+version = "0.6.7"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
+ "base64 0.22.1",
  "bzip2",
  "cc",
  "ed25519-dalek",

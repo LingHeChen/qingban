@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "qingban-gpui"
-version = "0.6.6"
+version = "0.6.7"
 edition = "2024"
 publish = false
 license-file = "LICENSE"
@@ -14,7 +14,7 @@ description = "轻办 · Luau + GPUI 桌面版"
 
 [features]
 default = ["mcp"]
-mcp = ["qingban/mcp", "dep:interprocess", "dep:getrandom", "dep:rayon"]
+mcp = ["qingban/mcp", "dep:interprocess", "dep:getrandom", "dep:rayon", "dep:base64"]
 media-ffmpeg = ["qingban/media-ffmpeg"]
 dev-ui = []
 
@@ -38,6 +38,7 @@ zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 interprocess = { version = "2.4.11", optional = true }
 getrandom = { version = "0.4", features = ["std"], optional = true }
 rayon = { version = "1.12", optional = true }
+base64 = { version = "0.22", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1"

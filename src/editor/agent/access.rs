@@ -147,6 +147,7 @@ pub(super) struct Grant {
 impl Drop for Grant {
     fn drop(&mut self) {
         self.columns.revoke(&self.revoked);
+        self.session.charts.lock().unwrap().prune();
     }
 }
 impl Grant {
@@ -252,6 +253,7 @@ impl Agent {
                     return false;
                 };
                 g.columns.revoke(&g.revoked);
+                g.session.charts.lock().unwrap().prune();
                 g.revoked = Arc::default();
                 g.areas = target.areas.clone();
                 g.target = target;
@@ -266,6 +268,7 @@ impl Agent {
         tabs: &[Tab],
         current: Option<usize>,
         can_prompt: bool,
+        wake: Wake,
     ) -> Result<()> {
         let instance = self.server.as_ref().context("未开启 MCP")?.id();
         let selected = current.and_then(|i| tabs.get(i)).map(|t| t.id);
@@ -316,6 +319,16 @@ impl Agent {
             }
         }
         match &req.call {
+            Call::ListChartTargets {} => {
+                req.finish(Ok(charts::targets(tabs, instance, selected)));
+            }
+            Call::InsertChart(_) => {
+                ensure!(
+                    can_prompt && self.pending.is_none() && self.insertion.is_none(),
+                    "轻办正在处理其他对话框，请稍后再请求插入"
+                );
+                self.insertion = Some(charts::Pending::new(req, tabs, instance, wake)?);
+            }
             Call::ListWorkbooks {} => {
                 let items: Vec<_> = books()
                     .map(|t| {
@@ -389,7 +402,7 @@ impl Agent {
                     return Ok(());
                 }
                 ensure!(
-                    can_prompt && self.pending.is_none(),
+                    can_prompt && self.pending.is_none() && self.insertion.is_none(),
                     "轻办正在处理其他对话框，请稍后再请求授权"
                 );
                 ensure!(
@@ -433,6 +446,9 @@ impl Agent {
         Ok(())
     }
     pub(super) fn deny(&mut self, why: &str) {
+        if let Some(p) = self.insertion.take() {
+            p.request.reject(why);
+        }
         if let Some(p) = self.pending.take() {
             p.request.reject(why);
             self.last_request = Some(Instant::now());
@@ -491,6 +507,34 @@ impl App {
             return;
         }
         agent.refresh(&self.tabs);
+        let can_prompt = matches!(self.prompt, None | Some(Prompt::Agent))
+            && agent.confirming.is_none()
+            && self.preview.is_none()
+            && !self.io.saving()
+            && !self.closing
+            && !self.current.is_some_and(|i| {
+                self.tabs[i].view.grid.preparing() || self.tabs[i].view.presentation.is_some()
+            });
+        if let Some(p) = &mut agent.insertion {
+            if p.expired(&self.tabs) || (self.prompt != Some(Prompt::Access) && !can_prompt) {
+                agent.deny("请求已取消、过期或文件、授权已变化");
+                if self.prompt == Some(Prompt::Access) {
+                    self.prompt = None;
+                }
+            } else if self.prompt != Some(Prompt::Access) {
+                match p.poll() {
+                    Ok(true) => {
+                        self.prompt = Some(Prompt::Access);
+                        ctx.send(HostCommand::Focus);
+                        ctx.request_repaint();
+                    }
+                    Ok(false) => ctx.request_repaint_after(Duration::from_millis(500)),
+                    Err(e) => agent.deny(&e.to_string()),
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
         if let Some(p) = &agent.pending {
             if self.prompt != Some(Prompt::Access) || p.expired(&self.tabs) {
                 agent.deny("请求已取消、过期或选区已变化");
@@ -505,16 +549,8 @@ impl App {
             let Ok(req) = agent.server.as_ref().unwrap().incoming.try_recv() else {
                 break;
             };
-            let can_prompt = matches!(self.prompt, None | Some(Prompt::Agent))
-                && agent.confirming.is_none()
-                && self.preview.is_none()
-                && !self.io.saving()
-                && !self.closing
-                && !self.current.is_some_and(|i| {
-                    self.tabs[i].view.grid.preparing() || self.tabs[i].view.presentation.is_some()
-                });
             let error = req.reply.clone();
-            if let Err(e) = agent.handle(req, &self.tabs, self.current, can_prompt) {
+            if let Err(e) = agent.handle(req, &self.tabs, self.current, can_prompt, ctx.waker()) {
                 let _ = error.try_send(Reply::Plain(Err(e.to_string())));
             } else if self.prompt != Some(Prompt::Access) && agent.pending.is_some() {
                 self.prompt = Some(Prompt::Access);

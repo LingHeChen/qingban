@@ -4,6 +4,51 @@ use serde_json::{Value as Json, json};
 use std::{io::Write, path::Path};
 use tempfile::NamedTempFile;
 
+/// A small, complete report in logical order. Never retain a filtered Table
+/// here: a ten-row view may still own a million-row source column.
+#[cfg(feature = "mcp")]
+#[derive(PartialEq, Eq)]
+pub struct ChartSource {
+    pub names: Vec<String>,
+    pub columns: Vec<Vec<String>>,
+    pub bytes: usize,
+}
+
+#[cfg(feature = "mcp")]
+pub fn chart_source(table: &Table, budget: usize) -> Option<ChartSource> {
+    let rows = table.len();
+    let width = table.columns.len();
+    if rows == 0 || rows > 16_384 || width == 0 || rows.checked_mul(width)? > 65_536 {
+        return None;
+    }
+    let mut left = budget.checked_sub((rows + 2) * width * size_of::<String>())?;
+    let mut names = Vec::with_capacity(width);
+    let mut columns = Vec::with_capacity(width);
+    for col in &table.columns {
+        left = left.checked_sub(col.name.len())?;
+        names.push(col.name.clone());
+        let mut values = Vec::with_capacity(rows);
+        for i in 0..rows {
+            let cell = col.data.at(table.id(i) as usize);
+            // Do not allocate an oversized string to discover it won't fit.
+            if let Value::Text(s) = cell {
+                left = left.checked_sub(s.len())?;
+                values.push(s.to_owned());
+            } else {
+                let text = cell.format(col.data.kind());
+                left = left.checked_sub(text.len())?;
+                values.push(text);
+            }
+        }
+        columns.push(values);
+    }
+    Some(ChartSource {
+        names,
+        columns,
+        bytes: budget - left,
+    })
+}
+
 /// A user-controlled row count alone doesn't bound a preview of a wide table.
 pub fn preview(table: &Table, n: usize, bytes_left: &mut usize) -> Json {
     let columns: Vec<_> = table

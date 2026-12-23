@@ -94,7 +94,7 @@ local function agent(state: string, compact: boolean): Node
   local c=state=="trusted" and "#b4581c" or (active and green or sub)
   return button("mcp","mcp",nil,{height=31,padding_x=10,gap=6,
     background=active and (state=="trusted" and "#fff1e2" or mint) or (not compact and "#f3f6f6" or nil)},
-    {icon("plug",15,c), text(label,12.5,c,500)},"MCP 连接与只读权限")
+    {icon("plug",15,c), text(label,12.5,c,500)},"MCP 连接与权限")
 end
 
 local function update_notice(m: Model): Node

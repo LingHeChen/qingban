@@ -47,6 +47,11 @@ fn write(writer: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
 #[derive(Serialize, Deserialize)]
 enum Packet {
     Request(u64, String, Call),
+    // A chart can be sent to a presentation opened in a different desktop
+    // instance. These frames are private to the bridge, never MCP tool args.
+    FetchChart(u64, String),
+    CheckChart(u64, String),
+    TransferChart(u64, String, Call, Box<charts::Data>),
     Cancel(u64),
     Bye,
 }
@@ -60,9 +65,11 @@ impl Writer {
 
 pub(super) struct Session {
     pub live: AtomicBool,
+    pub charts: Mutex<charts::Cache>,
 }
 pub(super) struct Request {
     pub call: Call,
+    pub transferred: Option<Arc<charts::Data>>,
     pub client: String,
     pub session: Arc<Session>,
     pub cancelled: Arc<AtomicBool>,
@@ -152,6 +159,7 @@ impl Server {
                             let _guard = guard;
                             let session = Arc::new(Session {
                                 live: AtomicBool::new(true),
+                                charts: Mutex::default(),
                             });
                             let _ = serve(stream, &secret, &tx, &ctx, &session, &stop);
                             session.live.store(false, Relaxed);
@@ -198,7 +206,7 @@ fn serve(
         if stop.load(Relaxed) {
             break;
         }
-        let (seq, client, call) = match serde_json::from_slice::<Packet>(&data)? {
+        let (seq, client, call, transferred) = match serde_json::from_slice::<Packet>(&data)? {
             Packet::Cancel(seq) => {
                 if let Some(flag) = inflight.lock().unwrap().get(&seq) {
                     flag.store(true, Relaxed);
@@ -206,7 +214,33 @@ fn serve(
                 }
                 continue;
             }
-            Packet::Request(seq, client, call) => (seq, client, call),
+            Packet::Request(seq, client, call) => (seq, client, call, None),
+            Packet::CheckChart(seq, id) => {
+                let result: Answer = session
+                    .charts
+                    .lock()
+                    .unwrap()
+                    .chart(&id)
+                    .map(|_| Value::Null)
+                    .map_err(|e| e.to_string());
+                writer.send(&(seq, result))?;
+                continue;
+            }
+            Packet::FetchChart(seq, id) => {
+                let result: Answer = session
+                    .charts
+                    .lock()
+                    .unwrap()
+                    .chart(&id)
+                    .and_then(|chart| Ok(serde_json::to_value(chart.as_ref())?))
+                    .map_err(|e| e.to_string());
+                writer.send(&(seq, result))?;
+                continue;
+            }
+            Packet::TransferChart(seq, client, call, data) => {
+                ensure!(matches!(call, Call::InsertChart(_)), "仅允许传送图表");
+                (seq, client, call, Some(Arc::from(data)))
+            }
             Packet::Bye => break,
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -221,6 +255,7 @@ fn serve(
         let (reply, rx) = mpsc::sync_channel(1);
         let req = Request {
             call,
+            transferred,
             client: clean(&client, 64),
             session: session.clone(),
             cancelled: cancel.clone(),
@@ -303,22 +338,38 @@ impl Connection {
         Ok(conn)
     }
     fn call(&self, client: &str, call: Call, stop: &AtomicBool) -> Answer {
+        let seconds = match call {
+            Call::ListWorkbooks {} | Call::ListChartTargets {} => 5,
+            Call::RequestAccess { .. } | Call::InsertChart(_) => 55,
+            _ => 120,
+        };
+        self.exchange(stop, seconds, None, |id| {
+            Packet::Request(id, client.to_owned(), call)
+        })
+    }
+    fn exchange(
+        &self,
+        stop: &AtomicBool,
+        seconds: u64,
+        origin: Option<(&Connection, &str)>,
+        packet: impl FnOnce(u64) -> Packet,
+    ) -> Answer {
         static SEQ: AtomicU64 = AtomicU64::new(1);
         let id = SEQ.fetch_add(1, Relaxed);
+        self.send_and_wait(stop, seconds, origin, id, packet(id))
+    }
+    fn send_and_wait(
+        &self,
+        stop: &AtomicBool,
+        seconds: u64,
+        origin: Option<(&Connection, &str)>,
+        id: u64,
+        packet: Packet,
+    ) -> Answer {
         let (tx, rx) = mpsc::sync_channel(1);
         self.pending.lock().unwrap().insert(id, tx);
-        let deadline = Instant::now()
-            + Duration::from_secs(match call {
-                Call::ListWorkbooks {} => 5,
-                Call::RequestAccess { .. } => 55,
-                _ => 120,
-            });
-        let result = if !stop.load(Relaxed)
-            && self
-                .tx
-                .send(&Packet::Request(id, client.to_owned(), call))
-                .is_ok()
-        {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        let result = if !stop.load(Relaxed) && self.tx.send(&packet).is_ok() {
             loop {
                 match rx.recv_timeout(Duration::from_millis(150)) {
                     Ok(value) => break value,
@@ -327,7 +378,18 @@ impl Connection {
                         let _ = self.tx.send(&Packet::Cancel(id));
                         break Err("请求已取消或超时".into());
                     }
-                    Err(_) => {}
+                    Err(_) => {
+                        // The chart may come from a different desktop. Do
+                        // not keep an approval open there after the original
+                        // selection, grant or connection has gone away.
+                        if let Some((source, chart)) = origin
+                            && let Err(e) = source
+                                .exchange(stop, 2, None, |n| Packet::CheckChart(n, chart.into()))
+                        {
+                            let _ = self.tx.send(&Packet::Cancel(id));
+                            break Err(e);
+                        }
+                    }
                 }
             }
         } else {
@@ -383,6 +445,20 @@ impl Bridge {
     pub fn call(&self, dir: &Path, client: &str, call: Call, stop: &AtomicBool) -> Answer {
         call.validate().map_err(|e| e.to_string())?;
         let peers = self.discover(dir);
+        if matches!(call, Call::ListChartTargets {}) {
+            let mut targets = vec![];
+            let mut connected = false;
+            for (_, conn) in peers {
+                if let Ok(v) = conn.call(client, call.clone(), stop)
+                    && let Some(items) = v["targets"].as_array()
+                {
+                    connected = true;
+                    targets.extend_from_slice(items);
+                }
+            }
+            return Ok(json!({"connected":connected,"targets":targets,
+                "hint":"按文件名和路径核对 target_id，多个同名目标请询问用户。PPTX 须指定 slide（从 1 开始）。不接受文件路径。"}));
+        }
         if matches!(call, Call::ListWorkbooks {}) {
             let mut books = vec![];
             let mut connected = 0;
@@ -415,6 +491,19 @@ impl Bridge {
                 }
             }
         };
+        if let Call::InsertChart(c) = &call {
+            let source = c.chart_id.split_once('/').ok_or("图表标识无效")?.0;
+            let from = &peers.iter().find(|(key, _)| key == source).ok_or(CLOSED)?.1;
+            if !Arc::ptr_eq(from, conn) {
+                let chart = c.chart_id.clone();
+                let data =
+                    from.exchange(stop, 5, None, |id| Packet::FetchChart(id, chart.clone()))?;
+                let data = serde_json::from_value(data).map_err(|_| "图表数据无效")?;
+                return conn.exchange(stop, 55, Some((from, &chart)), |id| {
+                    Packet::TransferChart(id, client.to_owned(), call, data)
+                });
+            }
+        }
         conn.call(client, call, stop)
     }
 }

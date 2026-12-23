@@ -16,6 +16,7 @@ use std::sync::{
 
 mod access;
 mod analysis;
+mod charts;
 mod dialog;
 mod protocol;
 mod transport;
@@ -49,6 +50,9 @@ enum SheetRef {
 )]
 enum Call {
     ListWorkbooks {},
+    ListChartTargets {},
+    CreateChart(charts::Create),
+    InsertChart(charts::Insert),
     RequestAccess {
         workbook_id: Option<String>,
         #[serde(default)]
@@ -91,7 +95,9 @@ impl Call {
             | Self::InspectWorkbook { grant_id, .. }
             | Self::RunAnalysis { grant_id, .. }
             | Self::ReleaseAccess { grant_id } => Some(grant_id),
-            Self::ListWorkbooks {} => None,
+            Self::CreateChart(c) => Some(&c.grant_id),
+            Self::InsertChart(c) => Some(&c.target_id),
+            Self::ListWorkbooks {} | Self::ListChartTargets {} => None,
         }
     }
     fn validate(&self) -> Result<()> {
@@ -108,6 +114,8 @@ impl Call {
             );
         }
         match self {
+            Self::CreateChart(c) => c.validate()?,
+            Self::InsertChart(c) => c.validate()?,
             Self::RequestAccess {
                 selections,
                 reason,
@@ -176,6 +184,7 @@ fn paths() -> PathBuf {
 pub(super) struct Agent {
     server: Option<transport::Server>,
     pending: Option<access::Pending>,
+    insertion: Option<charts::Pending>,
     grants: Vec<access::Grant>,
     clients: Vec<access::Client>,
     next_client: usize,

@@ -105,6 +105,10 @@ impl GridState {
         self.original = None;
         self.old_ext = None
     }
+    #[cfg(feature = "mcp")]
+    pub(super) fn editing_cell(&self) -> bool {
+        self.original.is_some()
+    }
     pub fn select(&mut self, at: Coord) {
         self.clear_others();
         self.at = at;

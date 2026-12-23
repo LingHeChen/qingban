@@ -33,7 +33,9 @@ pub(super) fn numeric(txt: &str, row: usize, col: usize) -> Result<Option<f64>> 
 }
 
 impl Chart {
-    fn local_data(&mut self) {
+    /// Detach the worksheet references while retaining each cached value.
+    /// Charts copied into a presentation own their embedded workbook.
+    pub fn local_data(&mut self) {
         for s in &mut self.series {
             s.references = Default::default();
         }

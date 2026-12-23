@@ -18,6 +18,7 @@ BIN = bundle_path() / "Contents" / "MacOS" / "Qingban"
 EXPECTED = {
     "list_workbooks", "request_access", "read_selection", "inspect_workbook",
     "run_analysis", "release_access", "analysis_help",
+    "create_chart", "list_chart_targets", "insert_chart",
 }
 COLORS = ["蓝色", "橙色"]
 
@@ -98,7 +99,7 @@ def verify_offline(binary):
                 tool("read_selection", True, grant_id="unauthorized")
                 tool("request_access", True)
             assert not list(Path(profile).iterdir()), "发现工具不应写入桌面设置"
-        print("独立配置未开启 MCP，初始化和发现均返回 7 项工具，越权参数被拒绝。")
+        print(f"独立配置未开启 MCP，初始化和发现均返回 {len(EXPECTED)} 项工具，越权参数被拒绝。")
 
 
 def verify_edit(tool, gid):
@@ -147,7 +148,7 @@ def check(binary, mode):
         assert item["name"] in {"报名对账明细.csv", "活动预算与支出.xlsx"}
         assert not item.get("access")
         selections = {a["address"]: a["color_name"] for a in item["selections"]}
-        print("7 项工具，1 本示例工作簿，选区", selections, flush=True)
+        print(f"{len(EXPECTED)} 项工具，1 本示例工作簿，选区", selections, flush=True)
         tool("read_selection", True, grant_id="unauthorized")
         if mode == "list":
             return

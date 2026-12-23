@@ -37,6 +37,10 @@ pub(super) struct State {
     cursor: Coord,
 }
 impl State {
+    #[cfg(feature = "mcp")]
+    pub(super) fn editing_value(&self) -> bool {
+        self.draft.is_some() || self.datum.is_some() || self.pending_picture
+    }
     pub fn close(&mut self) {
         *self = Self::default();
     }

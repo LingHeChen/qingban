@@ -628,8 +628,11 @@ fn padded(s: &str) -> bool {
     s.starts_with('0') && s.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
 }
 fn numeric(s: &str) -> bool {
+    // In scientific notation the exponent is not part of the significand.
+    // Keep the 15-digit text guard for ordinary long identifiers.
+    let mantissa = s.split_once(['e', 'E']).map_or(s, |(m, _)| m);
     !padded(s)
-        && s.bytes().filter(u8::is_ascii_digit).count() <= 15
+        && mantissa.bytes().filter(u8::is_ascii_digit).count() <= 15
         && s.parse::<f64>().is_ok_and(|x| x.is_finite())
 }
 fn read_cell(node: Node, shared: &Strings) -> Result<Cell> {
@@ -749,6 +752,23 @@ impl Book {
             sheets,
             active,
         })
+    }
+    /// Validate before preparing a new result sheet. This must not force the
+    /// data of any existing (possibly paged) worksheet to be loaded.
+    #[cfg(feature = "mcp")]
+    pub fn check_add_sheet(&self) -> Result<()> {
+        let pkg = self
+            .pkg
+            .as_ref()
+            .context("CSV 不能插入图表，请打开 XLSX 作为目标")?;
+        let xml = pkg.xml(PART)?;
+        let doc = Document::parse(&xml)?;
+        ensure!(
+            !doc.descendants().any(|n| tag(n, "workbookProtection")
+                && matches!(attr(n, "lockStructure"), Some("1" | "true" | "on"))),
+            "工作簿结构受保护，无法新建图表数据表"
+        );
+        Ok(())
     }
     pub fn add_sheet(&mut self) -> usize {
         if self.pkg.is_none() {

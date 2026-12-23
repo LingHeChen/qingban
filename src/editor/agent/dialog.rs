@@ -57,7 +57,7 @@ fn client_config(setup: Setup) -> Result<String> {
     Ok(config(&path(&exe)?, setup, profile.as_deref()))
 }
 
-fn note(ui: &mut Pane, text: impl Into<String>) {
+pub(super) fn note(ui: &mut Pane, text: impl Into<String>) {
     ui.label(Caption::new(text).color(SUB).size(13.));
 }
 fn chip(ui: &mut Pane, area: Area, rows: Option<&[usize]>) {
@@ -67,7 +67,7 @@ fn chip(ui: &mut Pane, area: Area, rows: Option<&[usize]>) {
     ui.label(Caption::new(area.caption(rows)).color(INK).size(13.5))
         .on_hover_text(format!("{}   #{:06X}", c.english, c.rgb));
 }
-const TRUST_NOTE: &str = "此连接可免确认读取全部已打开和之后打开的表格，包括未保存、隐藏和筛选掉的内容。仅限只读分析，断开连接或手动退出后失效。";
+const TRUST_NOTE: &str = "此连接可免确认读取全部已打开和之后打开的表格，包括未保存、隐藏和筛选掉的内容。插入图表仍需逐次确认。断开连接或手动退出后失效。";
 const AMBER: Ink = rgb(0x914515);
 impl Agent {
     fn clients_panel(&mut self, ui: &mut Pane) {
@@ -198,7 +198,7 @@ impl Agent {
         ui.add_space(3.);
         note(
             ui,
-            "本机客户端可见已打开表格的文件名、完整路径、工作表和选区。内容需授权。公式只读已有缓存，可能过期，缺失时返回空值。",
+            "本机客户端可见已打开表格和演示文稿的文件名、路径、工作表、选区和页码。读取表格需授权，公式缓存可能过期或为空。插入图表每次都需确认，不自动保存。",
         );
         ui.add_space(6.);
         ui.separator();
@@ -423,14 +423,17 @@ impl App {
     pub(in crate::editor) fn agent_dialog(&mut self, ctx: &CanvasContext, access: bool) {
         let mut close = false;
         let mut allow = false;
-        let dialog = Modal::new(Id::new(("agent-dialog", access)))
+        let inserting = access && self.agent.insertion.is_some();
+        let dialog = Modal::new(Id::new(("agent-dialog", access, inserting)))
             .backdrop_color(Ink::from_black_alpha(58))
             .frame(Frame::new().fill(WHITE).corner_radius(10).inner_margin(22))
             .show(ctx, |u| {
-                u.set_width(if access { 452. } else { 486. });
+                u.set_width(if access && !inserting { 452. } else { 486. });
                 u.horizontal(|u| {
                     u.label(
-                        Caption::new(if access {
+                        Caption::new(if inserting {
+                            "允许插入图表？"
+                        } else if access {
                             "允许客户端读取表格？"
                         } else {
                             "MCP 连接与权限"
@@ -443,7 +446,11 @@ impl App {
                 });
                 u.add_space(10.);
                 if access {
-                    if let Some(p) = &mut self.agent.pending {
+                    if let Some(p) = &self.agent.insertion {
+                        let (deny, approve) = p.draw(u);
+                        close |= deny;
+                        allow = approve;
+                    } else if let Some(p) = &mut self.agent.pending {
                         let (deny, approve) = p.draw(u);
                         close |= deny;
                         allow = approve;
@@ -461,7 +468,18 @@ impl App {
             }
             self.prompt = None;
         } else if allow {
-            if let Err(e) = self.agent.allow(&self.tabs) {
+            if let Some(mut p) = self.agent.insertion.take() {
+                match p.approve(&mut self.tabs) {
+                    Ok(i) => {
+                        self.run(ctx, Command::Switch(i));
+                        self.say("已插入图表，可撤销。请手动保存文件", false);
+                    }
+                    Err(e) => {
+                        p.request.reject(&e.to_string());
+                        self.say(e.to_string(), true);
+                    }
+                }
+            } else if let Err(e) = self.agent.allow(&self.tabs) {
                 self.agent.deny(&e.to_string());
             }
             self.prompt = None;

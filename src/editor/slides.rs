@@ -113,7 +113,7 @@ fn apply(ctx: &CanvasContext, d: &mut Deck, v: &mut View, action: SlideAction) {
         }
     }
 }
-fn open_graphic(v: &mut View, j: usize) {
+pub(super) fn open_graphic(v: &mut View, j: usize) {
     objects::select(v, Some(j));
     if v.inspector.visible() {
         v.inspector.toggle();
