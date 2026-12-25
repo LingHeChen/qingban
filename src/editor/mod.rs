@@ -87,6 +87,8 @@ struct View {
     reduce_motion: bool,
     manual_slides: bool,
     grid: grid::GridState,
+    // Missing entry = automatic; None = explicitly include the first row.
+    sheet_headers: HashMap<String, Option<usize>>,
     find: search::Find,
     cache: edit::ImageCache,
     paper: Option<word::Paper>,
