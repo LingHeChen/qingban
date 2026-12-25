@@ -57,6 +57,10 @@ mlua = { version = "=0.12.3", features = ["luau"] }
 [profile.dev]
 debug = 0
 
+# Keep interactive XLSX scans fast in the desktop development build.
+[profile.dev.package.qingban-engine]
+opt-level = 2
+
 [profile.release]
 strip = true
 

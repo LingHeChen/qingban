@@ -48,8 +48,20 @@ fn parse<'a, const INLINE: bool>(input: &'a [u8], mut visit: impl FnMut(Value<'a
     let start = input.strip_prefix(b"<row r=\"")?;
     let (r, rest) = digits(start)?;
     let number = r.checked_sub(1)?;
-    let mut s = rest.strip_prefix(b"\">")?;
-    let row_id = &start[..start.len() - rest.len() + 1];
+    let rest = rest.strip_prefix(b"\"")?;
+    let row_id = &start[..start.len() - rest.len()];
+    // Excel exports often include a block-wide span. It is a hint, not
+    // the actual bounds of this row; keep deriving those from cell addresses.
+    let mut s = if let Some(span) = rest.strip_prefix(b" spans=\"") {
+        let (first, rest) = digits(span)?;
+        let (end, rest) = digits(rest.strip_prefix(b":")?)?;
+        if first == 0 || end < first || end > COLS {
+            return None;
+        }
+        rest.strip_prefix(b"\">")?
+    } else {
+        rest.strip_prefix(b">")?
+    };
     let mut last = 0;
     while let Some(addr) = s.strip_prefix(b"<c r=\"") {
         let mut col = 0;
@@ -166,6 +178,19 @@ mod tests {
         }
         for special in ["A&amp;B", "a\rb", "x</t><t>y", "<![CDATA[原文]]>", "]]>"] {
             assert!(projected(valid.replace("门店 03", special).as_bytes(), |_| {}).is_none());
+        }
+    }
+    #[test]
+    fn row_span_is_only_a_hint() {
+        let valid = br#"<row r="123" spans="1:36"><c r="B123" t="s"><v>15</v></c></row>"#;
+        let row = read(valid, |v| assert_eq!((v.col, v.raw, v.shared), (1, "15", true))).unwrap();
+        assert_eq!((row.number, row.last_col, row.len), (122, 1, valid.len()));
+        for span in ["0:2", "3:1", "1:16385", "1:4 6:8", "1:2\" hidden=\"1"] {
+            let xml = format!(r#"<row r="1" spans="{span}"><c r="A1"><v>1</v></c></row>"#);
+            assert!(read(xml.as_bytes(), |_| {}).is_none());
+        }
+        for n in 0..valid.len() {
+            assert!(read(&valid[..n], |_| {}).is_none());
         }
     }
     #[test]

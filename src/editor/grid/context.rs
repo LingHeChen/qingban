@@ -38,6 +38,7 @@ pub(super) struct Menu {
     border_pen: Border,
     append: bool,
     projected: bool,
+    filter_columns: Option<std::sync::Arc<Vec<bool>>>,
     can_shift: bool,
     frozen: bool,
     used: Coord,
@@ -61,6 +62,7 @@ impl Menu {
             border_pen: v.grid.border_pen,
             append: false,
             projected: v.grid.projected(),
+            filter_columns: v.grid.filter.columns.clone(),
             can_shift,
             frozen,
             used,
@@ -176,7 +178,11 @@ impl Menu {
                             Value,
                         );
                     }
-                    item(u, "筛选此列…", "", true, Filter);
+                    if self.filter_columns.as_ref()
+                        .is_some_and(|cols| cols.get(at.1) == Some(&true))
+                    {
+                        item(u, "筛选此列…", "", true, Filter);
+                    }
                     if target == Column {
                         item(u, "升序", "", true, Sort(false));
                         item(u, "降序", "", true, Sort(true));
@@ -280,13 +286,12 @@ impl Menu {
                     v.message(err.to_string());
                 }
             }
-            Filter => filter::for_column(v, &b.sheets[i], at.1, false),
-            Compare => filter::for_column(v, &b.sheets[i], at.1, true),
+            Filter => filter::open_column(v, &b.sheets[i], at.1),
+            Compare => filter::compare_column(v, b, i, at.1, ui.ctx()),
             Clean(which) => clean::open(v, &b.sheets[i], which),
             Header => {
                 let header = v.grid.physical(at).0;
-                filter::for_column(v, &b.sheets[i], at.1, false);
-                v.grid.filter.query.header = Some(header);
+                filter::set_header(v, b, i, header, ui.ctx());
             }
             Sort(desc) => filter::sort(v, b, at.1, desc, ui.ctx()),
             Value => filter::by_value(v, b, at, ui.ctx()),

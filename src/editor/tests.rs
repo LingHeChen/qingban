@@ -934,15 +934,14 @@ fn large_sheet_native_layout() {
         .unwrap();
     t.press(col, PointerButton::Secondary);
     assert!(t.painted("两列对账…", Rect::EVERYTHING).is_some());
-    t.click_label("筛选此列…");
-    assert!(t.painted("筛选与排序", Rect::EVERYTHING).is_some());
+    assert!(t.painted("筛选此列…", Rect::EVERYTHING).is_none());
     t.key(Key::Escape, Modifiers::NONE);
     assert!(t.painted("筛选与排序", Rect::EVERYTHING).is_none());
     let st = t.sheet().stats();
     assert!(!st.complete && st.indexed_through < 1000);
     assert!(!t.tab().dirty());
     eprintln!(
-        "Cell, column context menus and inspector in {:.2?}, {} rows indexed",
+        "Cell and column context menus in {:.2?}, {} rows indexed",
         start.elapsed(),
         st.indexed_through
     );
@@ -1138,6 +1137,28 @@ impl Harness {
             .unwrap_or_else(|| panic!("缺少按钮 {name}"));
         self.click(pt.x, pt.y);
     }
+    fn click_column_filter(&mut self, c: usize) {
+        let letter = qingban::office::sheet::column(c);
+        let pt = self
+            .painted(
+                &letter,
+                Rect::from_min_max(pos2(40., 120.), pos2(self.size.x, 160.)),
+            )
+            .unwrap_or_else(|| panic!("缺少列头 {letter}"));
+        let width = self.sheet().column_width(c) * self.tab().view.zoom;
+        self.click(pt.x + width * 0.5 - 20., pt.y);
+    }
+    fn wait_painted(&mut self, text: &str) {
+        let start = Instant::now();
+        while self.painted(text, Rect::EVERYTHING).is_none() {
+            self.frame(vec![]);
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "等待「{text}」超时"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     fn md(&self) -> &qingban::markdown::Markdown {
         let Body::Markdown(d) = &self.tab().body else {
             panic!()
@@ -1235,11 +1256,11 @@ fn word_selection_format_and_undo() {
 fn filter_replacement_does_not_change_hidden_rows() {
     let mut t = Harness::new();
     t.run(Command::Example(Kind::Csv));
-    t.click_label("状态");
     t.click_label("筛选");
-    t.click_label("输入条件");
-    t.text("待核对");
-    t.click_label("应用");
+    t.click_column_filter(6);
+    t.wait_painted("(4, 57.1%)");
+    t.click_label("已核对");
+    t.click_label("确定");
     t.wait_for(|tab| tab.view.grid.projected());
     assert_eq!(&**t.tab().view.grid.rows().unwrap(), &[0, 2, 4, 6]);
     t.key(Key::F, Modifiers::COMMAND);
@@ -1315,7 +1336,6 @@ fn column_reconciliation_in_small_window() {
     h.click_label("应收");
     h.click_label("数据");
     h.click_label("两列对账…");
-    h.click_label("应用");
     h.wait_for(|t| t.view.grid.projected());
     assert_eq!(&**h.tab().view.grid.rows().unwrap(), &[0, 2, 4, 6]);
     assert!(!h.tab().dirty());
@@ -1367,13 +1387,14 @@ fn markdown_source_search_includes_hidden_urls() {
 fn filter_without_matches_never_leaves_old_rows_editable() {
     let mut h = Harness::new();
     h.run(Command::Example(Kind::Csv));
-    h.click_label("状态");
     h.click_label("筛选");
-    h.click_label("第 1 行");
-    h.click_label("无表头");
-    h.click_label("输入条件");
+    h.click_column_filter(6);
+    h.wait_painted("(4, 57.1%)");
+    h.click_label("文本筛选");
+    h.click_label("包含");
+    h.click_label("输入内容");
     h.text("查不到的内容");
-    h.click_label("应用");
+    h.click_label("确定");
     h.wait_for(|t| t.view.grid.projected());
     assert!(h.tab().view.grid.rows().unwrap().is_empty());
     h.text("新值");
@@ -1381,6 +1402,177 @@ fn filter_without_matches_never_leaves_old_rows_editable() {
     h.click_label("恢复原表");
     assert!(!h.tab().view.grid.projected());
     assert_eq!(h.sheet().input((0, 0)), "订单号");
+}
+
+#[test]
+fn filter_switch_enables_all_nonempty_columns_without_opening_a_menu() {
+    let mut h = Harness::new();
+    h.run(Command::New(Kind::Sheet));
+    h.frame(vec![Event::Paste("编号\t\t\n甲\t\t20\n乙\t\t30".into())]);
+    h.idle();
+    h.click_column_filter(0);
+    assert!(h.painted("按内容", Rect::EVERYTHING).is_none());
+    h.click_column_filter(1);
+    assert!(h.painted("按内容", Rect::EVERYTHING).is_none());
+    h.click_label("筛选");
+    assert!(h.painted("按内容", Rect::EVERYTHING).is_none());
+    assert!(!h.tab().view.grid.projected());
+    h.click_column_filter(1);
+    assert!(h.painted("按内容", Rect::EVERYTHING).is_none());
+    h.click_column_filter(0);
+    h.wait_painted("按内容");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.click_column_filter(2);
+    h.wait_painted("按内容");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.click_label("筛选");
+    h.click_column_filter(0);
+    assert!(h.painted("按内容", Rect::EVERYTHING).is_none());
+}
+
+#[test]
+fn filter_value_list_counts_search_and_multi_select() {
+    let mut h = Harness::new();
+    h.run(Command::Example(Kind::Csv));
+    h.click_label("筛选");
+    h.click_column_filter(2);
+    h.wait_painted("(4, 57.1%)");
+    assert!(h.painted("(3, 42.9%)", Rect::EVERYTHING).is_some());
+    h.click_label("同时含所有关键字，空格分隔");
+    h.text("林间");
+    assert!(h.painted("(3, 42.9%)", Rect::EVERYTHING).is_some());
+    assert!(h.painted("(4, 57.1%)", Rect::EVERYTHING).is_none());
+    h.key(Key::Backspace, Modifiers::NONE);
+    h.key(Key::Backspace, Modifiers::NONE);
+    assert!(h.painted("(4, 57.1%)", Rect::EVERYTHING).is_some());
+    h.click_label("林间漫步");
+    assert!(h.painted("排除 1 项", Rect::EVERYTHING).is_some());
+    h.click_label("确定");
+    h.wait_for(|t| t.view.grid.projected());
+    assert_eq!(&**h.tab().view.grid.rows().unwrap(), &[0, 1, 2, 3, 7]);
+    h.click_label("筛选");
+    assert!(!h.tab().view.grid.projected());
+    h.click_column_filter(2);
+    assert!(h.painted("按内容", Rect::EVERYTHING).is_none());
+}
+
+#[test]
+fn filter_only_results_live_count_and_clear_all() {
+    let mut h = Harness::new();
+    h.run(Command::Example(Kind::Csv));
+    h.click_label("筛选");
+    h.click_column_filter(2);
+    h.wait_painted("匹配 7 行");
+    h.click_label("同时含所有关键字，空格分隔");
+    h.text("林间");
+    h.click_label("全选结果 (1)");
+    h.wait_painted("匹配 4 行");
+    h.click_label("仅选结果");
+    h.wait_painted("匹配 3 行");
+    h.click_label("确定");
+    h.wait_for(|t| t.view.grid.projected());
+    assert_eq!(&**h.tab().view.grid.rows().unwrap(), &[0,4,5,6]);
+    h.click_column_filter(2);
+    h.wait_painted("匹配 3 行");
+    h.click_label("清除全部条件");
+    h.wait_for(|t| !t.view.grid.projected());
+    h.click_column_filter(2);
+    h.wait_painted("匹配 7 行");
+    h.click_label("仅选此项");
+    h.wait_painted("已选 1 项");
+    h.click_label("取消");
+    assert!(!h.tab().view.grid.projected());
+}
+
+#[test]
+fn filter_value_list_follows_column_change() {
+    let mut h = Harness::new();
+    h.run(Command::Example(Kind::Csv));
+    h.click_label("筛选");
+    h.click_column_filter(2);
+    h.wait_painted("(4, 57.1%)");
+    h.click_label("同时含所有关键字，空格分隔");
+    h.text("林间");
+    assert!(h.painted("(4, 57.1%)", Rect::EVERYTHING).is_none());
+    // 直接点另一列的筛选按钮，切换列并清空搜索词、重新统计。
+    h.click_column_filter(1);
+    h.wait_painted("(2, 28.6%)");
+    assert!(h.painted("(4, 57.1%)", Rect::EVERYTHING).is_none());
+}
+
+#[test]
+fn column_filter_text_and_clear() {
+    let mut h = Harness::new();
+    h.run(Command::Example(Kind::Csv));
+    h.click_label("筛选");
+    h.click_column_filter(2);
+    h.wait_painted("(4, 57.1%)");
+    h.click_label("文本筛选");
+    h.click_label("包含");
+    h.click_label("输入内容");
+    h.text("林间");
+    h.click_label("确定");
+    h.wait_for(|t| t.view.grid.projected());
+    assert_eq!(&**h.tab().view.grid.rows().unwrap(), &[0, 4, 5, 6]);
+    h.click_column_filter(2);
+    h.wait_painted("包含 \"林间\"");
+    h.click_label("清除筛选");
+    h.wait_for(|t| !t.view.grid.projected());
+    assert!(h.tab().view.grid.rows().is_none());
+    assert_eq!(h.sheet().input((4, 2)), "林间漫步");
+    h.click_column_filter(1);
+    h.wait_painted("按内容");
+}
+
+#[test]
+fn column_filter_sort_and_cancel_discard() {
+    let mut h = Harness::new();
+    h.run(Command::Example(Kind::Csv));
+    h.click_label("筛选");
+    h.click_column_filter(2);
+    h.wait_painted("(4, 57.1%)");
+    h.click_label("升序");
+    h.wait_for(|t| t.view.grid.projected());
+    assert_eq!(
+        &**h.tab().view.grid.rows().unwrap(),
+        &[0, 1, 2, 3, 7, 4, 5, 6]
+    );
+    h.click_column_filter(2);
+    h.wait_painted("(4, 57.1%)");
+    h.click_label("林间漫步");
+    assert!(h.painted("排除 1 项", Rect::EVERYTHING).is_some());
+    h.click_label("取消");
+    assert!(h.painted("排除 1 项", Rect::EVERYTHING).is_none());
+    assert_eq!(
+        &**h.tab().view.grid.rows().unwrap(),
+        &[0, 1, 2, 3, 7, 4, 5, 6]
+    );
+}
+
+#[test]
+fn column_filter_custom_dialog_applies_and_cancels() {
+    let mut h = Harness::new();
+    h.run(Command::Example(Kind::Csv));
+    h.click_label("筛选");
+    h.click_column_filter(2);
+    h.wait_painted("(4, 57.1%)");
+    h.click_label("更多");
+    h.click_label("自定义筛选…");
+    h.wait_painted("自定义筛选");
+    assert!(h.painted("显示行：C  活动", Rect::EVERYTHING).is_some());
+    h.click_label("取消");
+    assert!(h.painted("自定义筛选", Rect::EVERYTHING).is_none());
+    assert!(!h.tab().view.grid.projected());
+    h.click_column_filter(2);
+    h.wait_painted("(4, 57.1%)");
+    h.click_label("更多");
+    h.click_label("自定义筛选…");
+    h.wait_painted("自定义筛选");
+    h.click_label("输入条件");
+    h.text("林间");
+    h.click_label("确定");
+    h.wait_for(|t| t.view.grid.projected());
+    assert_eq!(&**h.tab().view.grid.rows().unwrap(), &[0, 4, 5, 6]);
 }
 
 #[test]
@@ -1456,9 +1648,7 @@ fn context_row_header_and_column_commands() {
         .unwrap();
     h.press(pt, PointerButton::Secondary);
     assert_eq!(h.tab().view.grid.region(), ((3, 0), (3, 7)));
-    h.click_label("设为表头行…");
-    assert!(h.painted("第 4 行", Rect::EVERYTHING).is_some());
-    h.click_label("重置");
+    h.key(Key::Escape, Modifiers::NONE);
     h.right("B");
     h.click_label("在左侧插入列");
     h.wait_for(|t| !t.view.grid.preparing());
@@ -1468,10 +1658,87 @@ fn context_row_header_and_column_commands() {
     assert_eq!(h.sheet().input((0, 1)), "日期");
     h.right("D");
     h.click_label("两列对账…");
-    assert!(h.painted("不同于列", Rect::EVERYTHING).is_some());
-    h.click_label("应用");
     h.wait_for(|t| t.view.grid.projected());
     assert_eq!(&**h.tab().view.grid.rows().unwrap(), &[0, 2, 4, 6]);
+}
+
+#[test]
+fn filter_headerless_includes_first_record_and_reapplies_rules() {
+    let mut h = Harness::new();
+    h.run(Command::New(Kind::Sheet));
+    h.frame(vec![Event::Paste("华南一区\tGD09\t90\n华南一区\tGD09\t20\n华北二区\tBJ02\t10".into())]);
+    h.idle();
+    h.click_label("筛选");
+    h.click_column_filter(0);
+    h.wait_painted("自动：无表头");
+    h.wait_painted("(2, 66.7%)");
+    h.click_label("华南一区");
+    h.wait_painted("匹配 1 行");
+    h.click_label("确定");
+    h.wait_for(|t| t.view.grid.rows().is_some_and(|r| r.as_slice() == [2]));
+    h.click_column_filter(0);
+    h.click_label("表头设置");
+    h.click_label("第一行为表头");
+    h.wait_for(|t| t.view.grid.rows().is_some_and(|r| r.as_slice() == [0, 2]));
+    h.click_column_filter(0);
+    h.wait_painted("手动：第 1 行");
+    h.click_label("表头设置");
+    h.click_label("无表头");
+    h.wait_for(|t| t.view.grid.rows().is_some_and(|r| r.as_slice() == [2]));
+    h.click_label("筛选");
+    h.click_label("筛选");
+    h.click_column_filter(2);
+    h.wait_painted("手动：无表头");
+    h.click_label("升序");
+    h.wait_for(|t| t.view.grid.rows().is_some_and(|r| r.as_slice() == [2,1,0]));
+    assert_eq!(h.sheet().input((0,2)), "90");
+}
+
+#[test]
+fn filter_specified_header_uses_physical_number_and_can_reset() {
+    let mut h = Harness::new();
+    h.run(Command::New(Kind::Sheet));
+    h.frame(vec![Event::Paste("甲\t红\n乙\t绿\n丙\t蓝\n丁\t紫".into())]);
+    h.idle();
+    h.click_label("筛选");
+    h.click_column_filter(1);
+    h.wait_painted("自动：无表头");
+    h.click_label("表头设置");
+    h.click_label("指定表头行…");
+    h.wait_painted("输入行号");
+    h.click_label("输入行号");
+    h.text("2");
+    h.click_label("确定");
+    h.click_column_filter(1);
+    h.wait_painted("手动：第 2 行");
+    h.wait_painted("匹配 2 行");
+    h.click_label("表头设置");
+    h.click_label("自动识别");
+    h.click_column_filter(1);
+    h.wait_painted("自动：无表头");
+    h.wait_painted("匹配 4 行");
+}
+
+#[test]
+#[ignore = "requires a local XLSX path in QINGBAN_TEST_XLSX"]
+fn filter_header_local_workbook_sample() {
+    let mut h = Harness::new();
+    h.run(Command::Path(PathBuf::from(std::env::var_os("QINGBAN_TEST_XLSX").unwrap())));
+    h.wait_for(|t| matches!(&t.body, Body::Sheet(b) if b.sheets[t.view.index].ready(20)));
+    let sh = h.sheet();
+    let data = (1..=20).map(|r| (0..36).map(|c| sh.input((r,c)).replace(['\n','\r','\t'], " "))
+        .collect::<Vec<_>>().join("\t")).collect::<Vec<_>>().join("\n");
+    h.click_label("筛选");
+    h.click_column_filter(0);
+    h.wait_painted("自动：第 1 行");
+    let mut sample = Harness::new();
+    sample.run(Command::New(Kind::Sheet));
+    sample.frame(vec![Event::Paste(data)]);
+    sample.idle();
+    sample.click_label("筛选");
+    sample.click_column_filter(0);
+    sample.wait_painted("自动：无表头");
+    sample.wait_painted("匹配 20 行");
 }
 
 #[test]
@@ -1489,7 +1756,8 @@ fn filter_detects_header_after_report_title_and_keeps_formula_bar_clear() {
         )
         .unwrap();
     h.click_label("筛选");
-    assert!(h.painted("第 5 行", Rect::EVERYTHING).is_some());
+    h.click_column_filter(0);
+    h.wait_painted("(1, 50.0%)");
     assert_eq!(
         h.painted(
             "项目",
@@ -1499,10 +1767,13 @@ fn filter_detects_header_after_report_title_and_keeps_formula_bar_clear() {
         .y,
         original.y
     );
-    h.click_label("应用");
+    h.click_label("文本筛选");
+    h.click_label("包含");
+    h.click_label("输入内容");
+    h.text("A");
+    h.click_label("确定");
     h.wait_for(|t| t.view.grid.projected());
-    assert_eq!(&**h.tab().view.grid.rows().unwrap(), &[4, 5, 6]);
-    assert!(h.painted("筛选与排序", Rect::EVERYTHING).is_none());
+    assert_eq!(&**h.tab().view.grid.rows().unwrap(), &[4, 5]);
     h.click_label("恢复原表");
     assert_eq!(h.sheet().input((0, 0)), "账单");
     assert_eq!(
@@ -1674,7 +1945,7 @@ fn context_tabs_keep_pending_edits_safe() {
 fn context_at_bottom_right_remains_visible_and_esc_only_dismisses_menu() {
     let mut h = Harness::new();
     h.size = vec2(830., 555.);
-    h.run(Command::New(Kind::Sheet));
+    h.run(Command::Example(Kind::Csv));
     h.press(pos2(799., 463.), PointerButton::Secondary);
     let view = Rect::from_min_size(Location::ZERO, h.size);
     for name in ["编辑单元格", "复制", "按此值筛选", "插入或删除行列"] {
@@ -1682,15 +1953,16 @@ fn context_at_bottom_right_remains_visible_and_esc_only_dismisses_menu() {
     }
     h.key(Key::Escape, Modifiers::NONE);
     assert!(h.painted("清空内容", view).is_none());
+    h.click_label("待核对");
     h.click_label("筛选");
-    assert!(h.painted("筛选与排序", view).is_some());
+    assert!(h.painted("按内容", view).is_none());
+    h.click_column_filter(6);
+    assert!(h.painted("按内容", view).is_some());
     h.press(pos2(300., 268.), PointerButton::Secondary);
     assert!(h.painted("清空内容", view).is_some());
     h.key(Key::Escape, Modifiers::NONE);
     assert!(h.painted("清空内容", view).is_none());
-    assert!(h.painted("筛选与排序", view).is_some());
-    h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.painted("筛选与排序", view).is_none());
+    assert!(h.painted("按内容", view).is_none());
     assert!(!h.tab().dirty());
 }
 
@@ -1698,15 +1970,19 @@ fn context_at_bottom_right_remains_visible_and_esc_only_dismisses_menu() {
 fn context_filter_input_and_inline_cell_preserve_text_focus() {
     let mut h = Harness::new();
     h.run(Command::Example(Kind::Csv));
-    h.click_label("状态");
     h.click_label("筛选");
-    h.right("输入条件");
-    h.click_label("粘贴");
-    assert!(h.paste_requested);
-    h.frame(vec![Event::Paste("待核对".into())]);
-    h.idle();
+    h.click_column_filter(6);
+    h.wait_painted("(4, 57.1%)");
+    h.click_label("同时含所有关键字，空格分隔");
+    h.text("待核对");
     assert!(!h.tab().dirty());
-    h.click_label("应用");
+    assert!(h.painted("(3, 42.9%)", Rect::EVERYTHING).is_some());
+    assert!(h.painted("(4, 57.1%)", Rect::EVERYTHING).is_none());
+    h.key(Key::Escape, Modifiers::NONE);
+    h.click_column_filter(6);
+    h.wait_painted("(4, 57.1%)");
+    h.click_label("已核对");
+    h.click_label("确定");
     h.wait_for(|t| t.view.grid.projected());
     assert_eq!(h.tab().view.grid.rows().unwrap().as_slice(), [0, 2, 4, 6]);
     h.right("000006");

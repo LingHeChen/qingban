@@ -58,7 +58,7 @@ impl GridState {
             self.multiple(),
             self.inline,
             self.expanded,
-            self.filter.open,
+            self.filter.enabled,
             self.projected(),
             self.frozen,
             self.cleanup.is_some(),
@@ -838,7 +838,7 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
     }
     fill::poll(ui, v, &mut b.sheets[v.index]);
     if b.sheets[v.index].initialized() {
-        filter::panel(ui, &mut area, b, v, cmd);
+        filter::refresh(ui, b, v);
     }
     if v.grid.empty_projection() {
         label(
@@ -994,6 +994,7 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
         v.jump = true;
     }
     let moving = v.jump;
+    let mut filter_open_visible = false;
     Scroller::both()
         .auto_shrink([false, false])
         .show_viewport(&mut u, |u, vp| {
@@ -1326,6 +1327,13 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                 );
                 let mut hitbox = r.shrink2(vec2(4.5, 0.)).intersect(grid);
                 hitbox.min.x = hitbox.left().max(cells.left());
+                let populated = v.grid.filter.columns.as_ref().is_some_and(|cols| cols.get(c) == Some(&true));
+                let arrow = (r.width() >= 48. && populated).then(|| {
+                    Rect::from_center_size(pos2(r.right() - 20., r.center().y), vec2(20., heads.y))
+                });
+                if arrow.is_some() {
+                    hitbox.max.x = hitbox.max.x.min(r.right() - 32.);
+                }
                 if hitbox.is_positive() {
                     let resp = u
                         .interact(hitbox, u.id().with(("col-menu", c)), Interaction::click())
@@ -1333,6 +1341,58 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                     menu.show(&resp, (0, c), context::Target::Column, sh, real((0, c)));
                 }
                 selection::paint_header(&header, r, column(c), &areas, c, false);
+                if let Some(arrow) = arrow {
+                    let filtered = v.grid.filter.column_filtered(c);
+                    let opened = v.grid.filter.header.open == Some(c);
+                    let drafting = opened && v.grid.filter.header_draft_active();
+                    let resp = u
+                        .interact(
+                            arrow,
+                            u.id().with(("col-filter", c)),
+                            Interaction::click(),
+                        )
+                        .on_hover_cursor(Cursor::PointingHand);
+                    let highlight = filtered || drafting;
+                    let bg = if highlight || opened {
+                        MINT
+                    } else if resp.hovered() {
+                        HOVER
+                    } else {
+                        PALE
+                    };
+                    let col_ink = if highlight || opened || resp.hovered() {
+                        GREEN
+                    } else {
+                        rgb(0x637377)
+                    };
+                    header.rect_filled(arrow, 3, bg);
+                    let mid = arrow.center();
+                    if highlight {
+                        on_center(&header, Icon::Filter, mid, 15., GREEN);
+                    } else {
+                        header.add(Primitive::convex_polygon(
+                            vec![
+                                mid + vec2(-4., -2.),
+                                mid + vec2(4., -2.),
+                                mid + vec2(0., 3.),
+                            ],
+                            col_ink,
+                            Stroke::NONE,
+                        ));
+                    }
+                    if resp.clicked() {
+                        if opened {
+                            v.grid.filter.close_header();
+                        } else {
+                            v.grid.filter.open_header(c, sh);
+                        }
+                        u.ctx().request_repaint();
+                    }
+                    if v.grid.filter.header.open == Some(c) {
+                        filter_open_visible = true;
+                        filter::header_panel(&resp, r, v, sh);
+                    }
+                }
                 if (!sh.complete() || !sh.readonly()) && r.right() > grid.left() + heads.x + 2. {
                     let handle = Rect::from_center_size(r.right_center(), vec2(9., heads.y));
                     let resp = u
@@ -1372,6 +1432,9 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
             }
             frame(&header, Rect::from_min_size(grid.min, heads), 0, PALE, LINE)
         });
+    if v.grid.filter.header.open.is_some() && !filter_open_visible {
+        v.grid.filter.close_header();
+    }
     if !adjustments.is_empty() {
         for (r, delta) in adjustments {
             measured.add(r, delta);

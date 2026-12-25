@@ -321,6 +321,45 @@ impl Sheet {
         let _ = self.finish_index(&AtomicBool::new(false));
         self.view_extent()
     }
+    /// Discover occupied columns without evaluating formulas or grouping rows.
+    pub fn populated_columns(&self, stop: &AtomicBool) -> Result<Vec<bool>> {
+        let data = self.load()?;
+        let mut found = vec![false; self.view_extent().1 + 1];
+        let mut missing = found.len();
+        let mut record = |c: usize| {
+            if c >= found.len() {
+                missing += c + 1 - found.len();
+                found.resize(c + 1, false);
+            }
+            if !found[c] {
+                found[c] = true;
+                missing -= 1;
+            }
+            missing != 0
+        };
+        for (&(_, c), value) in &self.edits {
+            if !value.is_empty() {
+                record(c);
+            }
+        }
+        if let Some(paged) = &data.paged {
+            let bounded = self.has_dimension();
+            paged.visit_cells(stop, |at, cell| {
+                cell.input.is_empty() || self.edits.contains_key(&at) || record(at.1) || !bounded
+            })?;
+        } else {
+            let positions = data.cells.keys().copied()
+                .chain(self.csv.iter().flat_map(|csv| csv.coords()));
+            for at in positions {
+                if stop.load(std::sync::atomic::Ordering::Relaxed)
+                    || (!self.input(at).is_empty() && !record(at.1))
+                {
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
     pub fn populated(&self) -> impl Iterator<Item = Coord> + '_ {
         self.data()
             .cells
