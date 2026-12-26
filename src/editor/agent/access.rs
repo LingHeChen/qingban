@@ -510,6 +510,7 @@ impl App {
         let can_prompt = matches!(self.prompt, None | Some(Prompt::Agent))
             && agent.confirming.is_none()
             && self.preview.is_none()
+            && !self.comparison.as_ref().is_some_and(|s| s.visible)
             && !self.io.saving()
             && !self.closing
             && !self.current.is_some_and(|i| {

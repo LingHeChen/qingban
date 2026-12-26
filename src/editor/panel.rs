@@ -37,6 +37,8 @@ impl App {
         if let Err(e) = (result.0)(self, ctx) {
             if let Some(preview) = &mut self.preview {
                 preview.report_error(format!("{e:#}"))
+            } else if let Some(review) = self.comparison.as_mut().filter(|s| s.visible) {
+                review.error(format!("{e:#}"))
             } else {
                 self.say(format!("{e:#}"), true);
             }

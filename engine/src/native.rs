@@ -20,7 +20,17 @@ unsafe extern "C" {
     fn qb_pdf_size(p: Ptr, i: usize, size: *mut f32);
     fn qb_pdf_notes(p: Ptr, i: usize) -> *mut c_char;
     fn qb_pdf_text(p: Ptr, i: usize) -> *mut c_char;
-    fn qb_pdf_original(p: Ptr, len: *mut usize) -> Ptr;
+    fn qb_pdf_compare_text(p: Ptr, i: usize) -> *mut c_char;
+    fn qb_pdf_compare_rects(
+        p: Ptr,
+        i: usize,
+        turns: i32,
+        start: usize,
+        len: usize,
+        rects: *mut f32,
+        capacity: usize,
+    ) -> usize;
+    fn qb_pdf_original_view(p: Ptr) -> *const u8;
     fn qb_pdf_draw(
         p: Ptr,
         i: usize,
@@ -113,22 +123,32 @@ pub struct Note {
     pub inline: bool,
     pub size: f32,
 }
-struct Source {
+pub(crate) struct Source {
     handle: Handle,
-    count: usize,
+    pub(crate) count: usize,
+    pub(crate) len: usize,
     flags: i32,
 }
 #[derive(Clone)]
 pub struct Page {
-    src: Rc<Source>,
-    index: usize,
-    turns: i32,
+    pub(crate) src: Rc<Source>,
+    pub(crate) index: usize,
+    pub(crate) turns: i32,
+    pub(crate) items: crate::pdf_edit::Cache,
+    pub(crate) preserve_content: bool,
     pub notes: Vec<Note>,
     text: Rc<OnceCell<String>>,
     original_notes: Rc<OnceCell<Vec<String>>>,
     size: Rc<OnceCell<[f32; 2]>>,
 }
 impl Page {
+    pub(crate) fn source_bytes(&self) -> Result<&[u8]> {
+        let ptr = unsafe { qb_pdf_original_view(self.src.handle.0) };
+        ensure!(!ptr.is_null(), "无法读取 PDF 原始数据");
+        // SAFETY: qb_pdf_open creates an immutable NSData of exactly this
+        // length. The page keeps QBSource alive for the entire borrow.
+        Ok(unsafe { std::slice::from_raw_parts(ptr, self.src.len) })
+    }
     pub fn size(&self) -> [f32; 2] {
         let mut wh = *self.size.get_or_init(|| {
             let mut wh = [0f32; 2];
@@ -155,6 +175,27 @@ impl Page {
             string(unsafe { qb_pdf_text(self.src.handle.0, self.index) }).unwrap_or_default()
         })
     }
+    pub(crate) fn comparison_text(&self) -> Result<String> {
+        ensure!(self.copyable(), "此 PDF 不允许提取文字");
+        string(unsafe { qb_pdf_compare_text(self.src.handle.0, self.index) })
+            .ok_or_else(|| anyhow::anyhow!("无法读取 PDF 页面文字"))
+    }
+    pub(crate) fn comparison_rects(&self, range: std::ops::Range<usize>) -> Vec<[f32; 4]> {
+        let mut rects = vec![[0.; 4]; 64];
+        let n = unsafe {
+            qb_pdf_compare_rects(
+                self.src.handle.0,
+                self.index,
+                self.turns,
+                range.start,
+                range.len(),
+                rects.as_mut_ptr().cast(),
+                rects.len(),
+            )
+        };
+        rects.truncate(n);
+        rects
+    }
     pub fn existing_notes(&self) -> &[String] {
         self.original_notes.get_or_init(|| {
             string(unsafe { qb_pdf_notes(self.src.handle.0, self.index) })
@@ -164,6 +205,7 @@ impl Page {
     }
     pub fn rotate(&mut self) {
         self.turns = (self.turns + 1) % 4;
+        self.items = Default::default();
         for n in &mut self.notes {
             (n.x, n.y) = (1. - n.y, n.x);
         }
@@ -211,9 +253,11 @@ impl Pdf {
             "无法打开此 PDF，请检查密码保护或文件完整性"
         );
         ensure!(count <= 50000, "PDF 页数超过上限");
+        let preserve_content = crate::pdf_edit::has_objects(data);
         let src = Rc::new(Source {
             handle,
             count,
+            len: data.len(),
             flags,
         });
         Ok(Self {
@@ -222,6 +266,8 @@ impl Pdf {
                     src: src.clone(),
                     index,
                     turns: 0,
+                    items: Default::default(),
+                    preserve_content,
                     notes: vec![],
                     text: Rc::default(),
                     original_notes: Rc::default(),
@@ -251,7 +297,7 @@ impl Pdf {
                 .iter()
                 .all(|p| p.turns == 0 && p.notes.is_empty())
         {
-            return data(|n| unsafe { qb_pdf_original(src.handle.0, n) });
+            return Ok(self.pages[0].source_bytes()?.to_vec());
         }
         ensure!(self.editable(), "此 PDF 限制编辑");
         let original = if same_pages {
@@ -277,7 +323,8 @@ impl Pdf {
             ensure!(result == 1, "写入 PDF 页面失败");
         }
         let redraw = same_pages && self.pages.iter().any(|p| p.notes.iter().any(|a| a.inline));
-        data(|n| unsafe { qb_pdf_bytes(out.0, i32::from(redraw), n) })
+        let bytes = data(|n| unsafe { qb_pdf_bytes(out.0, i32::from(redraw), n) })?;
+        self.restore_content(bytes)
     }
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-pub fn show(ui: &mut Pane, t: &mut Tab) -> Command {
+pub fn show(ui: &mut Pane, t: &mut Tab, resume: bool) -> Command {
     let mut cmd = Command::None;
     let r = ui.max_rect();
     let v = &mut t.view;
@@ -20,6 +20,9 @@ pub fn show(ui: &mut Pane, t: &mut Tab) -> Command {
     );
     if let Body::Slides(d) = &t.body {
         slides::presentation_tools(ui, &mut tools, d, v);
+    }
+    if matches!(t.body, Body::Pdf(_) | Body::Word(_)) && compare::toolbar(ui, &mut tools, resume) {
+        cmd = Command::Compare;
     }
     let mut box_ui = sub(ui, tools, "format-tools");
     Scroller::horizontal()

@@ -1,3 +1,4 @@
+mod comparison;
 use super::{
     font,
     pdfium::{self, Api, Handle, Ptr},
@@ -13,11 +14,12 @@ pub struct Note {
     pub inline: bool,
     pub size: f32,
 }
-struct Source {
+pub(crate) struct Source {
     // FPDF_LoadMemDocument64 borrows the input until CloseDocument.
     doc: Ptr,
     data: Vec<u8>,
-    count: usize,
+    pub(crate) count: usize,
+    pub(crate) len: usize,
     editable: bool,
     copyable: bool,
     printable: bool,
@@ -31,9 +33,11 @@ impl Drop for Source {
 }
 #[derive(Clone)]
 pub struct Page {
-    src: Rc<Source>,
-    index: i32,
-    turns: i32,
+    pub(crate) src: Rc<Source>,
+    pub(crate) index: i32,
+    pub(crate) turns: i32,
+    pub(crate) items: crate::pdf_edit::Cache,
+    pub(crate) preserve_content: bool,
     pub notes: Vec<Note>,
     size: Rc<OnceCell<[f32; 2]>>,
     text: Rc<OnceCell<String>>,
@@ -58,8 +62,10 @@ impl Pdf {
         let perms = unsafe { (api.FPDF_GetDocPermissions)(doc) };
         let encrypted = unsafe { (api.FPDF_GetSecurityHandlerRevision)(doc) } != -1;
         drop(api);
+        let preserve_content = crate::pdf_edit::has_objects(&data);
         let src = Rc::new(Source {
             doc,
+            len: data.len(),
             data,
             count: count as usize,
             editable: !encrypted,
@@ -72,6 +78,8 @@ impl Pdf {
                     src: src.clone(),
                     index,
                     turns: 0,
+                    items: Default::default(),
+                    preserve_content,
                     notes: vec![],
                     size: Rc::default(),
                     text: Rc::default(),
@@ -129,13 +137,19 @@ impl Pdf {
                 }
             }
         }
-        api.save(out.0)
+        let bytes = api.save(out.0)?;
+        drop(out);
+        drop(api);
+        self.restore_content(bytes)
     }
 }
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().filter(|&c| c != 0).chain([0]).collect()
 }
 impl Page {
+    pub(crate) fn source_bytes(&self) -> Result<&[u8]> {
+        Ok(&self.src.data)
+    }
     pub fn copyable(&self) -> bool {
         self.src.copyable
     }
@@ -160,6 +174,7 @@ impl Page {
     }
     pub fn rotate(&mut self) {
         self.turns = (self.turns + 1) % 4;
+        self.items = Default::default();
         for n in &mut self.notes {
             (n.x, n.y) = (1. - n.y, n.x);
         }
@@ -168,9 +183,12 @@ impl Page {
         if !self.copyable() {
             return "";
         }
-        self.text.get_or_init(|| self.extract().unwrap_or_default())
+        self.text.get_or_init(|| {
+            self.with_text(|_, _, _, raw| raw.replace("\r\n", "\n"))
+                .unwrap_or_default()
+        })
     }
-    fn extract(&self) -> Result<String> {
+    fn with_text<T>(&self, read: impl FnOnce(&Api, Ptr, Ptr, &str) -> T) -> Result<T> {
         let api = pdfium::lock()?;
         let page = api.page(self.src.doc, self.index)?;
         unsafe {
@@ -180,9 +198,9 @@ impl Page {
             let mut out = vec![0u16; count as usize * 2 + 2];
             let used = (api.FPDFText_GetText)(text.0, 0, count, out.as_mut_ptr());
             ensure!(used >= 0 && used as usize <= out.len(), "无法提取 PDF 文本");
-            Ok(String::from_utf16_lossy(&out[..used as usize])
-                .trim_end_matches('\0')
-                .replace("\r\n", "\n"))
+            let raw = String::from_utf16_lossy(&out[..used as usize]);
+            let raw = raw.trim_end_matches('\0');
+            Ok(read(&api, page.0, text.0, raw))
         }
     }
     pub fn existing_notes(&self) -> &[String] {

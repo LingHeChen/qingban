@@ -104,14 +104,59 @@ void *qb_pdf_open(const uint8_t *p,size_t len,size_t *count,int *flags) {
         } @catch(NSException *e){return NULL;}
     }
 }
-void *qb_pdf_original(void *source,size_t *len) {
-    @autoreleasepool { return bytes(((__bridge QBSource*)source).original,len); }
+// QBSource owns this immutable data until the last page releases it.
+const uint8_t *qb_pdf_original_view(void *source) {
+    @autoreleasepool { return ((__bridge QBSource*)source).original.bytes; }
 }
 char *qb_pdf_text(void *source,size_t i) {
     @autoreleasepool { @try {
         PDFPage *p=page(source,i);
         return strdup([(p.string ?: @"") precomposedStringWithCompatibilityMapping].UTF8String);
     } @catch(NSException *e){return NULL;} }
+}
+// Comparison keeps the exact string returned by PDFKit. Applying compatibility
+// normalization here would discard meaningful changes (e.g. ① vs 1) and
+// invalidate the UTF-16 offsets used by selectionForRange:.
+char *qb_pdf_compare_text(void *source, size_t i) {
+    @autoreleasepool { @try {
+        PDFPage *p = page(source, i);
+        if (!p) return NULL;
+        NSString *text = p.string ?: @"";
+        if (text.length > 16 * 1024 * 1024) return NULL;
+        const char *utf8 = text.UTF8String;
+        if (!utf8 || strlen(utf8) != [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) return NULL;
+        return strdup(utf8);
+    } @catch(NSException *e) { return NULL; } }
+}
+size_t qb_pdf_compare_rects(void *source, size_t i, int turns, size_t start,
+                            size_t len, float *rects, size_t capacity) {
+    @autoreleasepool { @try {
+        PDFPage *p = page(source, i);
+        NSUInteger n = p.string.length;
+        if (!len || start >= n || len > n - start) return 0;
+        PDFSelection *selection = [p selectionForRange:NSMakeRange(start, len)];
+        CGRect crop = [p boundsForBox:kPDFDisplayBoxCropBox];
+        int rotation = (int)((p.rotation + 90 * turns) % 360 + 360) % 360;
+        size_t count = 0;
+        for (PDFSelection *line in selection.selectionsByLine) {
+            if (count >= capacity) break;
+            CGRect r = CGRectIntersection([line boundsForPage:p], crop);
+            if (CGRectIsEmpty(r)) continue;
+            CGFloat left = CGRectGetMinX(r) - CGRectGetMinX(crop);
+            CGFloat top = CGRectGetMaxY(crop) - CGRectGetMaxY(r);
+            CGFloat w = r.size.width, h = r.size.height;
+            CGFloat width = crop.size.width, height = crop.size.height;
+            for (int angle = 0; angle < rotation; angle += 90) {
+                CGFloat x = left, cw = width, rw = w;
+                left = height - top - h; top = x;
+                width = height; height = cw;
+                w = h; h = rw;
+            }
+            float *out = rects + 4 * count++;
+            out[0] = left; out[1] = top; out[2] = w; out[3] = h;
+        }
+        return count;
+    } @catch(NSException *e) { return 0; } }
 }
 void qb_pdf_size(void *source,size_t i,float *wh) {
     @autoreleasepool { @try {

@@ -2,6 +2,7 @@
 mod agent;
 #[cfg(feature = "mcp")]
 pub(crate) use agent::stdio;
+mod compare;
 mod edit;
 mod form;
 mod graphic;
@@ -51,6 +52,7 @@ enum Command {
     Export,
     ExportCsv,
     ExtractPage,
+    Compare,
     Print,
     Undo(bool),
     Help,
@@ -91,6 +93,7 @@ struct View {
     cache: edit::ImageCache,
     paper: Option<word::Paper>,
     word_range: Option<(usize, std::ops::Range<usize>)>,
+    word_reveal: Option<std::ops::Range<usize>>,
     table_shape: Option<(usize, usize)>,
     rendered: HashMap<(usize, usize), PictureHandle>,
     changed: bool,
@@ -133,6 +136,7 @@ impl View {
         }
         self.index = index;
         self.word_range = None;
+        self.word_reveal = None;
         self.selection = None;
         self.jump = true;
         self.editing = false;
@@ -209,7 +213,18 @@ impl Tab {
         format!("{stem} 副本.{ext}")
     }
     fn dirty(&self) -> bool {
-        self.saved != Some(self.states[self.at].revision) || self.view.changed
+        self.saved != Some(self.states[self.at].revision)
+            || self.view.changed
+            || self.view.pdf.has_pending()
+    }
+    // Make every path that consumes the document see the same text as
+    // the inspector. Leave a failed draft editable, even on "save & close".
+    fn finish_pdf_input(&mut self) -> Result<()> {
+        if let Body::Pdf(doc) = &mut self.body {
+            pdf::commit_pending(doc, &mut self.view)?;
+            self.record();
+        }
+        Ok(())
     }
     fn record(&mut self) {
         if !self.view.changed {
@@ -236,18 +251,22 @@ impl Tab {
             Body::Slides(d) if d.slides.len() > 120 => 10,
             Body::Sheet(b) if b.kind() == Kind::Csv && b.is_large() => 5,
             Body::Sheet(b) if b.sheets.iter().any(|s| s.edit_count() > 10_000) => 6,
-            Body::Pdf(p) if p.pages.len() > 2000 => 8,
+            Body::Pdf(p) => p.history_limit(),
             _ => 60,
         };
         if self.states.len() > limit {
             self.states.drain(0..self.states.len() - limit);
         }
         self.at = self.states.len() - 1;
+        self.view.pdf.mark_comparison(Vec::new());
         self.view.rendered.clear();
         self.view.find.stale = true;
         self.view.grid.mark_changed();
     }
     fn undo(&mut self, redo: bool) {
+        if self.view.pdf.undo_pending(redo) {
+            return;
+        }
         let next = if redo {
             self.at + 1
         } else {
@@ -258,11 +277,13 @@ impl Tab {
         }
         self.at = next;
         self.body = self.states[next].body.clone();
+        self.view.pdf.mark_comparison(Vec::new());
         self.last = None;
         let v = &mut self.view;
         v.rendered.clear();
         v.paper = None;
         v.word_range = None;
+        v.word_reveal = None;
         v.editing = false;
         v.focus = None;
         v.revision += 1;
@@ -328,6 +349,7 @@ pub struct App {
     next: usize,
     prompt: Option<Prompt>,
     preview: Option<printing::Preview>,
+    comparison: Option<compare::Session>,
     toast: Option<(String, Instant, bool)>,
     closing: bool,
     panel_active: bool,
@@ -346,6 +368,7 @@ impl App {
             next: 0,
             prompt: None,
             preview: None,
+            comparison: None,
             toast: None,
             closing: false,
             panel_active: false,
@@ -418,6 +441,7 @@ impl App {
         Ok(())
     }
     fn save(&mut self, i: usize, ask: bool, close: Option<bool>) -> Result<bool> {
+        self.tabs[i].finish_pdf_input()?;
         let tab = &self.tabs[i];
         let kind = tab.body.kind();
         let ask = ask || tab.compatible();
@@ -450,6 +474,7 @@ impl App {
         self.save_to(i, tab.path.clone().unwrap(), ask, close)
     }
     fn save_to(&mut self, i: usize, path: PathBuf, ask: bool, close: Option<bool>) -> Result<bool> {
+        self.tabs[i].finish_pdf_input()?;
         let tab = &self.tabs[i];
         if tab.compatible() {
             ensure!(
@@ -497,6 +522,13 @@ impl App {
         self.say("文件已保存", false);
     }
     fn remove(&mut self, i: usize) {
+        if self
+            .comparison
+            .as_ref()
+            .is_some_and(|s| s.contains(self.tabs[i].id))
+        {
+            self.comparison = None;
+        }
         self.tabs.remove(i);
         self.current = self.current.and_then(|v| {
             if self.tabs.is_empty() {
@@ -575,7 +607,7 @@ impl App {
                     } else if k == Kind::Markdown {
                         t.view.md.new_file();
                     } else if k == Kind::Pdf {
-                        t.view.pdf.start_text()
+                        t.view.pdf.start_editing()
                     }
                 }
             }
@@ -603,8 +635,10 @@ impl App {
                     self.save(i, ask, Option::None)?;
                 }
             }
+            Compare => self.start_comparison(ctx)?,
             Print | Export => {
                 if let Some(i) = self.current {
+                    self.tabs[i].finish_pdf_input()?;
                     self.preview = Some(printing::Preview::new(
                         &self.tabs[i],
                         matches!(cmd, Export),
@@ -651,6 +685,7 @@ impl App {
             }
             ExtractPage => {
                 if let Some(i) = self.current {
+                    self.tabs[i].finish_pdf_input()?;
                     let t = &self.tabs[i];
                     if let Body::Pdf(doc) = &t.body {
                         ensure!(doc.editable(), "此 PDF 限制提取页面");
@@ -812,6 +847,10 @@ impl App {
         }
         #[cfg(feature = "mcp")]
         self.poll_agent(ctx);
+        if self.comparing() {
+            self.draw_comparison(ctx);
+            return;
+        }
         if self.preview.is_some() {
             self.draw_print(ctx);
             return;
@@ -869,6 +908,9 @@ impl App {
                 tab.view.find.pause();
                 tab.view.cache.clear();
                 tab.view.rendered.clear();
+                if let Body::Pdf(doc) = &mut tab.body {
+                    tab.view.pdf.release_cache(doc);
+                }
             }
         }
         let mut cmd = Command::None;
@@ -891,7 +933,8 @@ impl App {
                         .iter()
                         .any(|e| matches!(e, Event::Paste(_) | Event::Cut))
                 });
-                let action = edit::show(&mut content, t);
+                let resume = self.comparison.as_ref().is_some_and(|s| s.contains(t.id));
+                let action = edit::show(&mut content, t, resume);
                 if t.view.changed && clipboard_edit {
                     t.view.group = None;
                 }

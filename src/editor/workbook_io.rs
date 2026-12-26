@@ -242,7 +242,7 @@ impl App {
             ctx.request_repaint();
         }
     }
-    fn process_workbooks(&mut self, ctx: &CanvasContext) -> Result<()> {
+    pub(super) fn process_workbooks(&mut self, ctx: &CanvasContext) -> Result<()> {
         if self.io.save.as_ref().is_some_and(|s| s.task.is_finished()) {
             let s = self.io.save.take().unwrap();
             let temp = finish(s.task)?;

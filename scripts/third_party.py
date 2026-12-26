@@ -44,6 +44,9 @@ def collect(media=False):
         lines.append("")
     for text, number in texts.items():
         lines.extend((f"===== Notice {number} =====", text, ""))
+    # Keep the fixed file layout understood by existing updaters on both platforms.
+    ucd = Path(__file__).resolve().parents[1] / "engine/assets/Unicode-UCD.txt"
+    lines.extend(("===== Unicode Character Database =====", ucd.read_text(encoding="utf-8").strip(), ""))
     return "\n".join(lines)
 
 

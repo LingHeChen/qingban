@@ -279,7 +279,7 @@ impl App {
         ))
     }
     pub fn immersive(&self) -> bool {
-        self.preview.is_some() || self.presenting()
+        self.preview.is_some() || self.presenting() || self.comparing()
     }
     pub fn can_close(&self) -> bool {
         self.closing || (!self.blocked() && !self.immersive() && !self.tabs.iter().any(Tab::dirty))
@@ -364,8 +364,9 @@ impl App {
                     path: t.path.is_some(),
                 })
                 .collect(),
-            undo: current.is_some_and(|t| t.at > 0),
-            redo: current.is_some_and(|t| t.at + 1 < t.states.len()),
+            undo: current.is_some_and(|t| t.at > 0 || t.view.pdf.can_undo_pending(false)),
+            redo: current
+                .is_some_and(|t| t.at + 1 < t.states.len() || t.view.pdf.can_undo_pending(true)),
             finding: current.is_some_and(|t| t.view.find.open),
             ext: current.map_or("", |t| t.body.kind().ext()),
             mcp,

@@ -1,5 +1,28 @@
 use super::*;
 use native::{Note, Pdf};
+use qingban::pdf_edit::{
+    Content, Id as ItemId, Item, TextAlign, TextStyle, Typeface as PdfFace, text_size_with_style,
+};
+
+mod canvas;
+mod content;
+mod image_fit;
+mod inspector;
+mod preview;
+mod search_marks;
+pub(super) use content::commit_pending;
+use content::{Editor, Tool};
+use image_fit::ImageFit;
+
+// Search owns keyboard focus. The inspector and paper only follow the result.
+pub(super) fn focus_item(d: &Pdf, v: &mut View, id: ItemId) {
+    if let Some(item) = content::item(d, v.index, id) {
+        v.pdf.enter(Tool::Select);
+        v.pdf.editor.select(Some(item.clone()), false);
+        v.pdf.editor.reveal = true;
+    }
+}
+
 #[derive(Default)]
 pub struct Tools {
     adding: bool,
@@ -8,18 +31,48 @@ pub struct Tools {
     focus: bool,
     inline: bool,
     size: f32,
+    editor: Editor,
+    cached_page: Option<usize>,
+    comparison: Vec<[f32; 4]>,
+    reveal_comparison: bool,
 }
 impl Tools {
-    pub fn start_text(&mut self) {
+    pub(super) fn has_note_input(&self) -> bool {
+        !self.input.trim().is_empty()
+    }
+    pub(super) fn mark_comparison(&mut self, rects: Vec<[f32; 4]>) {
+        self.reveal_comparison = !rects.is_empty();
+        self.comparison = rects;
+    }
+    pub(super) fn editing(&self) -> bool {
+        self.editor.active
+    }
+
+    // Editing can decode large images. Only keep the visible page resident.
+    pub(super) fn release_cache(&mut self, pdf: &mut Pdf) {
+        if let Some(draft) = &mut self.editor.draft {
+            draft.preview = preview::Preview::default();
+        }
+        if let Some(i) = self.cached_page.take()
+            && let Some(page) = pdf.pages.get_mut(i)
+        {
+            page.release_edit_cache();
+        }
+    }
+
+    fn start_text(&mut self) {
+        self.editor.disable();
         self.notes = true;
         self.inline = true;
         self.focus = true;
         self.size = 16.
     }
     pub fn reset(&mut self) {
+        self.mark_comparison(Vec::new());
         self.adding = false;
         self.input.clear();
-        self.focus = false
+        self.focus = false;
+        self.editor.clear();
     }
 }
 #[derive(Clone, Copy)]
@@ -28,9 +81,12 @@ enum PageAction {
     Rotate,
     Text,
     Note,
+    Edit,
     Insert,
     Delete,
     Extract,
+    Merge,
+    Images,
 }
 
 fn page_menu(resp: &Hit, d: &Pdf, i: usize) -> Option<PageAction> {
@@ -40,6 +96,9 @@ fn page_menu(resp: &Hit, d: &Pdf, i: usize) -> Option<PageAction> {
         use PageAction::*;
         if menus::item(u, "复制本页文字", "", d.pages[i].copyable()) {
             choice = Some(Copy);
+        }
+        if menus::item(u, "编辑 PDF", "", unlocked) {
+            choice = Some(Edit);
         }
         if menus::item(u, "顺时针旋转 90°", "", unlocked) {
             choice = Some(Rotate);
@@ -80,6 +139,9 @@ fn page_action(
     cmd: &mut Command,
     which: PageAction,
 ) {
+    if !content::flush(d, v) {
+        return;
+    }
     match which {
         PageAction::Copy => {
             let text = d.pages[v.index].text();
@@ -91,14 +153,17 @@ fn page_action(
             }
         }
         PageAction::Rotate => {
+            v.pdf.editor.clear();
             d.pages[v.index].rotate();
             v.edit();
         }
+        PageAction::Edit => v.pdf.enter(Tool::Select),
         PageAction::Text => {
             v.pdf.adding = false;
             v.pdf.start_text();
         }
         PageAction::Note => {
+            v.pdf.editor.disable();
             v.pdf.notes = true;
             v.pdf.inline = false;
             v.pdf.adding = false;
@@ -118,39 +183,133 @@ fn page_action(
             v.edit();
         }
         PageAction::Extract => *cmd = Command::ExtractPage,
+        PageAction::Merge => v.pick("pdf", |data, v, paths| {
+            let Body::Pdf(d) = data else { return };
+            let mut n = 0;
+            for path in paths {
+                match Body::open(&path) {
+                    Ok(Body::Pdf(doc)) if doc.editable() => {
+                        n += doc.pages.len();
+                        d.pages.extend(doc.pages);
+                        v.edit()
+                    }
+                    _ => v.message(format!("无法合并 {}", filename(&path))),
+                }
+            }
+            if n > 0 {
+                v.goto(d.pages.len() - n);
+                v.message(format!("已在末尾加入 {n} 页"))
+            }
+        }),
+        PageAction::Images => v.pick(panel::IMAGES, |data, v, paths| {
+            let Body::Pdf(d) = data else { return };
+            if !paths.is_empty() {
+                let result = paths
+                    .iter()
+                    .map(|p| Picture::from_path(p))
+                    .collect::<Result<Vec<_>>>()
+                    .and_then(|pics| export::images(&pics))
+                    .and_then(|bytes| Pdf::read(&bytes));
+                match result {
+                    Ok(doc) => {
+                        d.pages.splice(v.index + 1..v.index + 1, doc.pages);
+                        v.goto(v.index + 1);
+                        v.edit()
+                    }
+                    Err(e) => v.message(e.to_string()),
+                }
+            }
+        }),
     }
 }
 pub fn toolbar(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) {
     if button(ui, Icon::Panel, "页面缩略图", v.sidebar, true) {
         v.sidebar = !v.sidebar
     }
-    edit::page_nav(ui, v, d.pages.len());
+    if button(ui, Icon::Left, "上一页", false, v.index > 0) && content::flush(d, v) {
+        v.goto(v.index - 1);
+    }
+    ui.label(Caption::new(format!("{} / {}", v.index + 1, d.pages.len())).size(13.));
+    if button(
+        ui,
+        Icon::Right,
+        "下一页",
+        false,
+        v.index + 1 < d.pages.len(),
+    ) && content::flush(d, v)
+    {
+        v.goto(v.index + 1);
+    }
     let unlocked = d.editable();
     sep(ui);
-    if button(ui, Icon::Rotate, "顺时针旋转 90°", false, unlocked) {
-        page_action(ui.ctx(), d, v, cmd, PageAction::Rotate)
+    let active = v.pdf.editor.active;
+    ui.add_enabled_ui(unlocked, |ui| {
+        if action(
+            ui,
+            active.then_some(Icon::Check),
+            if active { "完成编辑" } else { "编辑 PDF" },
+            active,
+        ) {
+            if active {
+                if content::flush(d, v) {
+                    v.pdf.editor.disable();
+                }
+            } else {
+                v.pdf.enter(Tool::Select);
+            }
+        }
+    });
+    sep(ui);
+    // Keep page deletion distinct from deleting the selected object.
+    let compact = active || ui.clip_rect().width() < 710.;
+    if compact {
+        ui.add_enabled_ui(unlocked, |ui| {
+            edit::dropdown_width(ui, "页面", 190., |ui| {
+                use PageAction::*;
+                for (title, which) in [
+                    ("顺时针旋转 90°", Rotate),
+                    ("在后面插入空白页", Insert),
+                    ("从图片添加页面…", Images),
+                    ("合并 PDF…", Merge),
+                    ("提取本页…", Extract),
+                    ("删除本页", Delete),
+                ] {
+                    if menus::item(ui, title, "", !matches!(which, Delete) || d.pages.len() > 1) {
+                        page_action(ui.ctx(), d, v, cmd, which);
+                    }
+                }
+            });
+        });
+    } else {
+        if button(ui, Icon::Rotate, "顺时针旋转 90°", false, unlocked) {
+            page_action(ui.ctx(), d, v, cmd, PageAction::Rotate)
+        }
+        if button(
+            ui,
+            Icon::Trash,
+            "删除本页",
+            false,
+            unlocked && d.pages.len() > 1,
+        ) {
+            page_action(ui.ctx(), d, v, cmd, PageAction::Delete)
+        }
     }
-    if button(
-        ui,
-        Icon::Trash,
-        "删除本页",
-        false,
-        unlocked && d.pages.len() > 1,
-    ) {
-        page_action(ui.ctx(), d, v, cmd, PageAction::Delete)
-    }
-    if button(
-        ui,
-        Icon::Text,
-        "添加文字批注",
-        v.pdf.notes && v.pdf.inline,
-        unlocked,
-    ) {
+    // The editing bar already has the text tool. Free-text annotations
+    // remain available through the note panel and the page context menu.
+    if !active
+        && button(
+            ui,
+            Icon::Text,
+            "添加文字批注",
+            v.pdf.notes && v.pdf.inline,
+            unlocked,
+        )
+    {
         if v.pdf.notes && v.pdf.inline {
             v.pdf.notes = false;
             v.pdf.adding = false
         } else {
-            v.pdf.start_text()
+            page_action(ui.ctx(), d, v, cmd, PageAction::Text)
         }
     }
     if button(
@@ -160,10 +319,12 @@ pub fn toolbar(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) {
         v.pdf.notes && !v.pdf.inline,
         true,
     ) {
-        v.pdf.notes = !v.pdf.notes || v.pdf.inline;
-        v.pdf.inline = false;
-        v.pdf.adding = false;
-        v.pdf.focus = true
+        if v.pdf.notes && !v.pdf.inline {
+            v.pdf.notes = false;
+            v.pdf.adding = false;
+        } else {
+            page_action(ui.ctx(), d, v, cmd, PageAction::Note)
+        }
     }
     if button(
         ui,
@@ -174,63 +335,29 @@ pub fn toolbar(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) {
     ) {
         page_action(ui.ctx(), d, v, cmd, PageAction::Copy)
     }
-    sep(ui);
-    ui.add_enabled_ui(unlocked, |u| {
-        if action(u, Some(Icon::Merge), "合并", false) {
-            v.pick("pdf", |data, v, paths| {
-                let Body::Pdf(d) = data else { return };
-                let mut n = 0;
-                for path in paths {
-                    match Body::open(&path) {
-                        Ok(Body::Pdf(doc)) if doc.editable() => {
-                            n += doc.pages.len();
-                            d.pages.extend(doc.pages);
-                            v.edit()
-                        }
-                        _ => v.message(format!("无法合并 {}", filename(&path))),
-                    }
-                }
-                if n > 0 {
-                    v.goto(d.pages.len() - n);
-                    v.message(format!("已在末尾加入 {n} 页"))
-                }
-            });
-        }
-        if action(u, Some(Icon::Extract), "提取本页", false) {
-            *cmd = Command::ExtractPage;
-        }
-        if tool(u, Icon::Plus, "在此页后添加空白页") {
-            page_action(u.ctx(), d, v, cmd, PageAction::Insert);
-        }
-        if tool(u, Icon::Image, "从图片添加页面") {
-            v.pick(panel::IMAGES, |data, v, paths| {
-                let Body::Pdf(d) = data else { return };
-                if !paths.is_empty() {
-                    let result = paths
-                        .iter()
-                        .map(|p| Picture::from_path(p))
-                        .collect::<Result<Vec<_>>>()
-                        .and_then(|pics| export::images(&pics))
-                        .and_then(|bytes| Pdf::read(&bytes));
-                    match result {
-                        Ok(doc) => {
-                            d.pages.splice(v.index + 1..v.index + 1, doc.pages);
-                            v.goto(v.index + 1);
-                            v.edit()
-                        }
-                        Err(e) => v.message(e.to_string()),
-                    }
-                }
-            });
-        }
-    });
+    if !compact {
+        sep(ui);
+        ui.add_enabled_ui(unlocked, |u| {
+            if action(u, Some(Icon::Merge), "合并", false) {
+                page_action(u.ctx(), d, v, cmd, PageAction::Merge)
+            }
+            if action(u, Some(Icon::Extract), "提取本页", false) {
+                page_action(u.ctx(), d, v, cmd, PageAction::Extract);
+            }
+            if tool(u, Icon::Plus, "在此页后添加空白页") {
+                page_action(u.ctx(), d, v, cmd, PageAction::Insert);
+            }
+            if tool(u, Icon::Image, "从图片添加页面") {
+                page_action(u.ctx(), d, v, cmd, PageAction::Images);
+            }
+        });
+    }
+}
+fn raster_width(ui: &Pane, rect: Rect) -> usize {
+    ((rect.width() * ui.ctx().pixels_per_point()).round() as usize).clamp(240, 3300)
 }
 fn render(ui: &Pane, d: &Pdf, v: &mut View, i: usize, rect: Rect, thumb: bool) {
-    let width = if thumb {
-        210
-    } else {
-        ((rect.width() * ui.ctx().pixels_per_point()).round() as usize).clamp(240, 3300)
-    };
+    let width = if thumb { 210 } else { raster_width(ui, rect) };
     let key = (i, width);
     if !v.rendered.contains_key(&key) {
         if thumb && v.rendered.len() > 40 {
@@ -307,12 +434,14 @@ fn rail(ui: &mut Pane, d: &mut Pdf, v: &mut View, r: &mut Rect, cmd: &mut Comman
             if let Some(choice) = page_menu(&resp, d, i) {
                 action = Some((i, choice));
             }
-            if resp.on_hover_cursor(Cursor::PointingHand).clicked() {
+            if resp.on_hover_cursor(Cursor::PointingHand).clicked() && content::flush(d, v) {
                 v.goto(i)
             }
         }
     });
-    if let Some((i, choice)) = action {
+    if let Some((i, choice)) = action
+        && content::flush(d, v)
+    {
         if v.index != i {
             v.goto(i);
         }
@@ -331,7 +460,8 @@ fn rail(ui: &mut Pane, d: &mut Pdf, v: &mut View, r: &mut Rect, cmd: &mut Comman
         "上移一页",
         false,
         unlocked && v.index > 0,
-    ) {
+    ) && content::flush(d, v)
+    {
         d.pages.swap(v.index, v.index - 1);
         v.goto(v.index - 1);
         v.edit()
@@ -342,12 +472,13 @@ fn rail(ui: &mut Pane, d: &mut Pdf, v: &mut View, r: &mut Rect, cmd: &mut Comman
         "下移一页",
         false,
         unlocked && v.index + 1 < d.pages.len(),
-    ) {
+    ) && content::flush(d, v)
+    {
         d.pages.swap(v.index, v.index + 1);
         v.goto(v.index + 1);
         v.edit()
     }
-    if button(&mut row, Icon::Duplicate, "复制本页", false, unlocked) {
+    if button(&mut row, Icon::Duplicate, "复制本页", false, unlocked) && content::flush(d, v) {
         d.pages.insert(v.index + 1, d.pages[v.index].clone());
         v.goto(v.index + 1);
         v.edit()
@@ -450,13 +581,27 @@ fn notes(ui: &mut Pane, d: &mut Pdf, v: &mut View, r: &mut Rect) {
     });
 }
 pub fn show(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) -> String {
-    edit::page_keys(ui, v, d.pages.len(), true);
+    if v.pdf.editor.active {
+        content::keys(ui, d, v);
+    } else {
+        edit::page_keys(ui, v, d.pages.len(), true);
+    }
     let mut area = ui.max_rect();
+    if v.pdf.editor.active {
+        inspector::bar(ui, d, v, &mut area);
+    }
     if v.sidebar {
         rail(ui, d, v, &mut area, cmd)
     }
+    let visible = v.pdf.editor.active.then_some(v.index);
+    if v.pdf.cached_page != visible {
+        v.pdf.release_cache(d);
+        v.pdf.cached_page = visible;
+    }
     if v.pdf.notes {
         notes(ui, d, v, &mut area)
+    } else if v.pdf.editor.active {
+        inspector::show(ui, d, v, &mut area);
     }
     let [w, h] = d.pages[v.index].size();
     if v.fit {
@@ -478,9 +623,16 @@ pub fn show(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) -> Stri
         let extent = (size + Delta::splat(36.)).max(area.size());
         ui.set_min_size(extent);
         let rect = Rect::from_center_size(ui.min_rect().min + extent * 0.5, size);
-        render(ui, d, v, v.index, rect, false);
+        if !v.pdf.editor.active || !preview::paint(ui, d, v, rect) {
+            render(ui, d, v, v.index, rect, false);
+            search_marks::paint(ui, rect, d, v);
+        }
         ui.painter()
             .rect_stroke(rect, 1, Stroke::new(1.0_f32, LINE), StrokeKind::Outside);
+        if v.pdf.editor.active {
+            canvas::show(ui, rect, d, v);
+            return;
+        }
         let resp = hit(ui, rect, "pdf-page");
         action = page_menu(&resp, d, v.index);
         if v.pdf.adding {
@@ -525,6 +677,14 @@ pub fn show(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) -> Stri
         page_action(ui.ctx(), d, v, cmd, choice);
     }
     let p = &d.pages[v.index];
+    if v.pdf.editor.active {
+        return format!(
+            "第 {} / {} 页       {}",
+            v.index + 1,
+            d.pages.len(),
+            v.pdf.editor.hint()
+        );
+    }
     let n = p.notes.len() + p.existing_notes().len();
     format!(
         "第 {} / {} 页       {} 条批注      {}",

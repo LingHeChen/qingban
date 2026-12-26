@@ -483,7 +483,8 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                 let mut inner = sub(ui, rect, ("p", j));
                 let needs_focus = j == v.index && v.focus.is_some();
                 if needs_focus && let Some(pos) = v.focus.take() {
-                    edit::focus(&mut inner, id, pos, pos)
+                    let selection = v.word_reveal.take().unwrap_or(pos..pos);
+                    edit::focus(&mut inner, id, selection.start, selection.end)
                 }
                 let hint = if only_one && p.images.is_empty() && p.drawings.is_empty() {
                     "开始输入正文…"

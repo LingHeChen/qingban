@@ -67,6 +67,11 @@ api! {
     fn FPDFText_ClosePage(Ptr);
     fn FPDFText_CountChars(Ptr) -> i32;
     fn FPDFText_GetText(Ptr,i32,i32,*mut u16) -> i32;
+    fn FPDFText_GetCharIndexFromTextIndex(Ptr,i32) -> i32;
+    fn FPDFText_GetCharOrigin(Ptr,i32,*mut f64,*mut f64) -> i32;
+    fn FPDFText_CountRects(Ptr,i32,i32) -> i32;
+    fn FPDFText_GetRect(Ptr,i32,*mut f64,*mut f64,*mut f64,*mut f64) -> i32;
+    fn FPDF_PageToDevice(Ptr,i32,i32,i32,i32,i32,f64,f64,*mut i32,*mut i32) -> i32;
     fn FPDFPage_GetAnnotCount(Ptr) -> i32;
     fn FPDFPage_GetAnnot(Ptr,i32) -> Ptr;
     fn FPDFAnnot_GetSubtype(Ptr) -> i32;

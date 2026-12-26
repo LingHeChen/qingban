@@ -3,6 +3,7 @@
 #[cfg(feature = "engine")]
 pub mod analysis;
 pub mod clean;
+pub mod compare;
 pub mod export;
 pub mod markdown;
 #[cfg_attr(not(feature = "media-ffmpeg"), path = "media_disabled.rs")]
@@ -13,6 +14,7 @@ pub mod native;
 #[path = "windows/mod.rs"]
 pub mod native;
 pub mod office;
+pub mod pdf_edit;
 pub mod printing;
 mod text_file;
 

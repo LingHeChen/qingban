@@ -58,7 +58,7 @@ impl Package {
     fn archive(&self) -> SourceZip {
         self.1.as_ref().clone()
     }
-    fn get(&self, name: &str) -> Result<Vec<u8>> {
+    pub(crate) fn get(&self, name: &str) -> Result<Vec<u8>> {
         let mut zip = self.archive();
         let f = zip
             .by_name(name)
@@ -69,8 +69,11 @@ impl Package {
         ensure!(out.len() <= 80 * 1024 * 1024, "资源大小异常");
         Ok(out)
     }
-    fn xml(&self, name: &str) -> Result<String> {
+    pub(crate) fn xml(&self, name: &str) -> Result<String> {
         Ok(String::from_utf8(self.get(name)?)?)
+    }
+    pub(crate) fn part_names(&self) -> impl Iterator<Item = &str> {
+        self.1.file_names()
     }
     fn rels(&self, part: &str) -> Result<Relations> {
         let text = self.xml(&rel_path(part))?;

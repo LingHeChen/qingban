@@ -71,7 +71,7 @@ def stage_files(stage, binary):
 放映时按 C 显示或隐藏视频控制条，按 K 暂停或继续，按 P 打开演讲者窗口。
 MCP 默认关闭。右上角可启用本机服务，读取表格内容需要授权。轻办不内置 AI。
 设置和最近记录保存在 %LOCALAPPDATA%\\QingbanGPUI。在首页点「检查更新」查看新版本。
-确认下载增量包并通过校验后，保存所有文档，点「重启安装」。无法增量更新时点「前往个人站」。
+请先保存文档，再按提示下载并重启安装。增量更新不可用时会尝试完整更新包。安装失败时可前往个人站。
 https://fuyaten.online/#work/qingban
 
 轻办的许可见 LICENSE.txt，第三方声明见 Notices。PDF 渲染使用 PDFium。

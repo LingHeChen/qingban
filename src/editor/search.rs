@@ -6,6 +6,8 @@ use std::sync::{
     mpsc::{self, Receiver},
 };
 
+mod pdf_find;
+
 type Hit = (usize, usize, usize);
 const SEARCH_LIMIT: usize = 10_000;
 struct Scope {
@@ -92,6 +94,7 @@ pub struct Find {
     error: Option<String>,
     cursor: usize,
     replace: bool,
+    pdf: pdf_find::State,
 }
 impl Find {
     pub fn focused(&self, ctx: &CanvasContext) -> bool {
@@ -101,12 +104,14 @@ impl Find {
         self.open && !self.query.is_empty() && s.to_lowercase().contains(&self.query.to_lowercase())
     }
     pub fn pause(&mut self) {
-        if self.scan.take().is_some() || self.due.take().is_some() {
+        if self.pdf.clear() || self.scan.is_some() || self.due.is_some() {
+            self.scan = None;
+            self.due = None;
             self.stale = true;
         }
     }
     pub fn busy(&self) -> bool {
-        self.scan.is_some() || self.due.is_some()
+        self.scan.is_some() || self.due.is_some() || self.pdf.busy()
     }
     fn poll(&mut self, body: &Body, ctx: &CanvasContext) -> bool {
         if let Some(due) = self.due {
@@ -190,21 +195,15 @@ impl Find {
                     self.error = Some(e.to_string());
                 }
             }
-            Body::Pdf(d) => {
-                for (i, p) in d.pages.iter().enumerate() {
-                    if found(p.text())
-                        || p.existing_notes().iter().any(|s| found(s))
-                        || p.notes.iter().any(|n| found(&n.text))
-                    {
-                        self.hits.push((i, 0, 0))
-                    }
-                }
-            }
+            Body::Pdf(_) => (), // handled asynchronously by pdf_find
         }
         self.hits.sort_unstable();
     }
 }
 pub fn show(ui: &mut Pane, body: &mut Body, v: &mut View) {
+    if let Body::Pdf(doc) = body {
+        return pdf_find::show(ui, doc, v);
+    }
     let find = &mut v.find;
     let field = TextField::singleline(&mut find.query)
         .id(Id::new("search-input"))
@@ -257,7 +256,7 @@ pub fn show(ui: &mut Pane, body: &mut Body, v: &mut View) {
     } else if matches!(body, Body::Markdown(_)) && v.md.mode != markdown::Mode::Preview {
         "按 Markdown 源文的行计数"
     } else {
-        "按段落、文本框、单元格、Markdown 内容块或 PDF 页面计数"
+        "按段落、文本框、单元格或 Markdown 内容块计数"
     };
     ui.label(Caption::new(status).size(13.).color(SUB))
         .on_hover_text(hint);
@@ -384,4 +383,17 @@ pub fn show(ui: &mut Pane, body: &mut Body, v: &mut View) {
             v.find.pause();
         }
     });
+}
+
+impl Find {
+    pub(super) fn pdf_marks(&mut self) -> (&[qingban::pdf_edit::SearchHit], usize, bool) {
+        if !self.open || self.stale {
+            return (&[], 0, false);
+        }
+        (
+            &self.pdf.results.hits,
+            self.cursor,
+            std::mem::take(&mut self.pdf.reveal),
+        )
+    }
 }

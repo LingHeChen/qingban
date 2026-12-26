@@ -115,7 +115,7 @@ fn paragraph(n: Node) -> bool {
 /// Body descendants arrive in document order. Skip the rest of a
 /// paragraph, deletion or text box by its byte range, rather than walking
 /// back to the root for every cell in deeply nested Word tables.
-fn body_paragraphs<'a>(body: Node<'a, 'a>) -> impl Iterator<Item = Node<'a, 'a>> {
+pub(crate) fn body_paragraphs<'a>(body: Node<'a, 'a>) -> impl Iterator<Item = Node<'a, 'a>> {
     let mut skip_until = 0;
     body.descendants().filter(move |&node| {
         if !node.is_element() || node.range().start < skip_until || !blocks_paragraphs(node) {
@@ -174,6 +174,15 @@ fn read_props(r: Node, st: &mut Style) {
     }
 }
 impl Word {
+    /// The editor owns the current paragraph order. For document parts not
+    /// directly editable (e.g. outlines and links) keep their source association.
+    pub(crate) fn comparison_source(&self) -> (Package, Vec<Option<usize>>) {
+        (
+            self.pkg.clone(),
+            self.lines.iter().map(|p| p.origin).collect(),
+        )
+    }
+
     pub fn read(pkg: Package) -> Result<Self> {
         let xml = pkg.xml(PART)?;
         let doc = Document::parse(&xml)?;
