@@ -77,6 +77,12 @@ pub struct SelectionLabel {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Metric {
+    pub key: &'static str,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compatibility: Option<String>,
@@ -85,6 +91,7 @@ pub struct Status {
     pub zoom: u32,
     pub fit: bool,
     pub areas: Vec<SelectionLabel>,
+    pub metrics: Vec<Metric>,
 }
 
 impl Status {
@@ -127,6 +134,11 @@ impl Status {
             info: v.status.clone(),
             zoom: (v.zoom * 100.).round() as u32,
             fit: v.fit,
+            metrics: if areas.is_empty() {
+                v.grid.metrics.clone()
+            } else {
+                Vec::new()
+            },
             areas,
         }
     }
@@ -425,6 +437,20 @@ impl App {
                 .map(|i| Command::SaveTab(i, cmd == "save_as"))
                 .unwrap_or_default(),
             "undo" | "redo" => Command::Undo(cmd == "redo"),
+            "copy_metric" => {
+                if let Some(i) = self.current {
+                    let grid = &self.tabs[i].view.grid;
+                    if !grid.multiple()
+                        && let Some(metric) = grid
+                            .metrics
+                            .iter()
+                            .find(|m| m.key == arg && !m.value.is_empty())
+                    {
+                        ctx.copy_text(metric.value.clone());
+                    }
+                }
+                Command::None
+            }
             "zoom" => {
                 let Some(i) = self.current else { return };
                 let t = &mut self.tabs[i];

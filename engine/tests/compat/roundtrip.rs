@@ -448,6 +448,60 @@ fn formula_cache_errors_and_numeric_text_are_stable() -> Result<()> {
 }
 
 #[test]
+fn paged_column_sum_reuses_numeric_input_without_churning_rows() -> Result<()> {
+    use std::{fmt::Write as _, sync::atomic::AtomicBool, time::Instant};
+    let bytes = modify_xml(Kind::Sheet.template(), "xl/worksheets/sheet1.xml", |_| {
+        let mut xml = String::from(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#,
+        );
+        for r in 1..=62823 {
+            write!(xml, r#"<row r="{r}"><c r="A{r}"><v>100.1</v></c><c r="B{r}"><v>0</v></c><c r="C{r}"><v>89.7</v></c><c r="D{r}"><v>13</v></c></row>"#).unwrap();
+        }
+        xml.push_str("</sheetData></worksheet>");
+        xml
+    })?;
+    let Body::Sheet(mut book) = Body::read(Kind::Sheet, bytes)? else {
+        unreachable!()
+    };
+    let sh = &mut book.sheets[0];
+    let stop = AtomicBool::new(false);
+    sh.finish_index(&stop)?;
+    assert!(sh.paged());
+    assert!(sh.set((62823, 0), "=SUM(A1:A62823)".into()));
+    assert!(sh.set((62824, 1), "=SUM(B1:B62823)".into()));
+    for (at, expected) in [
+        ((62823, 0), 6288582.3),
+        ((62824, 1), 0.),
+        ((62823, 0), 6288582.3),
+    ] {
+        let start = Instant::now();
+        let (value, deps) = Calc::new(sh).cancellable(&stop).tracked_value(at);
+        eprintln!("{at:?} {:?} {value:?}", start.elapsed());
+        assert_eq!(
+            value,
+            Ok(qingban::office::formula::Scalar::Number(expected))
+        );
+        assert!(deps.affected((123, at.1)));
+        assert!(!deps.affected((123, 3)));
+    }
+    assert!(
+        !sh.ready(62821),
+        "aggregate should not fill the viewport cache"
+    );
+    assert!(sh.set((0, 0), "12".into()));
+    assert!(sh.set((1, 0), "'42".into()));
+    assert_eq!(
+        Calc::new(sh).cancellable(&stop).display((62823, 0)),
+        "6288394.1"
+    );
+    assert!(sh.set((1, 0), "=D2+1".into()));
+    let (v, deps) = Calc::new(sh).cancellable(&stop).tracked_value((62823, 0));
+    assert!(deps.affected((1, 3)));
+    assert_eq!(v, Ok(qingban::office::formula::Scalar::Number(6288408.1)));
+    Ok(())
+}
+
+#[test]
 fn paged_sheet_preserves_sparse_layout_and_edits() -> Result<()> {
     use std::fmt::Write as _;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -505,9 +559,13 @@ fn paged_sheet_preserves_sparse_layout_and_edits() -> Result<()> {
     assert!(sh.set_style((1, 1), anchor));
     assert_eq!(sh.extent(), (900_000, 3));
     assert_eq!(sh.input((900_000, 3)), "End&Final");
+    sh.prioritize_rows([0, 900_000].into_iter());
+    assert!(sh.ready(900_000));
     for i in 5..6005 {
         assert!(sh.input((i - 1, 1)).ends_with(&i.to_string()));
     }
+    assert!(sh.ready(900_000), "scanning evicted the visible row");
+    assert!(!sh.ready(50), "non-visible rows must still be evicted");
     assert_eq!(sh.input((0, 0)), "合并说明");
     assert!(sh.set((1, 0), "21".into()));
     assert!(sh.set((2, 0), "new".into()));

@@ -237,6 +237,14 @@ impl Sheet {
             ..Default::default()
         }
     }
+    /// Prefer these physical rows during eviction. Never trigger a load from paint.
+    pub fn prioritize_rows(&self, rows: impl Iterator<Item = usize>) {
+        if let Some(Ok(data)) = self.base.loaded.get()
+            && let Some(paged) = &data.paged
+        {
+            paged.prioritize(rows);
+        }
+    }
     pub fn indexed_through(&self) -> usize {
         self.base
             .loaded

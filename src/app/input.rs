@@ -317,6 +317,7 @@ impl View {
                     | Key::Home
                     | Key::End
                     | Key::F2
+                    | Key::F4
                     | Key::F5
             );
         // Let the operating system translate printable keys and IME candidates
@@ -528,6 +529,7 @@ mod tests {
             ("=", Key::Equals),
             ("pageup", Key::PageUp),
             ("f2", Key::F2),
+            ("f4", Key::F4),
         ] {
             assert_eq!(key(name), Some(expected));
         }

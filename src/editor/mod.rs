@@ -89,6 +89,8 @@ struct View {
     reduce_motion: bool,
     manual_slides: bool,
     grid: grid::GridState,
+    // Missing entry = automatic; None = explicitly include the first row.
+    sheet_headers: HashMap<String, Option<usize>>,
     find: search::Find,
     cache: edit::ImageCache,
     paper: Option<word::Paper>,
@@ -226,11 +228,20 @@ impl Tab {
         }
         Ok(())
     }
+    fn sheet_edit_from(&self, state: usize) -> Option<(usize, usize)> {
+        match (&self.body, &self.states[state].body) {
+            (Body::Sheet(book), Body::Sheet(previous)) if self.view.grid.has_recalc() => {
+                book.single_edit(previous, self.view.index)
+            }
+            _ => None,
+        }
+    }
     fn record(&mut self) {
         if !self.view.changed {
             return;
         }
         self.view.changed = false;
+        let single_edit = self.sheet_edit_from(self.at);
         let merge = self
             .view
             .group
@@ -239,6 +250,11 @@ impl Tab {
             && self.at > 0
             && self.saved != Some(self.states[self.at].revision);
         self.last = self.view.group.take().map(|g| (g, Instant::now()));
+        if !merge {
+            self.view
+                .grid
+                .remember_formulas(self.states[self.at].revision, self.view.index);
+        }
         self.serial += 1;
         self.states.truncate(self.at + usize::from(!merge));
         self.states.push(Snapshot {
@@ -261,7 +277,7 @@ impl Tab {
         self.view.pdf.mark_comparison(Vec::new());
         self.view.rendered.clear();
         self.view.find.stale = true;
-        self.view.grid.mark_changed();
+        self.view.grid.mark_changed(single_edit);
     }
     fn undo(&mut self, redo: bool) {
         if self.view.pdf.undo_pending(redo) {
@@ -274,6 +290,12 @@ impl Tab {
         };
         if next >= self.states.len() || next == self.at {
             return;
+        }
+        let single_edit = self.sheet_edit_from(next);
+        if !self.view.changed {
+            self.view
+                .grid
+                .remember_formulas(self.states[self.at].revision, self.view.index);
         }
         self.at = next;
         self.body = self.states[next].body.clone();
@@ -290,7 +312,8 @@ impl Tab {
         v.md.invalidate();
         v.jump = true;
         v.find.stale = true;
-        v.grid.invalidate_formulas();
+        v.grid.invalidate_after(single_edit);
+        v.grid.restore_formulas(self.states[next].revision, v.index);
         v.grid.clear_projection();
         v.grid.reset();
         v.pdf.reset();

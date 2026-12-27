@@ -35,6 +35,69 @@ pub fn decimal(n: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
+/// General display only. Keep the ten-place limit, but don't expose binary
+/// rounding noise past 15 significant digits. Never round calculation inputs.
+pub fn display_decimal(n: f64) -> String {
+    if n == 0. {
+        return "0".into();
+    }
+    if !n.is_finite() {
+        return n.to_string();
+    }
+    if n.abs() >= 1e14 || n.abs() < 1e-9 {
+        let text = format!("{n:.14e}");
+        let (mantissa, exponent) = text.split_once('e').unwrap();
+        return format!(
+            "{}e{exponent}",
+            mantissa.trim_end_matches('0').trim_end_matches('.')
+        );
+    }
+    let integer_digits = (n.abs() as u64)
+        .checked_ilog10()
+        .map_or(0, |e| e as usize + 1);
+    let places = (15 - integer_digits).min(10);
+    let text = format!("{n:.places$}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+// Only shorten a stored decimal if it maps back to exactly the same number.
+// Leave text, padded identifiers, explicit trailing zeros and precise inputs alone.
+fn general_input(raw: &str, n: f64) -> &str {
+    if raw.len() > 16 && raw.contains('.') && !raw.ends_with('0') && raw == decimal(n) {
+        let compact = display_decimal(n);
+        if raw.starts_with(&compact) && compact.parse::<f64>() == Ok(n) {
+            return &raw[..compact.len()];
+        }
+    }
+    raw
+}
+
+#[test]
+fn general_display_limits_binary_noise() {
+    assert_eq!(general_input("7825231.7000000002", 7825231.7), "7825231.7");
+    for raw in [
+        "7825231.70",
+        "00000007825231.70",
+        "123456789012345678",
+        "7825231.123456789",
+    ] {
+        assert_eq!(general_input(raw, raw.parse().unwrap()), raw);
+    }
+    for (n, expected) in [
+        (7825231.7, "7825231.7"),
+        (-7825231.7, "-7825231.7"),
+        (7825231.12345678, "7825231.12345678"),
+        (1. / 3., "0.3333333333"),
+        (0.1 + 0.2, "0.3"),
+        (10000000000000., "10000000000000"),
+        (1e14, "1e14"),
+        (1e-12, "1e-12"),
+        (-0., "0"),
+    ] {
+        assert_eq!(display_decimal(n), expected);
+    }
+}
+
 /// Translate ordinary A1 references while respecting absolute axes, escaped
 /// string literals, quoted sheet names, and names like LOG10. Refuse ranges
 /// we cannot move safely instead of silently corrupting the result.
@@ -161,6 +224,70 @@ impl Area {
     }
 }
 pub type Results = HashMap<Coord, Result<Scalar, CalcError>>;
+
+/// Physical column spans read on the active sheet, including nested formulas.
+/// Fragmented traces widen conservatively rather than dropping all dependencies.
+#[derive(Clone, Default)]
+pub struct Dependencies {
+    spans: Vec<(usize, usize, usize)>,
+    extent_row: Option<usize>,
+    overflow: Option<(Coord, Coord)>,
+    unknown: bool,
+}
+impl Dependencies {
+    pub fn affected(&self, (r, c): Coord) -> bool {
+        self.unknown
+            || self.extent_row.is_some_and(|last| r >= last)
+            || self.overflow.is_some_and(|((top, left), (bottom, right))| {
+                (top..=bottom).contains(&r) && (left..=right).contains(&c)
+            })
+            || self
+                .spans
+                .iter()
+                .any(|&(col, lo, hi)| col == c && lo <= r && r <= hi)
+    }
+    fn add(&mut self, c: usize, lo: usize, hi: usize) {
+        if self.unknown {
+            return;
+        }
+        for (col, start, end) in self.spans.iter_mut().rev().take(8) {
+            if *col == c && lo <= *end + 1 && hi + 1 >= *start {
+                *start = (*start).min(lo);
+                *end = (*end).max(hi);
+                return;
+            }
+        }
+        if self.spans.len() == 132 {
+            self.widen((lo, c), (hi, c));
+        } else {
+            self.spans.push((c, lo, hi));
+        }
+    }
+    fn widen(&mut self, lo: Coord, hi: Coord) {
+        let (a, b) = self.overflow.get_or_insert((lo, hi));
+        *a = (a.0.min(lo.0), a.1.min(lo.1));
+        *b = (b.0.max(hi.0), b.1.max(hi.1));
+    }
+    fn include(&mut self, other: &Self) {
+        self.unknown |= other.unknown;
+        if let Some((lo, hi)) = other.overflow {
+            self.widen(lo, hi);
+        }
+        if let Some(last) = other.extent_row {
+            self.extent_row = Some(last);
+        }
+        for &(c, lo, hi) in &other.spans {
+            self.add(c, lo, hi);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Trace {
+    current: Dependencies,
+    previous: Dependencies,
+    reused: bool,
+}
 pub struct Calc<'a> {
     sheet: &'a Sheet,
     before: &'a [Sheet],
@@ -171,6 +298,7 @@ pub struct Calc<'a> {
     nesting: usize,
     viewport: bool,
     computed: Option<&'a Results>,
+    trace: Option<Box<Trace>>,
     cancel: Option<&'a std::sync::atomic::AtomicBool>,
 }
 impl<'a> Calc<'a> {
@@ -185,6 +313,7 @@ impl<'a> Calc<'a> {
             nesting: 0,
             viewport: false,
             computed: None,
+            trace: None,
             cancel: None,
         }
     }
@@ -208,6 +337,10 @@ impl<'a> Calc<'a> {
             ..Self::new(sheet)
         }
     }
+    pub fn with_results(mut self, results: &'a Results) -> Self {
+        self.computed = Some(results);
+        self
+    }
     pub fn grid(
         sheet: &'a Sheet,
         before: &'a [Sheet],
@@ -230,7 +363,18 @@ impl<'a> Calc<'a> {
             &self.after[i - 1 - self.before.len()]
         }
     }
-    fn area(&self, current: usize, reference: &Reference) -> Result<Area, CalcError> {
+    fn area(&mut self, current: usize, reference: &Reference) -> Result<Area, CalcError> {
+        // Shape-sensitive operations can change when another column extends the sheet.
+        let area = self.resolve_area(current, reference)?;
+        if reference.whole
+            && area.sheet == 0
+            && let Some(trace) = &mut self.trace
+        {
+            trace.current.extent_row = Some(area.rows - 1);
+        }
+        Ok(area)
+    }
+    fn resolve_area(&self, current: usize, reference: &Reference) -> Result<Area, CalcError> {
         let sheet = if let Some(name) = &reference.sheet {
             (0..=self.before.len() + self.after.len())
                 .find(|&i| self.get(i).name.eq_ignore_ascii_case(name))
@@ -278,11 +422,19 @@ impl<'a> Calc<'a> {
     fn read(&mut self, i: usize, at: Coord) -> Eval {
         self.spend()?;
         if i == 0
+            && let Some(trace) = &mut self.trace
+        {
+            trace.current.add(at.1, at.0, at.0);
+        }
+        if i == 0
             && let Some(result) = self.computed.and_then(|x| x.get(&at))
         {
             return result.clone();
         }
         if let Some(value) = self.cache.get(&(i, at)) {
+            if let Some(trace) = &mut self.trace {
+                trace.reused = true;
+            }
             return value.clone();
         }
         let sheet = self.get(i);
@@ -344,6 +496,23 @@ impl<'a> Calc<'a> {
         }
         value
     }
+    /// For background jobs on immutable workbook snapshots only. Reused memo
+    /// entries can hide transitive reads, so include earlier reads in that batch.
+    pub fn tracked_value(&mut self, at: Coord) -> (Result<Scalar, CalcError>, Dependencies) {
+        if self.trace.is_none() {
+            self.cache.clear();
+            self.trace = Some(Box::default());
+        }
+        let result = self.value(at);
+        let trace = self.trace.as_mut().unwrap();
+        let mut deps = std::mem::take(&mut trace.current);
+        if std::mem::take(&mut trace.reused) {
+            deps.include(&trace.previous);
+        }
+        deps.unknown |= self.computed.is_some() || result.is_err();
+        trace.previous.include(&deps);
+        (result, deps)
+    }
     pub fn value(&mut self, at: Coord) -> Eval {
         if self.cache.len() > 16_384 {
             self.cache.clear();
@@ -373,12 +542,31 @@ impl<'a> Calc<'a> {
             if let Ok(n) = raw.parse::<f64>()
                 && n.is_finite()
             {
-                return self.sheet.format(at, n, &raw);
+                return self.sheet.format(at, n, general_input(&raw, n));
             }
             return raw.into_owned();
         }
-        match self.value(at) {
-            Ok(Scalar::Number(n)) => self.sheet.format(at, n, &decimal(n)),
+        let result = self.value(at);
+        self.format_result(at, result)
+    }
+    // A viewport placeholder or stale file fallback must never become clipboard data.
+    pub(super) fn clipboard_display(&mut self, at: Coord) -> Option<String> {
+        if self
+            .cancel
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+            || (self.viewport && !self.sheet.ready(at.0))
+        {
+            return None;
+        }
+        if !self.sheet.is_csv() && self.sheet.is_formula(at) {
+            let value = self.value(at);
+            return (value != Err(Pending)).then(|| self.format_result(at, value));
+        }
+        Some(self.display(at))
+    }
+    fn format_result(&self, at: Coord, result: Eval) -> String {
+        match result {
+            Ok(Scalar::Number(n)) => self.sheet.format(at, n, &display_decimal(n)),
             Ok(v) => v.text(),
             Err(e @ (Pending | Unsupported | Limit)) => self
                 .sheet

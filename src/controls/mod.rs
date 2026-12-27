@@ -143,6 +143,21 @@ impl Routing {
         if !self.flyouts.is_empty() && i.consume_key(Modifiers::NONE, Key::Escape) {
             self.flyouts.clear()
         }
+        // A press outside a flyout dismisses it before hit testing, so a
+        // non-blocking panel lets the same press reach the control beneath.
+        let mut block = false;
+        if p.down.is_some()
+            && !self.flyouts.is_empty()
+            && let Some(index) = self
+                .flyouts
+                .iter()
+                .rposition(|f| f.bounds.contains(p.origin))
+        {
+            self.flyouts.truncate(index + 1);
+        } else if p.down.is_some() && !self.flyouts.is_empty() {
+            block = self.flyouts.iter().any(|f| f.block);
+            self.flyouts.clear();
+        }
         for f in &mut self.flyouts {
             f.seen = false
         }
@@ -170,19 +185,7 @@ impl Routing {
             self.hover_since = i.time.unwrap_or_default();
         }
         if p.down.is_some() {
-            self.blocked_press = false;
-            if !self.flyouts.is_empty() {
-                if let Some(index) = self
-                    .flyouts
-                    .iter()
-                    .rposition(|f| f.bounds.contains(p.origin))
-                {
-                    self.flyouts.truncate(index + 1);
-                } else {
-                    self.flyouts.clear();
-                    self.blocked_press = true;
-                }
-            }
+            self.blocked_press = block;
             self.capture = top;
         }
     }

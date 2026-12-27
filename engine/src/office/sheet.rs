@@ -155,6 +155,49 @@ pub struct Book {
     pub sheets: Vec<Sheet>,
     pub active: usize,
 }
+impl Book {
+    /// Compare edit overlays, never read or decode worksheet rows on the UI thread.
+    /// Only reuse formula results for a proven single-cell change on this sheet.
+    pub fn single_edit(&self, old: &Self, index: usize) -> Option<Coord> {
+        if self.sheets.len() != old.sheets.len() {
+            return None;
+        }
+        let mut remaining = 32_768usize;
+        let mut changed = None;
+        for (i, (a, b)) in self.sheets.iter().zip(&old.sheets).enumerate() {
+            if !Arc::ptr_eq(&a.base, &b.base) || a.name != b.name || a.is_csv() || b.is_csv() {
+                return None;
+            }
+            remaining = remaining.checked_sub(a.edits.len() + b.edits.len())?;
+            if i != index {
+                if a.edits != b.edits {
+                    return None;
+                }
+                continue;
+            }
+            // The maps are sorted. Skip their common prefix and at most one
+            // insertion, removal or replacement, then compare the suffix once.
+            let mut left = a.edits.iter().peekable();
+            let mut right = b.edits.iter().peekable();
+            while left.peek().is_some() && left.peek() == right.peek() {
+                left.next();
+                right.next();
+            }
+            let at = match (left.peek(), right.peek()) {
+                (Some((x, _)), Some((y, _))) => **x.min(y),
+                (Some((x, _)), None) | (None, Some((x, _))) => **x,
+                (None, None) => return None,
+            };
+            left.next_if(|(key, _)| **key == at);
+            right.next_if(|(key, _)| **key == at);
+            if !left.eq(right) {
+                return None;
+            }
+            changed = Some(at);
+        }
+        changed
+    }
+}
 impl Sheet {
     pub fn edit_count(&self) -> usize {
         self.edits.len() + self.formats.len() + self.resized.len() + usize::from(self.rebuild_cache)
@@ -181,6 +224,26 @@ impl Sheet {
     }
     pub fn paged(&self) -> bool {
         self.base.pending.as_ref().is_some_and(|src| src.paged)
+    }
+    pub(super) fn aggregate_column(
+        &self,
+        rows: std::ops::Range<usize>,
+        col: usize,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Option<Vec<f64>> {
+        let mut values = self
+            .data()
+            .paged
+            .as_ref()?
+            .column_numbers(rows.clone(), col, stop)
+            .ok()?;
+        // Snapshots share file data, never their unsaved changes.
+        for (&(r, c), _) in self.edits.range((rows.start, 0)..(rows.end, 0)) {
+            if c == col {
+                values[r - rows.start] = f64::INFINITY;
+            }
+        }
+        Some(values)
     }
     fn base_cell<T>(&self, at: Coord, get: impl FnOnce(&Cell) -> T) -> Option<T> {
         match &self.data().paged {
@@ -321,6 +384,45 @@ impl Sheet {
         let _ = self.finish_index(&AtomicBool::new(false));
         self.view_extent()
     }
+    /// Discover occupied columns without evaluating formulas or grouping rows.
+    pub fn populated_columns(&self, stop: &AtomicBool) -> Result<Vec<bool>> {
+        let data = self.load()?;
+        let mut found = vec![false; self.view_extent().1 + 1];
+        let mut missing = found.len();
+        let mut record = |c: usize| {
+            if c >= found.len() {
+                missing += c + 1 - found.len();
+                found.resize(c + 1, false);
+            }
+            if !found[c] {
+                found[c] = true;
+                missing -= 1;
+            }
+            missing != 0
+        };
+        for (&(_, c), value) in &self.edits {
+            if !value.is_empty() {
+                record(c);
+            }
+        }
+        if let Some(paged) = &data.paged {
+            let bounded = self.has_dimension();
+            paged.visit_cells(stop, |at, cell| {
+                cell.input.is_empty() || self.edits.contains_key(&at) || record(at.1) || !bounded
+            })?;
+        } else {
+            let positions = data.cells.keys().copied()
+                .chain(self.csv.iter().flat_map(|csv| csv.coords()));
+            for at in positions {
+                if stop.load(std::sync::atomic::Ordering::Relaxed)
+                    || (!self.input(at).is_empty() && !record(at.1))
+                {
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
     pub fn populated(&self) -> impl Iterator<Item = Coord> + '_ {
         self.data()
             .cells
@@ -335,6 +437,20 @@ impl Sheet {
                 )
             }))
             .filter(|&at| !self.input(at).is_empty())
+    }
+    pub fn date_format(&self, at: Coord) -> bool {
+        matches!(
+            self.style(at).num,
+            NumberFormat::Date | NumberFormat::DateTime { .. }
+        )
+    }
+    pub fn copy_date_format(&mut self, from: Coord, to: Coord) -> bool {
+        let mut fmt = self.style(to);
+        if !self.date_format(from) || fmt.num != NumberFormat::General {
+            return false;
+        }
+        fmt.num = self.style(from).num;
+        self.set_style(to, fmt)
     }
     pub fn format(&self, at: Coord, n: f64, fallback: &str) -> String {
         self.style(at)
@@ -376,11 +492,19 @@ impl Sheet {
         Self::selection_text(Calc::new(self), lo, hi, |at| at)
     }
     pub fn selection_text(
-        mut calc: Calc<'_>,
+        calc: Calc<'_>,
         lo: Coord,
         hi: Coord,
         physical: impl Fn(Coord) -> Coord,
     ) -> String {
+        Self::try_selection_text(calc, lo, hi, physical).unwrap_or_default()
+    }
+    pub fn try_selection_text(
+        mut calc: Calc<'_>,
+        lo: Coord,
+        hi: Coord,
+        physical: impl Fn(Coord) -> Coord,
+    ) -> Option<String> {
         let mut out = String::new();
         for r in lo.0..=hi.0 {
             if r > lo.0 {
@@ -390,7 +514,7 @@ impl Sheet {
                 if c > lo.1 {
                     out.push('\t');
                 }
-                let text = calc.display(physical((r, c)));
+                let text = calc.clipboard_display(physical((r, c)))?;
                 if text.is_empty() && r == hi.0 && lo.1 == hi.1 && r != lo.0 {
                     out.push_str("\"\"");
                 } else {
@@ -398,7 +522,7 @@ impl Sheet {
                 }
             }
         }
-        out
+        Some(out)
     }
     // Width attributes can cover an entire run of columns. Split that run
     // at edited columns so adjacent styles, grouping and visibility survive.
@@ -1173,6 +1297,23 @@ fn parse_styles(xml: &str, pkg: &Package) -> Result<(Vec<Format>, f32)> {
     }
     Ok((list, digit))
 }
+#[test]
+fn smart_fill_date_roundtrip() -> Result<()> {
+    let mut book = Book::read_bytes(
+        include_bytes!("../../assets/blank.xlsx").to_vec(),
+        &LoadProgress::default(),
+    )?;
+    let sh = &mut book.sheets[0];
+    let mut fmt = sh.style((0, 0));
+    fmt.num = NumberFormat::Date;
+    assert!(sh.set_style((0, 0), fmt));
+    assert!(sh.set((0, 0), "45350".into()));
+    assert!(sh.set((1, 0), "45351".into()));
+    assert!(sh.copy_date_format((0, 0), (1, 0)));
+    let saved = Book::read_bytes(book.bytes()?, &LoadProgress::default())?;
+    assert_eq!(saved.sheets[0].format((1, 0), 45351., ""), "2024-02-29");
+    Ok(())
+}
 fn extend_styles(xml: &str, original: &[Format], formats: &[(usize, Format)]) -> Result<String> {
     let doc = Document::parse(xml)?;
     let root = doc.root_element();
@@ -1193,6 +1334,19 @@ fn extend_styles(xml: &str, original: &[Format], formats: &[(usize, Format)]) ->
         // Only override edited attributes. In particular, a border edit must
         // not flatten a themed font, a pattern fill, wrapText or protection.
         let mut fields = Vec::new();
+        let date_id = match fmt.num {
+            NumberFormat::Date => Some(14),
+            NumberFormat::DateTime { .. } => Some(22),
+            _ => None,
+        };
+        if old.num != fmt.num
+            && let Some(id) = date_id
+        {
+            fields.extend([
+                ("numFmtId", id.to_string()),
+                ("applyNumberFormat", "1".into()),
+            ]);
+        }
         if (old.bold, old.color, old.size) != (fmt.bold, fmt.color, fmt.size) {
             fields.extend([
                 ("fontId", font_count.to_string()),

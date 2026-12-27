@@ -1,17 +1,126 @@
 use super::*;
-impl GridState {
-    pub(super) fn copy(
-        &self,
-        sh: &Sheet,
-        before: &[Sheet],
-        after: &[Sheet],
-        lo: Coord,
-        hi: Coord,
-    ) -> String {
-        Sheet::selection_text(Calc::with_siblings(sh, before, after), lo, hi, |at| {
-            self.physical(at)
-        })
+pub(super) enum CopyTask {
+    Waiting(Coord),
+    Background {
+        _cancel: CancelCopy,
+        job: JoinHandle<String>,
+    },
+}
+pub(super) struct CancelCopy(Arc<AtomicBool>);
+impl Drop for CancelCopy {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
     }
+}
+
+pub(super) fn copy_text(
+    v: &mut View,
+    sh: &Sheet,
+    before: &[Sheet],
+    after: &[Sheet],
+    areas: &[Area],
+    cut: bool,
+) -> Option<String> {
+    v.grid.copy_task = None;
+    let results = &v.grid.recalc.values;
+    let count = areas.iter().map(|a| region_size(a.lo, a.hi)).sum::<usize>();
+    if cut || count <= 1024 {
+        let parts = areas
+            .iter()
+            .map(|a| {
+                let calc = if cut {
+                    // A cut must finish copying before clearing any source cells.
+                    Calc::with_siblings(sh, before, after).with_results(results)
+                } else {
+                    Calc::grid(sh, before, after, results)
+                };
+                Sheet::try_selection_text(calc, a.lo, a.hi, |at| v.grid.physical(at))
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(parts) = parts {
+            return Some(parts.join("\n\n"));
+        }
+        if cut {
+            v.message("选区尚未计算完成，请稍后再剪切");
+            return None;
+        }
+        let at = v.grid.physical(v.grid.at);
+        if count == 1 && sh.ready(at.0) {
+            v.grid.copy_task = Some(CopyTask::Waiting(at));
+            v.message("计算完成后将自动复制");
+            return None;
+        }
+    }
+    let (sh, before, after) = (sh.clone(), before.to_vec(), after.to_vec());
+    let (areas, rows, results) = (areas.to_vec(), v.grid.rows(), results.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let work = move || {
+        let mut parts = Vec::new();
+        for area in areas {
+            if flag.load(Relaxed) {
+                break;
+            }
+            let calc = Calc::with_siblings(&sh, &before, &after)
+                .with_results(&results)
+                .cancellable(&flag);
+            parts.push(Sheet::selection_text(calc, area.lo, area.hi, |at| {
+                filter::mapped(rows.as_deref().map(Vec::as_slice), at)
+            }));
+        }
+        parts.join("\n\n")
+    };
+    match std::thread::Builder::new()
+        .name("copy-selection".into())
+        .spawn(work)
+    {
+        Ok(job) => {
+            v.grid.copy_task = Some(CopyTask::Background {
+                _cancel: CancelCopy(stop),
+                job,
+            });
+            v.message("正在后台复制选区…");
+        }
+        Err(e) => v.message(format!("无法复制：{e}")),
+    }
+    None
+}
+
+pub(super) fn poll_copy(ui: &Pane, v: &mut View, sh: &Sheet, before: &[Sheet], after: &[Sheet]) {
+    let Some(task) = &v.grid.copy_task else {
+        return;
+    };
+    let text = match task {
+        CopyTask::Waiting(at) => {
+            if !v.grid.recalc.values.contains_key(at) {
+                return;
+            }
+            if v.grid.physical(v.grid.at) != *at || v.grid.multiple() || v.grid.at != v.grid.anchor
+            {
+                v.grid.copy_task = None;
+                return;
+            }
+            let calc = Calc::with_siblings(sh, before, after).with_results(&v.grid.recalc.values);
+            Sheet::selection_text(calc, *at, *at, |p| p)
+        }
+        CopyTask::Background { job, .. } => {
+            if !job.is_finished() {
+                ui.ctx().request_repaint_after(Duration::from_millis(40));
+                return;
+            }
+            let Some(CopyTask::Background { job, .. }) = v.grid.copy_task.take() else {
+                unreachable!()
+            };
+            let Ok(text) = job.join() else {
+                v.message("复制失败，请重试");
+                return;
+            };
+            text
+        }
+    };
+    v.grid.copy_task = None;
+    ui.ctx().copy_text(text);
+    v.message("选区已复制");
 }
 pub(super) fn fill(v: &mut View, sh: &mut Sheet, right: bool) {
     if v.grid.multiple() {

@@ -5,7 +5,8 @@
 type Tab = {id: number, name: string, ext: string, dirty: boolean, selected: boolean, path: boolean}
 type FileInfo = {id: number, name: string, ext: string, kind: string, size: string, star: boolean, available: boolean}
 type Selection = {caption: string, color: string, english: string}
-type Footer = {compatibility: string?, state: string, info: string, zoom: number, fit: boolean, areas: {Selection}}
+type Metric = {key: string, value: string}
+type Footer = {compatibility: string?, state: string, info: string, zoom: number, fit: boolean, areas: {Selection}, metrics: {Metric}}
 type Update = {
   state: string, title: string, notes: string, package: string, hint: string,
   automatic: boolean, save_failed: boolean, blocked: boolean, percent: number,
@@ -50,7 +51,11 @@ local function icon(name: string, sz: number, color: string?): Node
   return ui.Image{icon=name,style={width=sz,height=sz,color=color or sub}}
 end
 local function doc(ext: string, size: number): Node return icon("file-"..ext,size,types[ext][3]) end
-local function spacer(drag: boolean?): Node return ui.Div{style={grow=true,drag=drag}} end
+local function spacer(): Node return ui.Div{style={grow=true}} end
+-- Centered rows don't stretch empty children. Give the drag target a hit area.
+local function titleGap(height: number): Node
+  return ui.Div{style={grow=true,height=height,drag=true}}
+end
 local function rule(): Node return ui.Div{style={height=1,background=line}} end
 local function vertical(): Node return ui.Div{style={width=1,height=18,background=line}} end
 local function row(style: Style, kids: Node): Node
@@ -136,12 +141,13 @@ local function header(m: Model)
     table.insert(strip,button("next","switch",m.tabs[last+1].id,{width=22,height=28,justify_content="center"},
       {icon("right",15)},"下一个标签"))
   end
-  table.insert(strip,spacer(true))
+  local stripHeight=43
+  table.insert(strip,titleGap(stripHeight))
   if notifying then table.insert(strip,update_notice(m)) end
   if m.ext~="" then table.insert(strip,agent(m.mcp,true)) end
   table.insert(strip,tool("menu","menu","plus","新建文件  ⌘N"))
   table.insert(strip,tool("open.tab","open","folder","打开文件  ⌘O"))
-  return row({height=43,background="#edf2f2",padding_x=8,gap=3},strip)
+  return row({height=stripHeight,background="#edf2f2",padding_x=8,gap=3},strip)
 end
 
 local function actions(m: Model)
@@ -189,8 +195,26 @@ local function status(m: Model)
   if #s.areas==0 then
     local prefix=if s.compatibility then "" else m.ext:upper().."    ·    "
     local description=prefix..s.state.."      "..s.info
-    table.insert(items,text(description,12.5,sub,400,{width=available}))
-    if (utf8.len(description) or #description)*13>available then tip=description end
+    local stats: Node = {}
+    local labels: {[string]: string} = {selected="选中",count="数值",sum="SUM=",avg="AVG="}
+    local room=available
+    -- Reserve the rightmost space for SUM and AVG before the document description.
+    for i=#s.metrics,1,-1 do
+      local a=s.metrics[i]
+      local valid=a.value~=""
+      local number=if valid then a.value else "—"
+      local width=(if a.key=="selected" then 65 else 57)+#number*8
+      if width>room then continue end
+      local kids: Node={text(labels[a.key],12.5,sub,400),text(number,13,ink,600)}
+      if a.key=="selected" then table.insert(kids,text("格",12.5,sub,400)) end
+      table.insert(stats,1,button("status."..a.key,"copy_metric",a.key,
+        {width=width,height=25,gap=5,justify_content="center",hover_background=mint,disabled=not valid},
+        kids,if valid then "点击复制  "..number else "暂无可用数值"))
+      room=room-width
+    end
+    if room>36 then table.insert(items,text(description,12.5,sub,400,{width=room})) end
+    if (utf8.len(description) or #description)*13>room then tip=description end
+    for _,item in ipairs(stats) do table.insert(items,item) end
   else
     local lines={}
     for _,a in ipairs(s.areas) do
@@ -283,13 +307,14 @@ local function library(m: Model)
     local empty=m.filter~="" and "没有匹配的文件" or (m.section==1 and "在最近使用中点击星标即可收藏文件" or "打开或保存的文件会显示在这里")
     table.insert(list,row({height=120,gap=9,justify_content="center"},{icon(m.filter~="" and "search" or "folder",21,hint),text(empty,14,sub)}))
   end
-  local heading=row({height=dense and 58 or 77,gap=11},{
+  local headingHeight=dense and 58 or 77
+  local heading=row({height=headingHeight,gap=11},{
     m.mac and #m.tabs==0 and ui.Div{style={width=math.max(0,81-margin),height=44,drag=true}} or ui.Div{},
     icon("logo",34,green),text("轻办",23,ink,700),
     if m.update_badge=="" then button("updates","updates",nil,{height=29,padding_x=6,gap=7},
       {text("v"..m.version,12.5,sub,500),text("·",12,hint),text("检查更新",12.5,sub)},"检查更新和设置")
       else text("v"..m.version,12.5,sub,500),
-    spacer(true),
+    titleGap(headingHeight),
     if m.update_badge~="" then update_notice(m) else ui.Div{},
     agent(m.mcp,false),
     tool("help","help","keyboard","快捷键  ⌘,"),

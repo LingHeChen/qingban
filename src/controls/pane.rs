@@ -219,7 +219,7 @@ impl Pane {
             Order::Document,
         )
     }
-    pub(super) fn layer(ctx: &CanvasContext, id: Id, bounds: Rect, order: Order) -> Self {
+    pub(crate) fn layer(ctx: &CanvasContext, id: Id, bounds: Rect, order: Order) -> Self {
         Self {
             brush: ctx.brush(order),
             id,

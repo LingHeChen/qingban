@@ -201,6 +201,59 @@ fn virtual_loading() -> Result<()> {
 
 #[test]
 #[ignore = "requires a local XLSX path in QINGBAN_TEST_XLSX"]
+fn filter_stage_timings() -> Result<()> {
+    use qingban::office::sheet::query::{Op, Progress, Query, Rule};
+    let book = open_workbook()?;
+    let i = book.active;
+    let sh = &book.sheets[i];
+    let start = Instant::now();
+    let columns = sh.populated_columns(&Progress::default().stop)?;
+    let col = columns.iter().position(|&v| v).context("empty sheet")?;
+    eprintln!("enable {:?}, width {}", start.elapsed(), columns.len());
+    let start = Instant::now();
+    let stats = book.project(i, &Query {
+        header: Some(0), group: Some(col), stats_only: true, ..Default::default()
+    }, &Progress::default())?;
+    eprintln!("groups {:?}, rows {}, distinct {}", start.elapsed(), stats.scanned, stats.groups.items.len());
+    let first = stats.groups.items.first().context("no data")?;
+    let query = Query {
+        header: Some(0),
+        rules: vec![Rule { col, op: Op::AnyOf, values: vec![first.value.clone()], ..Default::default() }],
+        ..Default::default()
+    };
+    let start = Instant::now();
+    let result = stats.selection_index.as_ref().context("index unavailable")?
+        .apply(&query, &Progress::default()).context("unexpected fallback")??;
+    eprintln!("indexed apply {:?}", start.elapsed());
+    let start = Instant::now();
+    let full = book.project(i, &query, &Progress::default())?;
+    eprintln!("full apply {:?}", start.elapsed());
+    assert_eq!(result.rows, full.rows);
+    assert!(result.rows.len() > first.count);
+    let start = Instant::now();
+    let index = book.preload_filter(i, &Progress::default())?;
+    eprintln!("preload {:?}, width {}, buffers {:.2} MiB", start.elapsed(), index.width(),
+        index.buffer_bytes() as f64 / 1048576.0);
+    for c in [col, 1, 10, 35] {
+        if c >= index.width() { continue; }
+        let q = Query {
+            header: Some(0), group: Some(c), stats_only: true,
+            rules: if c == col { vec![] } else { query.rules.clone() },
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let fast = book.project_indexed(i, &q, &Progress::default(), Some(&index))?;
+        eprintln!("column {} groups {:?}", c + 1, start.elapsed());
+        let reference = book.project(i, &q, &Progress::default())?;
+        assert_eq!(fast.groups.total, reference.groups.total);
+        assert!(fast.groups.items.iter().map(|g| (&g.value,g.count))
+            .eq(reference.groups.items.iter().map(|g| (&g.value,g.count))));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a local XLSX path in QINGBAN_TEST_XLSX"]
 fn large_sheet_filtered_projection() -> Result<()> {
     use qingban::office::sheet::query::{Op, Progress, Query, Rule};
     let book = open_workbook()?;
@@ -216,9 +269,11 @@ fn large_sheet_filtered_projection() -> Result<()> {
             col: 0,
             op: Op::NonEmpty,
             value: String::new(),
+            ..Default::default()
         }],
         sort: Some((1, true)),
         total: Some(3),
+        ..Default::default()
     };
     let projection = sh.project(&query, &Progress::default())?;
     let last = sh.extent().0;

@@ -198,6 +198,7 @@ pub(super) struct Flyout {
     pub id: Id,
     pub bounds: Rect,
     pub seen: bool,
+    pub block: bool,
     anchor: Location,
 }
 pub struct Popup;
@@ -205,8 +206,20 @@ impl Popup {
     pub fn is_any_open(ctx: &CanvasContext) -> bool {
         !ctx.0.route.borrow().flyouts.is_empty()
     }
+    pub fn is_open(ctx: &CanvasContext, id: Id) -> bool {
+        ctx.0.route.borrow().flyouts.iter().any(|f| f.id == id)
+    }
     pub fn close_all(ctx: &CanvasContext) {
         ctx.0.route.borrow_mut().flyouts.clear();
+        ctx.request_repaint()
+    }
+    /// Close flyouts deeper than `keep`, leaving outer panels open.
+    pub fn close_depth(ctx: &CanvasContext, keep: usize) {
+        let mut route = ctx.0.route.borrow_mut();
+        if route.flyouts.len() > keep {
+            route.flyouts.truncate(keep);
+        }
+        drop(route);
         ctx.request_repaint()
     }
     fn show(
@@ -217,8 +230,30 @@ impl Popup {
         extent: Delta,
         content: impl FnOnce(&mut Pane),
     ) {
+        Self::show_inner(
+            hit,
+            hit.id,
+            depth,
+            open,
+            position,
+            extent,
+            true,
+            true,
+            content,
+        )
+    }
+    fn show_inner(
+        hit: &Hit,
+        id: Id,
+        depth: usize,
+        open: bool,
+        position: Location,
+        extent: Delta,
+        scroll: bool,
+        block: bool,
+        content: impl FnOnce(&mut Pane),
+    ) {
         let ctx = &hit.ctx;
-        let id = hit.id;
         let anchor = {
             let mut route = ctx.0.route.borrow_mut();
             if open {
@@ -227,6 +262,7 @@ impl Popup {
                     id,
                     bounds: Rect::default(),
                     seen: true,
+                    block,
                     anchor: position,
                 });
                 ctx.request_repaint();
@@ -261,9 +297,13 @@ impl Popup {
                     .fill(Ink::WHITE)
                     .stroke(Stroke::new(1., Ink(0xd5dee0ff)))
                     .show(u, |u| {
-                        Scroller::vertical()
-                            .max_height((proposal.y - 10.).max(20.))
-                            .show(u, content);
+                        if scroll {
+                            Scroller::vertical()
+                                .max_height((proposal.y - 10.).max(20.))
+                                .show(u, content);
+                        } else {
+                            content(u);
+                        }
                     });
             },
         );
@@ -289,6 +329,28 @@ impl Hit {
             self.clicked(),
             self.rect.left_bottom() + vec2(0., 4.),
             vec2(280., 540.),
+            content,
+        )
+    }
+    /// A floating panel anchored at an explicit position. Unlike the menu
+    /// helper it does not wrap the content in an outer scroll area, so the
+    /// panel can own a virtualized list.
+    pub fn flyout_panel(
+        &self,
+        open: bool,
+        position: Location,
+        extent: Delta,
+        content: impl FnOnce(&mut Pane),
+    ) {
+        Popup::show_inner(
+            self,
+            self.id.with("value-panel"),
+            0,
+            open,
+            position,
+            extent,
+            false,
+            false,
             content,
         )
     }

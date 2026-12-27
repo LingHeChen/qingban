@@ -111,15 +111,18 @@ fn view_filter_sort_edit_and_export() -> Result<()> {
                 col: 6,
                 op: Op::Equal,
                 value: "待核对".into(),
+                ..Default::default()
             },
             Rule {
                 col: 5,
                 op: Op::Greater,
                 value: "10".into(),
+                ..Default::default()
             },
         ],
         sort: Some((5, true)),
         total: Some(5),
+        ..Default::default()
     };
     let result = sh.project(&q, &Progress::default())?;
     assert_eq!(result.rows.as_slice(), [0, 4, 6]);
@@ -417,6 +420,7 @@ fn csv_large_index_projection_and_save_to_temporary_copy() -> Result<()> {
         }],
         sort: Some((0, true)),
         total: None,
+        ..Default::default()
     };
     let started = Instant::now();
     let p = b.project(0, &q, &Progress::default())?;
@@ -516,6 +520,7 @@ fn report_header_excludes_title_and_preamble_from_filters_and_exports() -> Resul
         ],
         sort: Some((1, true)),
         total: Some(1),
+        ..Default::default()
     };
     let projected = sh.project(&q, &Progress::default())?;
     assert_eq!(projected.rows.as_slice(), [4, 7, 5]);
@@ -541,5 +546,139 @@ fn report_header_excludes_title_and_preamble_from_filters_and_exports() -> Resul
     assert_eq!(copy.sheets[0].input((1, 1)), "7");
     assert_eq!(copy.sheets[0].input((2, 1)), "5");
     assert_eq!(b.bytes()?, original.as_bytes());
+    Ok(())
+}
+
+#[test]
+fn value_set_rules_and_group_counts() -> Result<()> {
+    use qingban::office::sheet::query::*;
+    let sample = "类别,金额,编号\nA,10,001\nB,20,002\nA,30,003\n,5,004\nB,,005\na,7,006";
+    let Body::Sheet(b) = Body::read(Kind::Csv, sample.as_bytes().to_vec())? else {
+        panic!()
+    };
+    let sh = &b.sheets[0];
+    let group = Query {
+        header: Some(0),
+        rules: vec![Rule {
+            col: 0,
+            op: Op::AnyOf,
+            values: vec!["A".into()],
+            ..Default::default()
+        }],
+        group: Some(0),
+        ..Default::default()
+    };
+    let p = sh.project(&group, &Progress::default())?;
+    assert_eq!(p.rows.as_slice(), [0, 1, 3, 6]);
+    assert_eq!(p.groups.total, 6);
+    let counts: Vec<_> = p
+        .groups
+        .items
+        .iter()
+        .map(|g| (g.value.as_str(), g.count))
+        .collect();
+    assert_eq!(counts, [("A", 3), ("B", 2), ("", 1)]);
+    let excluded = Query {
+        rules: vec![Rule {
+            col: 0,
+            op: Op::NotAnyOf,
+            values: vec!["A".into()],
+            ..Default::default()
+        }],
+        ..group.clone()
+    };
+    let p = sh.project(&excluded, &Progress::default())?;
+    assert_eq!(p.rows.as_slice(), [0, 2, 4, 5]);
+    let blank = Query {
+        header: Some(0),
+        rules: vec![Rule {
+            col: 0,
+            op: Op::AnyOf,
+            values: vec![String::new()],
+            ..Default::default()
+        }],
+        group: None,
+        ..Default::default()
+    };
+    assert_eq!(
+        sh.project(&blank, &Progress::default())?.rows.as_slice(),
+        [0, 4]
+    );
+    let padded = Query {
+        header: Some(0),
+        rules: vec![Rule {
+            col: 2,
+            op: Op::AnyOf,
+            values: vec!["001".into()],
+            ..Default::default()
+        }],
+        group: None,
+        ..Default::default()
+    };
+    assert_eq!(
+        sh.project(&padded, &Progress::default())?.rows.as_slice(),
+        [0, 1]
+    );
+    let combined = Query {
+        header: Some(0),
+        rules: vec![
+            Rule {
+                col: 0,
+                op: Op::AnyOf,
+                values: vec!["B".into()],
+                ..Default::default()
+            },
+            Rule {
+                col: 1,
+                op: Op::Greater,
+                value: "15".into(),
+                ..Default::default()
+            },
+        ],
+        group: Some(0),
+        ..Default::default()
+    };
+    let p = sh.project(&combined, &Progress::default())?;
+    assert_eq!(p.rows.as_slice(), [0, 2]);
+    assert_eq!(p.groups.total, 2);
+    let counts: Vec<_> = p
+        .groups
+        .items
+        .iter()
+        .map(|g| (g.value.as_str(), g.count))
+        .collect();
+    assert_eq!(counts, [("A", 1), ("B", 1)]);
+    let snapshot = b.preload_filter(0, &Progress::default())?;
+    assert_eq!(snapshot.width(), 3);
+    let cancelled = Progress::default();
+    cancelled.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(b.preload_filter(0, &cancelled).is_err());
+    for q in [group, excluded, blank, padded, combined] {
+        let mut apply = Query { group: None, ..q };
+        let stats = Query {
+            group: Some(apply.rules[0].col),
+            stats_only: true,
+            ..apply.clone()
+        };
+        let progress = Progress::default();
+        let fast = b.project_indexed(0, &stats, &progress, Some(&snapshot))?;
+        let full = sh.project(&stats, &progress)?;
+        assert_eq!(fast.groups.total, full.groups.total);
+        assert!(fast.groups.items.iter().map(|g| (&g.value, g.count))
+            .eq(full.groups.items.iter().map(|g| (&g.value, g.count))));
+        let index = sh.project(&stats, &progress)?.selection_index.unwrap();
+        for selection in [apply.rules[0].values.clone(), vec![]] {
+            apply.rules[0].values = selection;
+            let indexed = index.apply(&apply, &progress).unwrap()?;
+            assert_eq!(indexed.rows, sh.project(&apply, &progress)?.rows);
+        }
+        apply.sort = Some((0, false));
+        assert_eq!(b.project_indexed(0, &apply, &progress, Some(&snapshot))?.rows,
+            sh.project(&apply, &progress)?.rows);
+        assert!(index.apply(&apply, &progress).is_none());
+        apply.sort = None;
+        apply.header = None;
+        assert!(index.apply(&apply, &progress).is_none());
+    }
     Ok(())
 }

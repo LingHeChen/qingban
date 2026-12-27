@@ -46,6 +46,7 @@ pub enum Key {
     ArrowLeft,
     ArrowDown,
     F2,
+    F4,
     F5,
     #[cfg(test)]
     F16,
@@ -111,6 +112,7 @@ impl Key {
             "8" => Num8,
             "9" => Num9,
             "F2" => F2,
+            "F4" => F4,
             "F5" => F5,
             "-" | "MINUS" => Minus,
             "+" | "PLUS" => Plus,

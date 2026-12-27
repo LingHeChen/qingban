@@ -51,6 +51,29 @@ fn every_kind_can_be_created_by_luau_saved_and_read_by_the_engine() {
 }
 
 #[test]
+fn title_bar_drag_gap_fills_the_row_on_home_and_in_documents() {
+    fn has_drag_gap(row: &Node) -> bool {
+        row.children.iter().any(|child| {
+            if child.style.drag && child.style.grow {
+                assert!(row.style.height.is_some_and(|height| height > 0.));
+                assert_eq!(child.style.height, row.style.height);
+                assert!(child.id.is_empty() && child.children.is_empty());
+                true
+            } else {
+                has_drag_gap(child)
+            }
+        })
+    }
+    let mut h = Harness::new();
+    for size in [vec2(830., 555.), vec2(1180., 790.)] {
+        h.size = size;
+        assert!(has_drag_gap(&h.shell().1));
+    }
+    h.run(Command::Example(Kind::Sheet));
+    assert!(has_drag_gap(part(&h.shell().1, "documents")));
+}
+
+#[test]
 fn luau_reuses_unmodified_chrome_but_rebinds_current_actions() {
     let mut h = Harness::new();
     h.run(Command::Example(Kind::Sheet));
@@ -561,6 +584,42 @@ fn native_drop_after_typing_keeps_text_in_the_original_tab() {
     h.activate("tab.1");
     assert_eq!(h.word().lines[0].text, "第一个文件");
     assert!(h.tab().dirty());
+}
+
+#[test]
+fn selection_statistics_copy_only_numbers() {
+    let mut h = Harness::new();
+    h.run(Command::New(Kind::Sheet));
+    h.frame(vec![Event::Paste("6000\n168\n文字\n\n0".into())]);
+    h.app.tabs[0].view.grid.select_addresses("A1:A5").unwrap();
+    h.idle();
+    let root = h.shell().1;
+    for (id, label, value) in [
+        ("selected", "选中", "5"),
+        ("count", "数值", "3"),
+        ("sum", "SUM=", "6168"),
+        ("avg", "AVG=", "2056"),
+    ] {
+        let key = format!("status.{id}");
+        let item = root.find(&key).unwrap();
+        assert!(item.label().contains(label));
+        assert!(item.label().contains(value));
+        h.activate(&key);
+        assert_eq!(h.copied.as_deref(), Some(value));
+    }
+    h.app.tabs[0].view.grid.select_addresses("A3:A4").unwrap();
+    h.idle();
+    assert!(
+        h.shell()
+            .1
+            .find("status.avg")
+            .unwrap()
+            .label()
+            .contains('—')
+    );
+    h.app.tabs[0].view.grid.select_addresses("A1").unwrap();
+    h.idle();
+    assert!(h.shell().1.find("status.sum").is_none());
 }
 
 #[test]

@@ -18,6 +18,10 @@ use std::{
 
 pub(super) const THRESHOLD: u64 = 6 * 1024 * 1024;
 const BATCH: usize = 256 * 1024;
+// Only immutable file inputs live here. NaN skips a blank/text input;
+// infinity delegates formulas, errors and non-finite values to Calc::read.
+const STRIPE: usize = 4096;
+type Numbers = Arc<[[f64; 4]]>;
 const MAX_ROW: u64 = 16 * 1024 * 1024;
 pub(super) struct Decoded {
     cells: Vec<(usize, Cell)>,
@@ -74,6 +78,7 @@ impl Decoded {
 struct Cache {
     rows: HashMap<usize, Arc<Decoded>>,
     order: VecDeque<usize>,
+    visible: std::collections::HashSet<usize>,
     bytes: usize,
 }
 impl Cache {
@@ -82,6 +87,17 @@ impl Cache {
             return;
         }
         while self.rows.len() >= 512 || self.bytes + decoded.bytes > 8 * 1024 * 1024 {
+            // Give viewport rows priority, not an exemption from the byte cap.
+            for _ in 0..self.order.len() {
+                if !self
+                    .order
+                    .front()
+                    .is_some_and(|id| self.visible.contains(id))
+                {
+                    break;
+                }
+                self.order.rotate_left(1);
+            }
             let Some(id) = self.order.pop_front() else {
                 break;
             };
@@ -108,6 +124,7 @@ pub(super) struct Paged {
     position: AtomicUsize,
     last_col: AtomicUsize,
     cache: Mutex<Cache>,
+    numbers: Mutex<VecDeque<(Coord, Numbers)>>,
 }
 
 impl Paged {
@@ -135,6 +152,7 @@ impl Paged {
                 position: AtomicUsize::default(),
                 last_col: AtomicUsize::default(),
                 cache: Mutex::default(),
+                numbers: Mutex::default(),
             },
             header,
         ))
@@ -207,6 +225,12 @@ impl Paged {
         let rows = self.rows.read().ok()?;
         let i = rows.binary_search_by_key(&(r as u32), |x| x.number).ok()?;
         Some(rows[i])
+    }
+    pub(super) fn prioritize(&self, rows: impl Iterator<Item = usize>) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.visible.clear();
+            cache.visible.extend(rows.take(256));
+        }
     }
     pub(super) fn ready(&self, row: usize) -> bool {
         if self.position() <= row && self.tail.get().is_none() {
@@ -311,22 +335,98 @@ impl Paged {
         &self,
         stop: &AtomicBool,
         keep: impl Fn(usize) -> bool,
+        visit: impl FnMut(Coord, &Cell) -> bool,
+    ) -> Result<bool> {
+        self.visit_range(0..ROWS, stop, keep, visit)
+    }
+    pub(super) fn column_numbers(
+        &self,
+        rows: Range<usize>,
+        col: usize,
+        stop: &AtomicBool,
+    ) -> Result<Vec<f64>> {
+        let mut out = Vec::with_capacity(rows.len());
+        let left = col / 4 * 4;
+        for top in (rows.start / STRIPE * STRIPE..rows.end).step_by(STRIPE) {
+            ensure!(!stop.load(Relaxed), "已取消");
+            let key = (top, left);
+            let cached = self
+                .numbers
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.clone());
+            let block = if let Some(block) = cached {
+                block
+            } else {
+                let end = (top + STRIPE).min(ROWS);
+                self.ensure(end - 1, stop)?;
+                let mut values = vec![[f64::NAN; 4]; end - top];
+                let done = self.visit_range(
+                    top..end,
+                    stop,
+                    |c| (left..left + 4).contains(&c),
+                    |(r, c), cell| {
+                        if !cell.literal && !cell.input.is_empty() {
+                            values[r - top][c - left] = cell
+                                .input
+                                .parse::<f64>()
+                                .ok()
+                                .filter(|n| n.is_finite())
+                                .unwrap_or(f64::INFINITY);
+                        }
+                        true
+                    },
+                )?;
+                ensure!(done && !stop.load(Relaxed), "已取消");
+                let block = Numbers::from(values);
+                let mut cache = self.numbers.lock().unwrap();
+                // 64 stripes of four 4096-value columns: 8 MiB per paged sheet.
+                if cache.len() == 64 {
+                    cache.pop_front();
+                }
+                cache.push_back((key, block.clone()));
+                block
+            };
+            let slice = &block[rows.start.saturating_sub(top)..(rows.end - top).min(block.len())];
+            out.extend(slice.iter().map(|line| line[col - left]));
+        }
+        Ok(out)
+    }
+    fn visit_range(
+        &self,
+        range: Range<usize>,
+        stop: &AtomicBool,
+        keep: impl Fn(usize) -> bool,
         mut visit: impl FnMut(Coord, &Cell) -> bool,
     ) -> Result<bool> {
-        let mut i = 0;
+        let mut i = self
+            .rows
+            .read()
+            .unwrap()
+            .partition_point(|e| (e.number as usize) < range.start);
         let mut block = Vec::with_capacity(BATCH);
         loop {
             if stop.load(Relaxed) {
                 return Ok(false);
             }
-            if self.rows.read().unwrap().len() <= i && self.tail.get().is_none() {
+            if self.rows.read().unwrap().len() <= i
+                && self.tail.get().is_none()
+                && (range.end == ROWS || self.position() < range.end)
+            {
                 self.ensure((self.position() + 127).min(ROWS), stop)?;
             }
             let entries = {
                 let rows = self.rows.read().unwrap();
                 let Some(first) = rows.get(i) else { break };
+                if first.number as usize >= range.end {
+                    break;
+                }
                 let limit = first.start.saturating_add(BATCH as u32);
-                let n = rows[i..].partition_point(|e| e.end <= limit).max(1);
+                let n = rows[i..]
+                    .partition_point(|e| e.end <= limit && (e.number as usize) < range.end)
+                    .max(1);
                 rows[i..i + n].to_vec()
             };
             let n = entries.len();

@@ -44,7 +44,7 @@ impl Calc<'_> {
             _ => Err(Unsupported),
         }
     }
-    fn reference(&self, i: usize, expr: &Expr) -> Result<Area, CalcError> {
+    fn reference(&mut self, i: usize, expr: &Expr) -> Result<Area, CalcError> {
         let Expr::Reference(r) = expr else {
             return Err(Unsupported);
         };
@@ -54,8 +54,48 @@ impl Calc<'_> {
         let mut stats = Stats::default();
         for arg in args {
             if let Expr::Reference(r) = arg {
-                let a = self.area(i, r)?;
+                let a = self.resolve_area(i, r)?;
+                if self.viewport && a.len() > self.budget {
+                    return Err(Pending);
+                }
+                // Whole-column aggregates depend on future entries below today's extent.
+                if r.whole
+                    && a.sheet == 0
+                    && let Some(trace) = &mut self.trace
+                {
+                    for col in a.left..a.left + a.cols {
+                        trace.current.add(col, 0, super::super::sheet::ROWS - 1);
+                    }
+                }
+                let numbers = if !self.viewport
+                    && a.cols == 1
+                    && (4096..=self.budget).contains(&a.rows)
+                    && self.get(a.sheet).paged()
+                {
+                    self.cancel.and_then(|stop| {
+                        self.get(a.sheet)
+                            .aggregate_column(a.top..a.top + a.rows, a.left, stop)
+                    })
+                } else {
+                    None
+                };
+                if numbers.is_some()
+                    && !r.whole
+                    && a.sheet == 0
+                    && let Some(trace) = &mut self.trace
+                {
+                    trace.current.add(a.left, a.top, a.top + a.rows - 1);
+                }
                 for n in 0..a.len() {
+                    if let Some(values) = &numbers
+                        && !values[n].is_infinite()
+                    {
+                        self.spend()?;
+                        if values[n].is_finite() {
+                            stats.add(values[n]);
+                        }
+                        continue;
+                    }
                     match self.read(a.sheet, a.pos(n)) {
                         Ok(Scalar::Number(v)) => stats.add(v),
                         Ok(_) => (),
