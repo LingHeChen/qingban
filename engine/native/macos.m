@@ -454,11 +454,20 @@ void qb_picture(const uint8_t *data,size_t len,const float *rc){
         [im drawInRect:NSMakeRect(rc[0],rc[1],rc[2],rc[3]) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1. respectFlipped:YES hints:nil];
     }
 }
+// Word resolves optional faces on document workers too. Instantiating an
+// NSFont for a missing face can trigger font activation and wait for AppKit.
+// Query Core Text's local inventory without trying to activate a face.
+int qb_font_available(const char *name) {
+    @autoreleasepool {
+        NSString *requested = str(name);
+        NSArray *names = CFBridgingRelease(CTFontManagerCopyAvailablePostScriptNames());
+        if ([names containsObject:requested]) return 1;
+        NSArray *families = CFBridgingRelease(CTFontManagerCopyAvailableFontFamilyNames());
+        return [families containsObject:requested];
+    }
+}
 // Keep measurement and PDF drawing on the same face. CoreText performs
 // glyph fallback for text outside a family's character set.
-int qb_font_available(const char *name) {
-    @autoreleasepool { return [NSFont fontWithName:str(name) size:12] != nil; }
-}
 static NSFont *qbFont(const char *family, CGFloat size, int flags) {
     if (family) {
         // Matching a family-only descriptor can return nil on a later call,
