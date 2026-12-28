@@ -731,15 +731,22 @@ fn blank_page_click_and_table_input() {
     t.key(Key::Z, Modifiers::COMMAND);
     t.text("重写");
     assert_eq!(t.word().lines[1].text, "重写");
+    // The paragraphs before the table wrap differently with platform fonts.
+    t.size.y = 1300.;
     t.run(Command::Example(Kind::Word));
-    t.click(337., 640.);
+    t.click_label("环节");
+    let cell = t.tab().view.index;
+    assert_eq!(t.word().lines[cell].text, "环节");
     t.text("修订");
-    assert!(
-        t.word()
-            .lines
-            .iter()
-            .any(|p| p.cell.is_some() && p.text.contains("修订"))
-    );
+    let edited = &t.word().lines[cell];
+    assert!(edited.cell.is_some() && edited.text.contains("修订"));
+    assert_eq!(edited.text.replace("修订", ""), "环节");
+    let Body::Word(reopened) = Body::read(Kind::Word, t.tab().body.bytes().unwrap()).unwrap()
+    else {
+        unreachable!()
+    };
+    assert!(reopened.lines[cell].cell.is_some());
+    assert_eq!(reopened.lines[cell].text, edited.text);
 }
 #[test]
 fn external_change_prevents_overwrite() {

@@ -6,9 +6,6 @@ use std::ops::Range;
 
 fn order(api: &Api, page: Ptr, text: Ptr, raw: &str) -> Option<Ordered> {
     unsafe {
-        if (api.FPDFPage_GetRotation)(page) != 0 {
-            return None;
-        }
         let height = f64::from((api.FPDF_GetPageHeightF)(page));
         reading_order::reorder(raw, |offset| {
             let i = (api.FPDFText_GetCharIndexFromTextIndex)(text, offset);
@@ -48,7 +45,7 @@ impl Project<'_> {
 impl Page {
     pub(crate) fn comparison_text(&self) -> Result<String> {
         ensure!(self.copyable(), "此 PDF 不允许提取文字");
-        self.with_text(|api, page, text, raw| {
+        self.with_text(|api, page, text, raw, _| {
             order(api, page, text, raw).map_or_else(|| raw.to_owned(), |s| s.text)
         })
     }
@@ -57,7 +54,7 @@ impl Page {
         ensure!(self.copyable(), "此 PDF 不允许提取文字");
         // size() may take the same PDFium lock as with_text().
         let size = self.size().map(|v| (v * 16.).round() as i32);
-        self.with_text(|api, page, text, raw| unsafe {
+        self.with_text(|api, page, text, raw, turns| unsafe {
             let n = raw.encode_utf16().count();
             ensure!(
                 n <= crate::pdf_edit::MAX_SELECTION_UNITS,
@@ -67,10 +64,8 @@ impl Page {
                 api,
                 page,
                 size,
-                turns: self.turns,
+                turns,
             };
-            let rotation = (api.FPDFPage_GetRotation)(page);
-            ensure!((0..4).contains(&rotation), "无法定位本页文字");
             let mut rects = vec![[0.; 4]; n];
             for (offset, rect) in rects.iter_mut().enumerate() {
                 let i = (api.FPDFText_GetCharIndexFromTextIndex)(text, offset as i32);
@@ -82,12 +77,12 @@ impl Page {
                     *rect = value;
                 }
             }
-            Ok((raw.to_owned(), rects, (rotation + self.turns) % 4))
+            Ok((raw.to_owned(), rects, turns))
         })?
     }
     pub(crate) fn comparison_rects(&self, range: Range<usize>) -> Vec<[f32; 4]> {
         let size = self.size().map(|v| (v * 16.).round() as i32);
-        self.with_text(|api, page, text, raw| unsafe {
+        self.with_text(|api, page, text, raw, turns| unsafe {
             let ranges = match order(api, page, text, raw) {
                 Some(s) => s.native_ranges(range),
                 None => vec![range],
@@ -96,7 +91,7 @@ impl Page {
                 api,
                 page,
                 size,
-                turns: self.turns,
+                turns,
             };
             let mut output = Vec::new();
             for r in ranges.into_iter().take(64) {

@@ -4,7 +4,11 @@ use super::{
     pdfium::{self, Api, Handle, Ptr},
 };
 use anyhow::{Result, ensure};
-use std::{cell::OnceCell, ptr, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell},
+    ptr,
+    rc::Rc,
+};
 
 #[derive(Clone)]
 pub struct Note {
@@ -17,6 +21,9 @@ pub struct Note {
 pub(crate) struct Source {
     // FPDF_LoadMemDocument64 borrows the input until CloseDocument.
     doc: Ptr,
+    // Lazily opened over the same bytes for pages with a saved /Rotate.
+    // Never change the page dictionaries used for display, import or save.
+    text_doc: Cell<Option<Ptr>>,
     data: Vec<u8>,
     pub(crate) count: usize,
     pub(crate) len: usize,
@@ -28,7 +35,12 @@ pub(crate) struct Source {
 impl Drop for Source {
     fn drop(&mut self) {
         if let Ok(api) = pdfium::lock() {
-            unsafe { (api.FPDF_CloseDocument)(self.doc) }
+            unsafe {
+                if let Some(doc) = self.text_doc.take() {
+                    (api.FPDF_CloseDocument)(doc);
+                }
+                (api.FPDF_CloseDocument)(self.doc);
+            }
         }
     }
 }
@@ -69,6 +81,7 @@ impl Pdf {
         let editable = !encrypted && !crate::pdf_edit::signed_or_unreadable(&data);
         let src = Rc::new(Source {
             doc,
+            text_doc: Cell::new(None),
             form_hint,
             len: data.len(),
             data,
@@ -201,14 +214,32 @@ impl Page {
             return "";
         }
         self.text.get_or_init(|| {
-            self.with_text(|_, _, _, raw| raw.replace("\r\n", "\n"))
+            self.with_text(|_, _, _, raw, _| raw.replace("\r\n", "\n"))
                 .unwrap_or_default()
         })
     }
-    fn with_text<T>(&self, read: impl FnOnce(&Api, Ptr, Ptr, &str) -> T) -> Result<T> {
+    fn with_text<T>(&self, read: impl FnOnce(&Api, Ptr, Ptr, &str, i32) -> T) -> Result<T> {
         let api = pdfium::lock()?;
-        let page = api.page(self.src.doc, self.index)?;
+        let mut page = api.page(self.src.doc, self.index)?;
         unsafe {
+            // PDFium uses /Rotate when ordering lines. Extract in the original
+            // orientation so saving a rotated page cannot reverse its text.
+            // Apply both the saved rotation and pending turns when projecting.
+            let rotation = (api.FPDFPage_GetRotation)(page.0);
+            ensure!((0..4).contains(&rotation), "无法定位本页文字");
+            if rotation != 0 {
+                let doc = match self.src.text_doc.get() {
+                    Some(doc) => doc,
+                    None => {
+                        let doc = api.open(&self.src.data)?;
+                        self.src.text_doc.set(Some(doc));
+                        doc
+                    }
+                };
+                page = api.page(doc, self.index)?;
+                (api.FPDFPage_SetRotation)(page.0, 0);
+                ensure!((api.FPDFPage_GetRotation)(page.0) == 0, "无法校正文字方向");
+            }
             let text = Handle::new((api.FPDFText_LoadPage)(page.0), api.FPDFText_ClosePage)?;
             let count = (api.FPDFText_CountChars)(text.0);
             ensure!((0..=8_000_000).contains(&count), "单页文字过多");
@@ -217,7 +248,13 @@ impl Page {
             ensure!(used >= 0 && used as usize <= out.len(), "无法提取 PDF 文本");
             let raw = String::from_utf16_lossy(&out[..used as usize]);
             let raw = raw.trim_end_matches('\0');
-            Ok(read(&api, page.0, text.0, raw))
+            Ok(read(
+                &api,
+                page.0,
+                text.0,
+                raw,
+                (rotation + self.turns).rem_euclid(4),
+            ))
         }
     }
     pub fn existing_notes(&self) -> &[String] {
