@@ -21,7 +21,7 @@ pub struct Note {
 pub(crate) struct Source {
     // FPDF_LoadMemDocument64 borrows the input until CloseDocument.
     doc: Ptr,
-    // Lazily opened over the same bytes for pages with a saved /Rotate.
+    // Lazily opened over the same bytes if text and display orientations differ.
     // Never change the page dictionaries used for display, import or save.
     text_doc: Cell<Option<Ptr>>,
     data: Vec<u8>,
@@ -222,12 +222,14 @@ impl Page {
         let api = pdfium::lock()?;
         let mut page = api.page(self.src.doc, self.index)?;
         unsafe {
-            // PDFium uses /Rotate when ordering lines. Extract in the original
-            // orientation so saving a rotated page cannot reverse its text.
-            // Apply both the saved rotation and pending turns when projecting.
+            // Order text by the direction of the glyphs, then project the
+            // results back to the saved orientation plus any pending turns.
             let rotation = (api.FPDFPage_GetRotation)(page.0);
             ensure!((0..4).contains(&rotation), "无法定位本页文字");
-            if rotation != 0 {
+            let (mut text, mut count) = api.text_page(page.0)?;
+            let reading = api.reading_rotation(text.0, count);
+            if rotation != reading {
+                drop(text);
                 let doc = match self.src.text_doc.get() {
                     Some(doc) => doc,
                     None => {
@@ -237,12 +239,13 @@ impl Page {
                     }
                 };
                 page = api.page(doc, self.index)?;
-                (api.FPDFPage_SetRotation)(page.0, 0);
-                ensure!((api.FPDFPage_GetRotation)(page.0) == 0, "无法校正文字方向");
+                (api.FPDFPage_SetRotation)(page.0, reading);
+                ensure!(
+                    (api.FPDFPage_GetRotation)(page.0) == reading,
+                    "无法校正文字方向"
+                );
+                (text, count) = api.text_page(page.0)?;
             }
-            let text = Handle::new((api.FPDFText_LoadPage)(page.0), api.FPDFText_ClosePage)?;
-            let count = (api.FPDFText_CountChars)(text.0);
-            ensure!((0..=8_000_000).contains(&count), "单页文字过多");
             let mut out = vec![0u16; count as usize * 2 + 2];
             let used = (api.FPDFText_GetText)(text.0, 0, count, out.as_mut_ptr());
             ensure!(used >= 0 && used as usize <= out.len(), "无法提取 PDF 文本");
@@ -253,7 +256,7 @@ impl Page {
                 page.0,
                 text.0,
                 raw,
-                (rotation + self.turns).rem_euclid(4),
+                (rotation + self.turns - reading).rem_euclid(4),
             ))
         }
     }

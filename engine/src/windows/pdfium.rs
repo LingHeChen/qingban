@@ -68,6 +68,8 @@ api! {
     fn FPDFText_LoadPage(Ptr) -> Ptr;
     fn FPDFText_ClosePage(Ptr);
     fn FPDFText_CountChars(Ptr) -> i32;
+    fn FPDFText_IsGenerated(Ptr,i32) -> i32;
+    fn FPDFText_GetCharAngle(Ptr,i32) -> f32;
     fn FPDFText_GetText(Ptr,i32,i32,*mut u16) -> i32;
     fn FPDFText_GetCharIndexFromTextIndex(Ptr,i32) -> i32;
     fn FPDFText_GetCharOrigin(Ptr,i32,*mut f64,*mut f64) -> i32;
@@ -125,6 +127,41 @@ impl Drop for Handle {
     }
 }
 impl Api {
+    pub(super) fn text_page(&self, page: Ptr) -> Result<(Handle, i32)> {
+        let text = Handle::new(
+            unsafe { (self.FPDFText_LoadPage)(page) },
+            self.FPDFText_ClosePage,
+        )?;
+        let count = unsafe { (self.FPDFText_CountChars)(text.0) };
+        ensure!((0..=8_000_000).contains(&count), "单页文字过多");
+        Ok((text, count))
+    }
+
+    // PDFium reports the glyph angle independently of the page's /Rotate.
+    // Keep sideways runs (including headers and page numbers) together when
+    // they are the main writing direction. Ignore synthesized line breaks and
+    // diagonal watermarks. Bound the work while holding the shared PDFium lock.
+    pub(super) fn reading_rotation(&self, text: Ptr, count: i32) -> i32 {
+        let mut votes = [0u32; 4];
+        for i in (0..count).step_by((count as usize).div_ceil(2048).max(1)) {
+            if unsafe { (self.FPDFText_IsGenerated)(text, i) } != 0 {
+                continue;
+            }
+            let angle = unsafe { (self.FPDFText_GetCharAngle)(text, i) };
+            let turns = -angle / std::f32::consts::FRAC_PI_2;
+            if (turns - turns.round()).abs() < 0.02 {
+                votes[(turns.round() as i32).rem_euclid(4) as usize] += 1;
+            }
+        }
+        let mut best = 0;
+        for i in 1..4 {
+            if votes[i] > votes[best] {
+                best = i;
+            }
+        }
+        best as i32
+    }
+
     pub(super) fn page(&self, doc: Ptr, index: i32) -> Result<Handle> {
         Handle::new(
             unsafe { (self.FPDF_LoadPage)(doc, index) },

@@ -6,6 +6,9 @@ use std::ops::Range;
 
 fn order(api: &Api, page: Ptr, text: Ptr, raw: &str) -> Option<Ordered> {
     unsafe {
+        if (api.FPDFPage_GetRotation)(page) != 0 {
+            return None;
+        }
         let height = f64::from((api.FPDF_GetPageHeightF)(page));
         reading_order::reorder(raw, |offset| {
             let i = (api.FPDFText_GetCharIndexFromTextIndex)(text, offset);
