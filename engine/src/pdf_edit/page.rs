@@ -38,7 +38,7 @@ pub struct Space {
     pub rotation: i32,
 }
 
-fn box_of(doc: &Document, value: &Object) -> Result<[f32; 4]> {
+pub(super) fn box_of(doc: &Document, value: &Object) -> Result<[f32; 4]> {
     let raw = doc.dereference(value)?.1.as_array()?;
     ensure!(raw.len() == 4, "PDF 页面范围无效");
     let mut values = [0.; 4];

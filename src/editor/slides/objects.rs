@@ -2,40 +2,76 @@
 //! small drags and animated repaints cannot accumulate rounding errors.
 use super::*;
 use std::collections::BTreeSet;
+mod table;
 
 #[derive(Default)]
 pub(in crate::editor) struct Tools {
+    pub(super) pages: pages::Selection,
+    pub(super) sorter: sorter::State,
+    pub(super) child: Vec<usize>,
+    pub(super) focus_child: bool,
+    pub(super) reveal_find: bool,
+    pub(super) crop_origin: Option<([f32; 4], u64)>,
+    pub(super) brush: Option<text_tools::FormatBrush>,
     others: BTreeSet<usize>,
     drag: Option<Drag>,
+    intent: Option<DragIntent>,
+    drag_anchor: Option<Delta>,
+    table_drag: Option<table::Gesture>,
     turn: Option<u64>,
     cancelled_marquee: bool,
     pub(super) no_snap: bool,
     pub(super) preserve_aspect: bool,
 }
+#[derive(Clone, Copy, PartialEq)]
+enum DragIntent {
+    Copy(usize),
+    Cancelled,
+}
 struct Drag {
     boxes: Vec<(usize, Rect)>,
     bounds: Rect,
     delta: Delta,
-    group: u64,
-    guides: [Option<f32>; 2],
+    target: Rect,
+    moving: bool,
+    guides: [Option<guides::Guide>; 2],
+    targets: guides::Targets,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Action {
+    Clipboard(bool),
     Duplicate,
     Delete,
+    Group,
+    Ungroup,
     Front,
     Back,
     Raise,
     Lower,
+    Move(usize),
+    Pane,
+    Hyperlink,
+    Hide,
+    Lock,
     Align(usize),
     Distribute(bool),
     Nudge(i8, i8),
 }
 impl Tools {
     pub(in crate::editor) fn clear(&mut self) {
+        self.pages = Default::default();
+        self.sorter.cancel_name();
+        self.child.clear();
+        self.focus_child = false;
+        self.reveal_find = false;
+        self.crop_origin = None;
+        self.brush = None;
         self.others.clear();
         self.drag = None;
+        self.intent = None;
+        self.drag_anchor = None;
+        self.table_drag = None;
         self.turn = None;
         self.cancelled_marquee = false;
     }
@@ -44,6 +80,44 @@ impl Tools {
     }
     pub(super) fn selected_count(&self) -> usize {
         self.others.len() + 1
+    }
+    pub(super) fn copy_count(&self) -> Option<usize> {
+        let DragIntent::Copy(_) = self.intent? else {
+            return None;
+        };
+        Some(self.drag.as_ref()?.boxes.len())
+    }
+    fn preview_drag(&self) -> Option<&Drag> {
+        self.drag.as_ref().filter(|_| self.intent.is_none())
+    }
+    /// The active canvas previews the same transform as mouse-up. Do not
+    /// mutate the document, thumbnails or undo history on every pointer tick.
+    pub(super) fn preview(&self, j: usize, page: Rect, zoom: f32) -> Option<Rect> {
+        let drag = self.preview_drag()?;
+        let i = drag.boxes.binary_search_by_key(&j, |&(id, _)| id).ok()?;
+        let r = drag.project(drag.boxes[i].1);
+        Some(Rect::from_min_size(
+            page.min + r.min.to_vec2() * zoom,
+            r.size() * zoom,
+        ))
+    }
+    pub(super) fn cancel_drag(&mut self) -> bool {
+        if self.intent.is_some() || self.drag.is_some() {
+            // Keep capture until release. Otherwise the same press could
+            // become a move of the original after the user pressed Escape.
+            self.intent = Some(DragIntent::Cancelled);
+            self.drag = None;
+            return true;
+        }
+        if matches!(
+            self.table_drag,
+            Some(table::Gesture::Resize(_) | table::Gesture::Select(_))
+        ) {
+            self.table_drag = Some(table::Gesture::Cancelled);
+            true
+        } else {
+            false
+        }
     }
 }
 pub(super) fn selectable(obj: &Object) -> bool {
@@ -61,12 +135,15 @@ pub(super) fn select(v: &mut View, j: Option<usize>) {
     v.editing = false;
     v.focus = None;
 }
-fn set(v: &mut View, indices: Vec<usize>) {
+pub(super) fn set(v: &mut View, indices: Vec<usize>) {
     select(v, None);
     v.objects.others.extend(indices);
     v.selection = v.objects.others.pop_last();
 }
 pub(super) fn toggle(v: &mut View, j: usize) {
+    v.objects.pages = Default::default();
+    v.objects.child.clear();
+    v.objects.focus_child = false;
     if v.selection == Some(j) {
         v.selection = v.objects.others.pop_last();
     } else if !v.objects.others.remove(&j) {
@@ -76,7 +153,7 @@ pub(super) fn toggle(v: &mut View, j: usize) {
     v.editing = false;
     v.focus = None;
 }
-fn indices(v: &View, slide: &Slide) -> Vec<usize> {
+pub(super) fn indices(v: &View, slide: &Slide) -> Vec<usize> {
     let mut list = vec![];
     if let Some(j) = v.selection {
         list.extend(
@@ -110,6 +187,44 @@ fn boxes(slide: &Slide, ids: &[usize]) -> Option<Rect> {
 
 // Keep the previous selection intact until release. Updating it mid-drag
 // could open a media strip and change the zoom under the pointer.
+/// Keep the press in slide units. A trackpad pan or automatic edge scroll
+/// changes the page origin while the pointer can remain perfectly still.
+fn drag_points(v: &mut View, hit: &Hit, page: Rect) -> Option<(Location, Location, Delta)> {
+    let area = hit.drag_rect()?;
+    let pointer = hit.interact_pointer_pos()?;
+    let press = area.center() + (area.center() - pointer);
+    let start = v
+        .objects
+        .drag_anchor
+        .get_or_insert_with(|| (press - page.min) / v.zoom);
+    // Choose the edge using screen motion. Once the origin has scrolled out
+    // of view, slide-space movement can still be positive at the left edge.
+    Some((page.min + *start * v.zoom, pointer, pointer - press))
+}
+
+/// Ask the enclosing scroller for at most one small step on a moving axis.
+/// It schedules the next frame only if the viewport actually moved.
+fn follow_pointer(ui: &Pane, pointer: Location, delta: Delta) {
+    let r = ui.clip_rect();
+    if r.width() <= 36. || r.height() <= 36. || !ui.input(|i| i.pointer.primary_down()) {
+        return;
+    }
+    let axis = |p: f32, d: f32, lo: f32, hi: f32| {
+        if d < -1. && p < lo + 18. || d > 1. && p > hi - 18. {
+            p.clamp(lo, hi)
+        } else {
+            (lo + hi) * 0.5
+        }
+    };
+    let p = pos2(
+        axis(pointer.x, delta.x, r.left(), r.right()),
+        axis(pointer.y, delta.y, r.top(), r.bottom()),
+    );
+    if p != r.center() {
+        ui.scroll_to_rect(Rect::from_center_size(p, Delta::splat(36.)), None);
+    }
+}
+
 pub(super) fn marquee(
     ui: &Pane,
     bg: &Hit,
@@ -118,7 +233,7 @@ pub(super) fn marquee(
     v: &mut View,
     cancel: bool,
 ) -> bool {
-    let Some(area) = bg.drag_rect() else {
+    let Some((press, pointer, motion)) = drag_points(v, bg, page) else {
         v.objects.cancelled_marquee = false;
         return false;
     };
@@ -126,6 +241,11 @@ pub(super) fn marquee(
     if v.objects.cancelled_marquee {
         return true;
     }
+    follow_pointer(ui, pointer, motion);
+    let area = Rect::from_min_max(
+        pos2(press.x.min(pointer.x), press.y.min(pointer.y)),
+        pos2(press.x.max(pointer.x), press.y.max(pointer.y)),
+    );
     let adding = ui.input(|i| i.modifiers.shift || i.modifiers.command);
     let mut ids = Vec::new();
     let color = rgb(0x177dd2);
@@ -163,6 +283,11 @@ fn order(s: &mut Slide, v: &mut View, ids: &[usize], cmd: Action) -> bool {
     let chosen = |j: &usize| ids.binary_search(j).is_ok();
     match cmd {
         Action::Front | Action::Back => order.sort_by_key(|j| chosen(j) == (cmd == Action::Front)),
+        Action::Move(slot) => {
+            let target = slot.min(order.len()) - ids.partition_point(|&id| id < slot);
+            order.retain(|j| !chosen(j));
+            order.splice(target..target, ids.iter().copied());
+        }
         Action::Raise => {
             for j in (0..order.len() - 1).rev() {
                 if chosen(&order[j]) && !chosen(&order[j + 1]) {
@@ -199,8 +324,11 @@ fn order(s: &mut Slide, v: &mut View, ids: &[usize], cmd: Action) -> bool {
     true
 }
 
-pub(super) fn apply(d: &mut Deck, v: &mut View, cmd: Action) {
+pub(super) fn apply(ctx: &CanvasContext, d: &mut Deck, v: &mut View, cmd: Action) {
     use Action::*;
+    if cmd == Hyperlink {
+        return links::open(v, d);
+    }
     let slide = &mut d.slides[v.index];
     let mut ids = indices(v, slide);
     let Some(group) = boxes(slide, &ids) else {
@@ -208,6 +336,51 @@ pub(super) fn apply(d: &mut Deck, v: &mut View, cmd: Action) {
     };
     let mut changed = false;
     match cmd {
+        Clipboard(cut) => return clipboard::copy(ctx, d, v, cut),
+        Pane => inspector::open_layers(v),
+        Hyperlink => unreachable!(),
+        Lock => {
+            if !ids.iter().all(|&j| slide.shapes[j].can_lock_object()) {
+                v.message("所选对象含媒体、页脚或受保护内容，无法一起锁定");
+                return;
+            }
+            let count = ids.len();
+            for j in ids {
+                changed |= slide.shapes[j].set_object_locked(true);
+            }
+            select(v, None);
+            inspector::open_layers(v);
+            v.message(format!("已锁定 {count} 个对象，可在选择窗格解锁"));
+        }
+        Hide => {
+            if !ids.iter().all(|&j| slide.shapes[j].can_edit_metadata()) {
+                v.message("所选对象含媒体或受保护内容，无法一起隐藏");
+                return;
+            }
+            for j in ids {
+                changed |= slide.shapes[j].set_object_hidden(true);
+            }
+            select(v, None);
+            inspector::open_layers(v);
+        }
+        Group | Ungroup => {
+            let selection = if cmd == Group {
+                slide.group_objects(&ids).map(|j| vec![j])
+            } else if ids.len() == 1 {
+                slide.ungroup_object(ids[0])
+            } else {
+                v.message("请先选择一个组合");
+                return;
+            };
+            match selection {
+                Ok(items) => {
+                    v.media.leave_page();
+                    set(v, items);
+                    changed = true;
+                }
+                Err(e) => v.message(e.to_string()),
+            }
+        }
         Duplicate => {
             let shift = |end: f32, limit: f32| if end + 14. > limit { -14. } else { 14. };
             match slide.duplicate_objects(
@@ -238,7 +411,7 @@ pub(super) fn apply(d: &mut Deck, v: &mut View, cmd: Action) {
             select(v, None);
             changed = true;
         }
-        Front | Back | Raise | Lower => changed = order(slide, v, &ids, cmd),
+        Front | Back | Raise | Lower | Move(_) => changed = order(slide, v, &ids, cmd),
         Nudge(dx, dy) => {
             let delta = bounded_delta(group, vec2(dx as f32, dy as f32), vec2(d.width, d.height));
             if delta != Delta::ZERO {
@@ -255,6 +428,7 @@ pub(super) fn apply(d: &mut Deck, v: &mut View, cmd: Action) {
             }
         }
         Align(which) => {
+            let count = ids.len();
             let r = if ids.len() == 1 {
                 Rect::from_min_size(Location::ZERO, vec2(d.width, d.height))
             } else {
@@ -273,6 +447,20 @@ pub(super) fn apply(d: &mut Deck, v: &mut View, cmd: Action) {
                 }
                 changed |= before != visual(o);
             }
+            let label = [
+                "左对齐",
+                "水平居中",
+                "右对齐",
+                "顶端对齐",
+                "垂直居中",
+                "底端对齐",
+            ][which.min(5)];
+            let target = if count == 1 {
+                "相对幻灯片".into()
+            } else {
+                format!("{count} 个对象")
+            };
+            v.message(format!("{target} · {label}"));
         }
         Distribute(horizontal) => {
             if ids.len() < 3 {
@@ -315,6 +503,13 @@ pub(super) fn apply(d: &mut Deck, v: &mut View, cmd: Action) {
                 }
                 pos += length(o) + gap;
             }
+            let axis = if horizontal { "水平" } else { "垂直" };
+            let spacing = if gap < 0. {
+                format!("重叠 {:.1} pt", -gap)
+            } else {
+                format!("间距 {gap:.1} pt")
+            };
+            v.message(format!("{n} 个对象 · {axis}等距分布 · {spacing}"));
         }
     }
     if changed {
@@ -331,14 +526,36 @@ fn bounded_delta(r: Rect, d: Delta, limit: Delta) -> Delta {
 }
 pub(super) fn keyboard(ui: &Pane, d: &mut Deck, v: &mut View) {
     if !ui.is_enabled()
+        || v.objects.intent.is_some()
+        || v.objects.drag.is_some()
+        || v.objects.pages.dragged.is_some()
+        || v.inspector.footer.is_some()
+        || v.inspector.fonts.is_some()
+        || v.inspector.custom.is_some()
+        || v.inspector.background.is_some()
+        || v.inspector.link.is_some()
         || v.editing
         || ui.ctx().wants_keyboard_input()
         || Popup::is_any_open(ui.ctx())
     {
         return;
     }
+    if clipboard::keyboard(ui, d, v) || pages::keyboard(ui, d, v) {
+        return;
+    }
     let key = |k| ui.input(|i| i.key_pressed(k));
     let m = ui.input(|i| i.modifiers);
+    if m.command && !m.alt && !m.shift && key(Key::L) {
+        if v.selection.is_some() {
+            apply(ui.ctx(), d, v, Action::Lock);
+        } else {
+            inspector::open_layers(v);
+        }
+        return;
+    }
+    if m.command && key(Key::K) && v.selection.is_some() && !v.objects.multiple() {
+        return links::open(v, d);
+    }
     let list = || {
         d.slides[v.index]
             .shapes
@@ -351,8 +568,21 @@ pub(super) fn keyboard(ui: &Pane, d: &mut Deck, v: &mut View) {
         set(v, list());
         return;
     }
+    if m.command && key(Key::G) && v.selection.is_some() {
+        apply(
+            ui.ctx(),
+            d,
+            v,
+            if m.shift {
+                Action::Ungroup
+            } else {
+                Action::Group
+            },
+        );
+        return;
+    }
     if m.command && key(Key::D) && v.selection.is_some() {
-        apply(d, v, Action::Duplicate);
+        apply(ui.ctx(), d, v, Action::Duplicate);
         return;
     }
     if key(Key::Tab) && !m.command && !m.alt {
@@ -374,7 +604,19 @@ pub(super) fn keyboard(ui: &Pane, d: &mut Deck, v: &mut View) {
         return;
     }
     if key(Key::Delete) || key(Key::Backspace) {
-        apply(d, v, Action::Delete);
+        // A drawing-panel cell action must never fall through to removing
+        // the entire table (including when the selected cells were empty).
+        if let Some(graphic::Target::Slide(page, j)) = v.graphic.target
+            && page == v.index
+            && v.selection == Some(j)
+            && matches!(
+                d.slides[page].shapes.get(j).and_then(Object::graphic),
+                Some(qingban::office::slides::Graphic::Table(_))
+            )
+        {
+            return;
+        }
+        apply(ui.ctx(), d, v, Action::Delete);
         return;
     }
     if (key(Key::Enter) || key(Key::F2))
@@ -384,7 +626,11 @@ pub(super) fn keyboard(ui: &Pane, d: &mut Deck, v: &mut View) {
         if obj.graphic().is_some() {
             open_graphic(v, i);
             v.graphic.focus();
-        } else if obj.editable {
+        } else if obj.is_group() && !v.objects.multiple() {
+            inspector::edit_group(v, i, vec![]);
+        } else if obj.can_crop_picture() && !v.objects.multiple() {
+            inspector::open_picture(v, i);
+        } else if obj.editable_member_text() {
             select(v, Some(i));
             v.editing = true;
             v.focus = Some(obj.text.chars().count());
@@ -402,6 +648,7 @@ pub(super) fn keyboard(ui: &Pane, d: &mut Deck, v: &mut View) {
     }
     if m.command && dy != 0 {
         apply(
+            ui.ctx(),
             d,
             v,
             match (dy < 0, m.shift) {
@@ -413,15 +660,41 @@ pub(super) fn keyboard(ui: &Pane, d: &mut Deck, v: &mut View) {
         );
     } else if !m.command {
         let n = if m.shift { 10 } else { 1 };
-        apply(d, v, Action::Nudge(dx * n, dy * n));
+        apply(ui.ctx(), d, v, Action::Nudge(dx * n, dy * n));
     }
 }
 
-fn actions(u: &mut Pane, multiple: bool, n: usize) -> Option<Action> {
+fn actions(u: &mut Pane, n: usize, is_group: bool) -> Option<Action> {
     use Action::*;
+    let multiple = n > 1;
     let mut cmd = None;
-    if menus::item(u, "复制对象", "⌘D", true) {
+    if menus::item(u, "剪切", "⌘X", true) {
+        cmd = Some(Clipboard(true));
+    }
+    if menus::item(u, "复制", "⌘C", true) {
+        cmd = Some(Clipboard(false));
+    }
+    clipboard::paste_menu(u);
+    if menus::item(u, "创建副本", "⌘D", true) {
         cmd = Some(Duplicate)
+    }
+    if multiple && menus::item(u, "组合", "⌘G", true) {
+        cmd = Some(Group)
+    }
+    if !multiple && is_group && menus::item(u, "取消组合", "⇧⌘G", true) {
+        cmd = Some(Ungroup)
+    }
+    if menus::item(u, "选择窗格", "", true) {
+        cmd = Some(Pane);
+    }
+    if !multiple && menus::item(u, "超链接", "⌘K", true) {
+        cmd = Some(Hyperlink);
+    }
+    if menus::item(u, "隐藏所选对象", "", true) {
+        cmd = Some(Hide);
+    }
+    if menus::item(u, "锁定所选对象", "⌘L", true) {
+        cmd = Some(Lock);
     }
     if menus::item(u, "上移一层", "⌘↑", true) {
         cmd = Some(Raise)
@@ -445,6 +718,18 @@ fn actions(u: &mut Pane, multiple: bool, n: usize) -> Option<Action> {
         .size(12.)
         .color(SUB),
     );
+    if let Some(choice) = alignment(u, n, true) {
+        cmd = Some(choice);
+    }
+    u.separator();
+    if menus::item(u, "删除对象", "Delete", true) {
+        cmd = Some(Delete)
+    }
+    cmd
+}
+pub(super) fn alignment(u: &mut Pane, n: usize, popup: bool) -> Option<Action> {
+    use Action::{Align, Distribute};
+    let mut cmd = None;
     for (row, titles) in [["靠左", "水平居中", "靠右"], ["靠上", "垂直居中", "靠下"]]
         .into_iter()
         .enumerate()
@@ -453,7 +738,9 @@ fn actions(u: &mut Pane, multiple: bool, n: usize) -> Option<Action> {
             for (i, name) in titles.into_iter().enumerate() {
                 if u.button(name).clicked() {
                     cmd = Some(Align(row * 3 + i));
-                    u.close();
+                    if popup {
+                        u.close();
+                    }
                 }
             }
         });
@@ -463,14 +750,12 @@ fn actions(u: &mut Pane, multiple: bool, n: usize) -> Option<Action> {
             for (name, h) in [("水平等间距", true), ("垂直等间距", false)] {
                 if u.button(name).clicked() {
                     cmd = Some(Distribute(h));
-                    u.close();
+                    if popup {
+                        u.close();
+                    }
                 }
             }
         });
-    }
-    u.separator();
-    if menus::item(u, "删除对象", "Delete", true) {
-        cmd = Some(Delete)
     }
     cmd
 }
@@ -489,28 +774,18 @@ pub(super) fn menu(ui: &mut Pane, v: &mut View, d: &mut Deck) {
             inspector::dimensions(u, o, v, j, vec2(d.width, d.height));
             u.separator();
         }
-        u.checkbox(&mut v.objects.no_snap, "关闭对齐吸附");
-        action = actions(u, ids.len() > 1, ids.len());
+        u.checkbox(&mut v.objects.no_snap, "关闭对齐吸附")
+            .on_hover_text("拖动时自动对齐边缘、中心和相邻间距。按 Alt 临时关闭");
+        let is_group = ids
+            .first()
+            .is_some_and(|&j| d.slides[v.index].shapes[j].is_group());
+        action = actions(u, ids.len(), is_group);
     });
     if let Some(cmd) = action {
-        apply(d, v, cmd)
+        apply(ui.ctx(), d, v, cmd)
     }
 }
 
-fn nearest(values: &[f32], targets: &[f32], margin: f32) -> (f32, Option<f32>) {
-    let mut best = margin + 0.0001;
-    let mut guide = None;
-    for value in values {
-        for t in targets {
-            let gap = t - value;
-            if gap.abs() < best.abs() {
-                best = gap;
-                guide = Some(*t);
-            }
-        }
-    }
-    (if guide.is_some() { best } else { 0. }, guide)
-}
 fn resize(r: Rect, mode: [i8; 2], d: Delta, limit: Delta, aspect: bool) -> Rect {
     let [x, y] = mode;
     let max = vec2(limit.x * 3., limit.y * 3.).max(r.size());
@@ -543,15 +818,25 @@ fn rotated(d: Delta, degrees: f32) -> Delta {
     vec2(d.x * c - d.y * s, d.x * s + d.y * c)
 }
 impl Drag {
-    fn update(
+    fn destination(
         &mut self,
-        slide: &mut Slide,
+        slide: &Slide,
         size: Delta,
         mode: [i8; 2],
         snap: Option<f32>,
         aspect: bool,
-    ) -> bool {
+        constrain: bool,
+    ) -> Rect {
         let mut d = self.delta;
+        let moving = mode == [0, 0];
+        let lock_x = moving && constrain && d.y.abs() > d.x.abs();
+        let lock_y = moving && constrain && !lock_x;
+        if lock_x {
+            d.x = 0.;
+        }
+        if lock_y {
+            d.y = 0.;
+        }
         let r = self.bounds;
         self.guides = [None; 2];
         let angle = if let [(j, _)] = self.boxes.as_slice() {
@@ -561,33 +846,19 @@ impl Drag {
         };
         let local = mode != [0, 0] && angle.abs() > 0.01;
         if let Some(margin) = snap.filter(|_| !local) {
-            let mut xs = vec![size.x / 2., 0., size.x];
-            let mut ys = vec![size.y / 2., 0., size.y];
-            for (j, obj) in slide.shapes.iter().enumerate() {
-                if obj.design.hidden || self.boxes.binary_search_by_key(&j, |p| p.0).is_ok() {
-                    continue;
-                }
-                let b = visual(obj);
-                xs.extend([b.left(), b.center().x, b.right()]);
-                ys.extend([b.top(), b.center().y, b.bottom()]);
-            }
             let b = r.translate(d);
-            let moving = mode == [0, 0];
-            let fix = |axis: i8, coords: [f32; 3], others: Vec<f32>| {
-                if moving {
-                    nearest(&coords, &others, margin)
-                } else if axis != 0 {
-                    nearest(&[coords[(axis + 1) as usize]], &others, margin)
-                } else {
-                    (0., None)
-                }
-            };
-            let (dx, vertical) = fix(mode[0], [b.left(), b.center().x, b.right()], xs);
-            let (dy, horizontal) = fix(mode[1], [b.top(), b.center().y, b.bottom()], ys);
-            d += vec2(dx, dy);
-            self.guides = [vertical, horizontal];
+            if !lock_x {
+                let (dx, guide) = self.targets.snap(b, false, mode[0], moving, margin);
+                self.guides[0] = guide;
+                d.x += dx;
+            }
+            if !lock_y {
+                let (dy, guide) = self.targets.snap(b, true, mode[1], moving, margin);
+                self.guides[1] = guide;
+                d.y += dy;
+            }
         }
-        let new = if mode == [0, 0] {
+        if mode == [0, 0] {
             r.translate(bounded_delta(r, d, size))
         } else if local {
             // Project the drag into the object's axes. Rotate the center
@@ -599,15 +870,35 @@ impl Drag {
             )
         } else {
             resize(r, mode, d, size, aspect)
-        };
-        let ratio = new.size() / r.size();
+        }
+    }
+    fn project(&self, initial: Rect) -> Rect {
+        let r = self.bounds;
+        if self.moving {
+            return initial.translate(self.target.min - r.min);
+        }
+        let ratio = self.target.size() / r.size();
+        Rect::from_min_size(
+            self.target.min + (initial.min - r.min) * ratio,
+            initial.size() * ratio,
+        )
+    }
+    fn commit(&self, slide: &mut Slide) -> bool {
+        if self.target == self.bounds {
+            return false;
+        }
         let mut changed = false;
         for &(j, initial) in &self.boxes {
             let Some(obj) = slide.shapes.get_mut(j) else {
                 continue;
             };
-            let pos = new.min + (initial.min - r.min) * ratio;
-            let size = initial.size() * ratio;
+            let placed = self.project(initial);
+            let pos = placed.min;
+            let size = if self.moving {
+                vec2(obj.w, obj.h)
+            } else {
+                placed.size()
+            };
             if [obj.x, obj.y, obj.w, obj.h] != [pos.x, pos.y, size.x, size.y] {
                 obj.x = pos.x;
                 obj.y = pos.y;
@@ -619,40 +910,154 @@ impl Drag {
         changed
     }
 }
-fn drag(ui: &Pane, slide: &mut Slide, v: &mut View, hit: &Hit, mode: [i8; 2], limit: Delta) {
-    if !hit.dragged() {
+fn drag(
+    ui: &mut Pane,
+    slide: &mut Slide,
+    v: &mut View,
+    hit: &Hit,
+    mode: [i8; 2],
+    page: Rect,
+    limit: Delta,
+) {
+    if v.objects.intent == Some(DragIntent::Cancelled) {
         return;
     }
-    if hit.drag_started_by(PointerButton::Primary) || v.objects.drag.is_none() {
-        let ids = indices(v, slide);
+    let Some((press, pointer, mut motion)) = drag_points(v, hit, page) else {
+        return;
+    };
+    let copy = match v.objects.intent {
+        Some(DragIntent::Copy(j)) if mode == [0, 0] => Some(j),
+        _ => None,
+    };
+    if hit.primary_drag_began() || v.objects.drag.is_none() {
+        let ids = match copy {
+            Some(j) if !selected(v, j) => vec![j],
+            _ => indices(v, slide),
+        };
+        if copy.is_some()
+            && (ids.len() > 512 || ids.iter().any(|&i| !can_drag_copy(&slide.shapes[i])))
+        {
+            v.objects.intent = Some(DragIntent::Cancelled);
+            v.message(if ids.len() > 512 {
+                "每次最多复制 512 个对象"
+            } else {
+                "所选对象含占位符、媒体、字段或受保护的内容，无法拖动复制"
+            });
+            return;
+        }
         let Some(mut r) = boxes(slide, &ids) else {
             return;
         };
         if ids.len() == 1 && mode != [0, 0] {
             r = bounds(&slide.shapes[ids[0]]);
         }
+        let targets = guides::Targets::new(
+            slide
+                .shapes
+                .iter()
+                .enumerate()
+                .filter(|(j, o)| {
+                    !o.design.hidden && (copy.is_some() || ids.binary_search(j).is_err())
+                })
+                .map(|(_, o)| visual(o))
+                .collect(),
+            limit,
+        );
         let boxes = ids
             .into_iter()
             .map(|i| (i, bounds(&slide.shapes[i])))
             .collect();
         v.objects.drag = Some(Drag {
             boxes,
+            targets,
             bounds: r,
             delta: Delta::ZERO,
-            group: (1 << 62) | ui.ctx().frame_id(),
+            target: r,
+            moving: mode == [0, 0],
             guides: [None; 2],
         });
     }
-    let state = v.objects.drag.as_mut().unwrap();
+    let mut state = v.objects.drag.take().unwrap();
     let m = ui.input(|i| i.modifiers);
     let aspect =
         mode != [0, 0] && (v.objects.preserve_aspect || mode[0] != 0 && mode[1] != 0 && m.shift);
     let margin = (!v.objects.no_snap && !m.alt && !aspect).then_some(4.5 / v.zoom);
-    state.delta += hit.drag_delta() / v.zoom;
-    let group = state.group;
-    if state.update(slide, limit, mode, margin, aspect) {
-        v.typing(group);
+    // An entire fast trackpad drag can arrive alongside mouse-up. Measure
+    // from the press instead of dropping that last batch of deltas.
+    let delta = (pointer - press) / v.zoom;
+    if mode != [0, 0] {
+        if mode[0] == 0 {
+            motion.x = 0.;
+        }
+        if mode[1] == 0 {
+            motion.y = 0.;
+        }
+    } else if m.shift {
+        if delta.y.abs() > delta.x.abs() {
+            motion.x = 0.;
+        } else {
+            motion.y = 0.;
+        }
     }
+    follow_pointer(ui, pointer, motion);
+    state.delta = delta;
+    let target = state.destination(slide, limit, mode, margin, aspect, m.shift);
+    if copy.is_some() {
+        let offset = target.min - state.bounds.min;
+        let screen = offset * v.zoom;
+        // Snap-back or returning to the source should not create a hidden
+        // duplicate. Use the same three-point threshold as pointer input.
+        let moved = screen.x.hypot(screen.y) >= 3.;
+        if hit.drag_stopped() {
+            if moved {
+                let ids = state.boxes.iter().map(|&(id, _)| id).collect::<Vec<_>>();
+                match slide.duplicate_objects(&ids, [offset.x, offset.y]) {
+                    Ok(created) => {
+                        set(v, created);
+                        v.edit();
+                    }
+                    Err(e) => v.message(format!("未创建副本 · {e}")),
+                }
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
+        if moved {
+            paint::copy_preview(ui, v, slide, page, &state.boxes, screen);
+            for &(j, _) in &state.boxes {
+                let obj = &slide.shapes[j];
+                let r = object_rect(obj, page, v.zoom).translate(screen);
+                outline_box(
+                    ui.painter(),
+                    r,
+                    obj.design.rotation,
+                    Stroke::new(1.35, GREEN),
+                );
+            }
+        }
+    } else {
+        if state.target != target {
+            state.target = target;
+            ui.ctx().request_repaint();
+        }
+        if hit.drag_stopped() {
+            if state.commit(slide) {
+                v.edit();
+            }
+            return;
+        }
+    }
+    v.objects.drag = Some(state);
+}
+
+fn can_drag_copy(o: &Object) -> bool {
+    o.can_edit_link()
+        && o.design.placeholder.is_none()
+        && (!o.is_group()
+            || o.design
+                .group
+                .as_ref()
+                .is_some_and(|g| g.objects.iter().all(can_drag_copy)))
 }
 
 fn outline_box(p: &Brush, r: Rect, angle: f32, stroke: Stroke) {
@@ -697,7 +1102,7 @@ fn turn_handle(ui: &Pane, o: &mut Object, v: &mut View, outline: Rect, color: In
         },
     );
     p.circle_stroke(grip, 5., Stroke::new(1.5, color));
-    if hit.dragged()
+    if (hit.dragged() || hit.drag_stopped())
         && let Some(cursor) = hit.interact_pointer_pos()
     {
         ui.ctx().set_cursor_icon(Cursor::Grabbing);
@@ -725,7 +1130,37 @@ fn turn_handle(ui: &Pane, o: &mut Object, v: &mut View, outline: Rect, color: In
         }
     }
 }
-fn handles(ui: &Pane, slide: &mut Slide, v: &mut View, page: Rect, limit: Delta) {
+fn nested_bounds(
+    mut o: &Object,
+    path: &[usize],
+    outline: Rect,
+    page: Rect,
+) -> Option<geometry::Box2> {
+    let mut g = geometry::Box2 {
+        rect: outline,
+        angle: o.design.rotation,
+        flip_x: o.design.flip_x,
+        flip_y: o.design.flip_y,
+    };
+    for &index in path {
+        let group = o.design.group.as_ref()?;
+        o = group.objects.get(index)?;
+        if o.design.hidden {
+            return None;
+        }
+        g = g.child(o, group.space, Default::default(), page);
+    }
+    Some(g)
+}
+fn resize_cursor(axis: Delta) -> Cursor {
+    match (axis.y.atan2(axis.x).to_degrees() / 45.).round() as i32 % 4 {
+        2 | -2 => Cursor::ResizeVertical,
+        0 => Cursor::ResizeHorizontal,
+        1 | -3 => Cursor::ResizeNwSe,
+        _ => Cursor::ResizeNeSw,
+    }
+}
+fn handles(ui: &mut Pane, slide: &mut Slide, v: &mut View, page: Rect, limit: Delta) {
     let ids = indices(v, slide);
     let Some(mut r) = boxes(slide, &ids) else {
         return;
@@ -737,19 +1172,35 @@ fn handles(ui: &Pane, slide: &mut Slide, v: &mut View, page: Rect, limit: Delta)
     } else {
         0.
     };
+    if let Some(drag) = v.objects.preview_drag() {
+        r = drag.project(r);
+    }
     let outline = Rect::from_min_size(page.min + r.min.to_vec2() * v.zoom, r.size() * v.zoom);
     let color = rgb(0x177dd2);
     if ids.len() > 1 {
         for &j in &ids {
             outline_box(
                 ui.painter(),
-                object_rect(&slide.shapes[j], page, v.zoom),
+                v.objects
+                    .preview(j, page, v.zoom)
+                    .unwrap_or_else(|| object_rect(&slide.shapes[j], page, v.zoom)),
                 slide.shapes[j].design.rotation,
                 Stroke::new(1., color.fade(0.56)),
             );
         }
     }
     outline_box(ui.painter(), outline, angle, Stroke::new(1.3, color));
+    let mut reveal = outline;
+    if let [j] = ids.as_slice()
+        && !v.objects.child.is_empty()
+        && let Some(g) = nested_bounds(&slide.shapes[*j], &v.objects.child, outline, page)
+    {
+        reveal = g.envelope();
+        outline_box(ui.painter(), g.rect, g.angle, Stroke::new(1.7, GREEN));
+    }
+    if std::mem::take(&mut v.objects.reveal_find) && !v.fit {
+        ui.scroll_to_rect(reveal.expand(10.), None);
+    }
     if v.editing {
         return;
     }
@@ -775,12 +1226,7 @@ fn handles(ui: &Pane, slide: &mut Slide, v: &mut View, page: Rect, limit: Delta)
         let grip = outline.center() + rotated(axes * outline.size() * 0.5, angle);
         let rect = Rect::from_center_size(grip, Delta::splat(8.));
         let axis = rotated(axes, angle);
-        let cursor = match (axis.y.atan2(axis.x).to_degrees() / 45.).round() as i32 % 4 {
-            2 | -2 => Cursor::ResizeVertical,
-            0 => Cursor::ResizeHorizontal,
-            1 | -3 => Cursor::ResizeNwSe,
-            _ => Cursor::ResizeNeSw,
-        };
+        let cursor = resize_cursor(axis);
         let hit = ui
             .interact(
                 rect.expand(3.),
@@ -799,18 +1245,7 @@ fn handles(ui: &Pane, slide: &mut Slide, v: &mut View, page: Rect, limit: Delta)
             },
             color,
         );
-        drag(ui, slide, v, &hit, [x, y], limit);
-    }
-    if let Some(d) = &v.objects.drag {
-        let c = rgb(0xe74f84);
-        if let Some(left) = d.guides[0] {
-            let x = page.left() + left * v.zoom;
-            line(ui.painter(), pos2(x, page.top()), pos2(x, page.bottom()), c);
-        }
-        if let Some(top) = d.guides[1] {
-            let y = page.top() + top * v.zoom;
-            line(ui.painter(), pos2(page.left(), y), pos2(page.right(), y), c);
-        }
+        drag(ui, slide, v, &hit, [x, y], page, limit);
     }
 }
 
@@ -821,17 +1256,16 @@ pub(super) fn interact(
     page: Rect,
     limit: Delta,
 ) -> Option<Action> {
-    if !ui.input(|i| i.pointer.primary_down()) {
-        v.objects.drag = None;
-        v.objects.turn = None;
-    }
     let mut cmd = None;
     for j in 0..slide.shapes.len() {
         let obj = &slide.shapes[j];
         if !selectable(obj) || v.editing && v.selection == Some(j) {
             continue;
         }
-        let r = object_rect(obj, page, v.zoom);
+        let r = v
+            .objects
+            .preview(j, page, v.zoom)
+            .unwrap_or_else(|| object_rect(obj, page, v.zoom));
         let g = geometry::Box2 {
             rect: r,
             angle: obj.design.rotation,
@@ -853,7 +1287,25 @@ pub(super) fn interact(
                 Interaction::click_and_drag(),
                 Some(std::rc::Rc::new(move |p| g.contains(geom, &design, p))),
             )
-            .on_hover_cursor(Cursor::Grab);
+            .on_hover_cursor(if v.objects.brush.is_some() && obj.editable {
+                Cursor::PointingHand
+            } else {
+                Cursor::Grab
+            });
+        if hit.clicked()
+            && let Some(brush) = v.objects.brush
+        {
+            if !obj.editable {
+                v.message("请选择文本框或普通形状，Esc 取消格式刷");
+                continue;
+            }
+            if brush.apply(&mut slide.shapes[j]) {
+                v.edit();
+            }
+            select(v, Some(j));
+            ui.ctx().request_repaint();
+            continue;
+        }
         let active = selected(v, j);
         if hit.hovered() && !active {
             outline_box(ui.painter(), r, g.angle, Stroke::new(1., rgb(0x61ad9d)));
@@ -862,6 +1314,32 @@ pub(super) fn interact(
         let table = match obj.graphic() {
             Some(qingban::office::slides::Graphic::Table(t)) => Some(t),
             _ => None,
+        };
+        // Press does not change selection. A short command-click toggles it,
+        // a drag previews a copy. Active table editors reserve this gesture
+        // for moving the whole table instead of selecting its cells.
+        if v.objects.intent == Some(DragIntent::Cancelled) {
+            continue;
+        }
+        if !(in_panel && table.is_some())
+            && v.objects.drag.is_none()
+            && ui.input(|i| i.modifiers.command)
+            && (hit.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down())
+                || hit.primary_drag_began())
+        {
+            v.objects.intent = Some(DragIntent::Copy(j));
+        }
+        if v.objects.intent == Some(DragIntent::Copy(j)) && (hit.dragged() || hit.drag_stopped()) {
+            drag(ui, slide, v, &hit, [0, 0], page, limit);
+            ui.ctx().set_cursor_icon(Cursor::Grabbing);
+            continue;
+        }
+        let (selecting_cells, resized) = if let Some(t) = table
+            && (in_panel || v.objects.table_drag.is_some())
+        {
+            table::interact(ui, v, t, &hit, g, page)
+        } else {
+            (false, None)
         };
         if in_panel && let Some(t) = table {
             let span = graphic::table_selection(t, &v.graphic);
@@ -896,7 +1374,10 @@ pub(super) fn interact(
         } else if hit.clicked() && ui.input(|i| i.modifiers.shift || i.modifiers.command) {
             toggle(v, j);
         } else if hit.clicked()
-            || !active && (hit.secondary_clicked() || hit.drag_started_by(PointerButton::Primary))
+            || !active
+                && (hit.secondary_clicked()
+                    || hit.drag_started_by(PointerButton::Primary)
+                    || hit.drag_stopped())
         {
             select(v, Some(j));
         }
@@ -906,15 +1387,24 @@ pub(super) fn interact(
             v.focus = Some(obj.text.chars().count());
             ui.ctx().request_repaint();
         };
-        if hit.double_clicked() {
+        if hit.double_clicked() && !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
             if obj.graphic().is_some() {
                 open_graphic(v, j);
                 pick(v, false);
                 v.graphic.focus();
                 ui.ctx().request_repaint();
+            } else if obj.is_group() {
+                let path = hit
+                    .interact_pointer_pos()
+                    .and_then(|p| inspector::member_at(obj, g, page, p));
+                inspector::edit_group(v, j, path.unwrap_or_default());
+                ui.ctx().request_repaint();
+            } else if obj.can_crop_picture() {
+                inspector::open_picture(v, j);
+                ui.ctx().request_repaint();
             } else if obj.media.is_some() {
                 v.media.request = Some(j);
-            } else if obj.editable {
+            } else if obj.editable_member_text() {
                 edit(v);
             }
         }
@@ -934,19 +1424,58 @@ pub(super) fn interact(
             {
                 u.ctx().copy_text(t.tsv());
             }
-            if obj.editable && menus::item(u, "编辑文字", "↵", true) {
+            if obj.editable_member_text() && menus::item(u, "编辑文字", "↵", true) {
                 edit(v);
+            }
+            if obj.editable && !v.objects.multiple() && menus::item(u, "格式刷", "", true) {
+                text_tools::FormatBrush::toggle(v, obj);
+            }
+            if !v.objects.multiple() && obj.can_crop_picture() {
+                if let Some(pic) = obj.image.clone()
+                    && menus::item(u, "用原图设置背景", "", true)
+                {
+                    background::from_picture(v, pic);
+                }
+                if obj.can_replace_picture() && menus::item(u, "替换图片", "", true) {
+                    picture::replace(v);
+                }
+                if menus::item(u, "裁剪图片", "双击", true) {
+                    inspector::open_picture(v, j);
+                }
+            }
+            if obj.is_group() && !v.objects.multiple() && menus::item(u, "编辑组内文字", "↵", true)
+            {
+                inspector::edit_group(v, j, vec![]);
             }
             if !obj.text.is_empty() && menus::item(u, "复制文字", "", true) {
                 u.ctx().copy_text(obj.text.clone());
             }
-            cmd = actions(u, v.objects.multiple(), v.objects.others.len() + 1);
+            cmd = actions(u, v.objects.selected_count(), obj.is_group());
         });
-        if hit.dragged() {
-            drag(ui, slide, v, &hit, [0, 0], limit);
+        if let Some(data) = resized {
+            match slide.shapes[j].set_graphic(data) {
+                Ok(()) => v.edit(),
+                Err(e) => v.message(format!("表格尺寸未更改 · {e}")),
+            }
+        } else if (hit.dragged() || hit.drag_stopped()) && !selecting_cells {
+            drag(ui, slide, v, &hit, [0, 0], page, limit);
             ui.ctx().set_cursor_icon(Cursor::Grabbing);
         }
     }
     handles(ui, slide, v, page, limit);
+    if let Some(d) = &v.objects.drag {
+        for (axis, guide) in d.guides.iter().enumerate() {
+            if let Some(g) = guide {
+                g.draw(ui, page, v.zoom, axis == 1);
+            }
+        }
+    }
+    if !ui.input(|i| i.pointer.primary_down()) {
+        v.objects.drag = None;
+        v.objects.intent = None;
+        v.objects.drag_anchor = None;
+        v.objects.table_drag = None;
+        v.objects.turn = None;
+    }
     cmd
 }

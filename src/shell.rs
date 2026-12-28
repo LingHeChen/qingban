@@ -358,6 +358,7 @@ impl Shell {
             let body = header
                 || self.previous.as_ref().is_none_or(|p| {
                     p.height != model.height
+                        || p.recoverable != model.recoverable
                         || p.modal != model.modal
                         || p.dialog != model.dialog
                         || p.section != model.section
@@ -386,6 +387,9 @@ impl Shell {
     }
     pub fn context(&mut self, which: &str, key: usize, x: f32, y: f32) -> mlua::Result<()> {
         self.stage(|s| s.func("context")?.call((which, key, x, y)))
+    }
+    pub fn pan_tabs(&mut self, step: i32) -> mlua::Result<()> {
+        self.stage(|s| s.func("pan_tabs")?.call::<()>(step))
     }
     pub fn has_popup(&self) -> bool {
         self.root.children.iter().any(|n| n.id == "dismiss")

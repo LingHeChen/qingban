@@ -3,6 +3,13 @@
 use super::*;
 
 impl Book {
+    /// A selection never carries sibling data, even if another sheet changed.
+    #[cfg(feature = "mcp")]
+    pub fn selection_snapshot(&self, index: usize) -> Sheet {
+        let mut sheet = self.sheets[index].clone();
+        sheet.rebuild_cache |= self.sheets.iter().any(Sheet::values_changed);
+        sheet
+    }
     /// No viewport is prepared. A read-only job can consume stored archives
     /// up to the existing 4 GiB uncompressed package ceiling.
     pub fn open_for_analysis(path: &std::path::Path) -> Result<Self> {

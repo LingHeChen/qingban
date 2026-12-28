@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 pub(super) struct Library {
     pub(super) recent: Vec<PathBuf>,
     pub(super) stars: Vec<PathBuf>,
+    #[serde(default)]
+    pub(super) page_swipes: PageSwipes,
+    #[serde(default)]
+    pub(super) recovery_off: bool,
 }
 pub(super) struct Home {
     pub(super) files: Library,
@@ -132,16 +136,18 @@ impl Home {
     }
     pub(super) fn store(&mut self) {
         self.index();
+        let _ = self.persist();
+    }
+    // Changing a preference must not invalidate in-flight recent-file lookups.
+    pub(super) fn persist(&self) -> Result<()> {
         if isolated() {
-            return;
+            return Ok(());
         }
         let p = settings();
         if let Some(parent) = p.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)?;
         }
-        if let Ok(bytes) = serde_json::to_vec(&self.files) {
-            let _ = atomic_save(&p, &bytes);
-        }
+        atomic_save(&p, &serde_json::to_vec(&self.files)?)
     }
     pub fn record(&mut self, p: &Path) {
         self.sizes.remove(p);

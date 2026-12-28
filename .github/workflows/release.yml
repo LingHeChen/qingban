@@ -124,6 +124,8 @@ jobs:
           path: |
             dist/${{ steps.check.outputs.dmg }}
             dist/${{ steps.check.outputs.dmg }}.sha256
+            dist/FFmpeg-source.tar.xz
+            dist/FFmpeg-source.tar.xz.sha256
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
@@ -147,7 +149,7 @@ jobs:
           artifact-ids: ${{ needs.macos.outputs.artifact }},${{ needs.windows.outputs.artifact }}
           merge-multiple: true
           path: dist
-      - name: Verify the six release files and their origin
+      - name: Verify the installers, standalone FFmpeg source and checksums
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -158,17 +160,21 @@ jobs:
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           prefix="Qingban-${GITHUB_REF_NAME#v}"
           test "$DMG" = "$prefix-macOS-arm64.dmg"
-          test "$(find . -type f | wc -l)" -eq 6
-          for f in "$DMG" "$prefix-windows-x64.zip" "$prefix-windows-x64-setup.exe"; do
-            test -s "$f"
+          test "$(find . -type f | wc -l)" -eq 8
+          for f in "$DMG" "$prefix-windows-x64.zip" "$prefix-windows-x64-setup.exe" FFmpeg-source.tar.xz; do
+            [[ -s "$f" && ! -L "$f" && ! -L "$f.sha256" ]]
             test "$(sha256sum "$f")" = "$(cat "$f.sha256")"
           done
+          unzip -p "$prefix-windows-x64.zip" Qingban/FFmpeg/FFmpeg-source.tar.xz | cmp - FFmpeg-source.tar.xz
           test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
       - name: Retain the complete handoff for the site publisher
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: delivery-${{ github.run_attempt }}
-          path: dist/Qingban-*
+          path: |
+            dist/Qingban-*
+            dist/FFmpeg-source.tar.xz
+            dist/FFmpeg-source.tar.xz.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -179,37 +185,35 @@ jobs:
         working-directory: dist
         run: |
           set -euo pipefail
-          files=(Qingban-*)
-          test "${#files[@]}" = 6
+          files=(Qingban-* FFmpeg-source.tar.xz FFmpeg-source.tar.xz.sha256)
+          test "${#files[@]}" = 8
           mkdir check
           cat > notes.md <<'EOF'
-          ## PDF 改稿
+          ## 表格对账和汇总
 
-          - 点「编辑 PDF」可修改可识别的原文，调整字号、颜色和行距，整段编辑时可以自动换行。替换图片时可选等比适应、居中裁切或拉伸。
-          - 查找替换支持单处、当前页和全文，批量修改可以一次撤销。也可以添加文字、图片和批注，整理、提取或合并页面。
-          - 扫描件暂不支持 OCR。复杂对象和受保护的文件可能无法直接改写。重要文件建议先另存副本核对。
+          - 用一到四列匹配两份 XLSX 或 CSV，查缺失、比较文本或按金额容差核对，导出差异明细。
+          - 按表头合并多张工作表，使用数据透视表汇总并查看明细。支持填充空白、条件格式和将选区复制为图片。
 
-          ## Word 与 PDF 文档比对
+          ## 文档、演示和 PDF
 
-          - 在 Word 或 PDF 的工具栏点「文档比对」，可对照两份同格式文件，也可将 Word 与 PDF 对照。比对在本机完成。
-          - 并排查看页面，定位增删页、移位、换图和排版变化。可按章节、表格、图片、批注、链接等类别查看文件结构，或逐处核对文字。支持导出 PDF 和 TXT 报告。
-          - 跨格式时，依据页面外观判断的变化会标为「推断」。仅一侧能读取的原生结构单独列出。
+          - Word 支持批注和修订，也可以用 XLSX 或 CSV 名单批量套打，每条记录生成一份 DOCX。
+          - 在「幻灯片浏览」中多选、拖动排序和分节。PDF 支持填写表单、裁切和批量拆分，还能将选定页面导出为 PNG、JPG 或一张长图。暂不支持 OCR。
+          - 改进触控板滚动和缩放。打开文件后按 ⇧⌘P 或 Ctrl+Shift+P 搜索功能。可从首页「备份与恢复」打开本机备份副本。
 
           ## 更新方式
 
-          - [个人站](https://fuyaten.online/#work/qingban)更新包上线后，使用 0.6.4、0.6.5、0.6.6、0.6.9 或 0.6.10 的用户可在首页点「检查更新」。保存正在编辑的文件，再选择重启安装。更早的版本请使用下方安装包。
+          - [个人站](https://fuyaten.online/#work/qingban)更新包上线后，使用 0.6.4、0.6.5、0.6.6、0.6.9、0.6.10 或 0.6.11 的用户可在首页点「检查更新」。保存正在编辑的文件，再选择重启安装。更早的版本请使用下方安装包。
 
           ## 安装轻办
 
           - **Apple 芯片 Mac** 需要 macOS 13 或更高版本。打开 DMG，把「轻办」拖入「应用程序」。应用和映像均已通过 Developer ID 签名和 Apple 公证。若已有同名应用且希望保留，请先给旧版改名或选择保留两者。
           - **Windows 10 / 11 x64** 可下载 `-setup.exe` 按当前用户安装，或完整解压 `.zip` 后打开 `Qingban.exe`。请保留同目录的 DLL。Windows 版未签名，系统可能显示「未知发布者」。
           - 两个平台均内置 Luau 和文档引擎，支持 DOCX、XLSX、PPTX、PDF、Markdown 和 CSV。MCP 默认关闭，工作簿读取需要授权。
-          - 表格支持分列、去重、重复项高亮。放映 PPTX 时默认隐藏视频控制条，按 C 切换，按 P 打开演讲者视图。两个平台均随附所用的 FFmpeg 源码和许可。
+          - 表格支持分列、去重、重复项高亮。放映 PPTX 时默认隐藏视频控制条，按 C 切换，按 P 打开演讲者视图。
           - [使用说明](https://github.com/LingHeChen/qingban#readme) · [Luau 迁移与实测](https://github.com/LingHeChen/qingban/blob/main/docs/Luau.md)
 
-          ## SHA-256
-
           EOF
+          printf '媒体播放使用动态链接的 FFmpeg（LGPLv2.1+）。应用内保留许可和构建说明。[配套源码](https://github.com/%s/releases/download/%s/FFmpeg-source.tar.xz) 可单独下载，安装轻办无需下载源码。\n\n## SHA-256\n\n' "$GH_REPO" "$GITHUB_REF_NAME" >> notes.md
           sed 's/^/    /' ./*.sha256 >> notes.md
           if gh release view "$GITHUB_REF_NAME" --json isDraft > state.json 2>/dev/null; then
             test "$(jq -r .isDraft state.json)" = true
@@ -219,6 +223,6 @@ jobs:
               --notes-file notes.md "${files[@]}"
           fi
           gh release download "$GITHUB_REF_NAME" --dir check
-          test "$(find check -type f | wc -l)" -eq 6
+          test "$(find check -type f | wc -l)" -eq 8
           for f in "${files[@]}"; do cmp "$f" "check/$f"; done
           gh release edit "$GITHUB_REF_NAME" --notes-file notes.md --draft=false --latest

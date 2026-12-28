@@ -12,16 +12,24 @@ struct Part {
     path: String,
     xml: String,
     rels: Relations,
+    web: Relations,
     by_type: HashMap<String, String>,
 }
 impl Part {
     fn read(pkg: &Package, path: &str) -> Result<Self> {
         let mut rels = Relations::new();
+        let mut web = Relations::new();
         let mut by_type = HashMap::new();
         if let Ok(text) = pkg.xml(&rel_path(path)) {
             let doc = Document::parse(&text).context("幻灯片关系表损坏")?;
             for r in doc.root_element().children().filter(Node::is_element) {
                 if attr(r, "TargetMode").is_some_and(|s| s.eq_ignore_ascii_case("external")) {
+                    if attr(r, "Type").is_some_and(|s| s.ends_with("/hyperlink"))
+                        && let (Some(id), Some(target)) = (attr(r, "Id"), attr(r, "Target"))
+                        && links::safe_web(target)
+                    {
+                        web.insert(id.to_string(), target.to_string());
+                    }
                     continue;
                 }
                 if let (Some(id), Some(target)) = (attr(r, "Id"), attr(r, "Target")) {
@@ -39,6 +47,7 @@ impl Part {
             path: path.to_string(),
             xml: pkg.xml(path)?,
             rels,
+            web,
             by_type,
         })
     }
@@ -47,6 +56,7 @@ impl Part {
             path: &self.path,
             root: d.root_element(),
             links: &self.rels,
+            web: Some(&self.web),
         }
     }
 }
@@ -151,28 +161,47 @@ impl Reader<'_> {
         let show_layout = flag(page.root, "showMasterSp") != Some(false);
         let show_master = layout.is_none_or(|l| flag(l.root, "showMasterSp") != Some(false));
         let mut shapes = Vec::new();
+        let mut ordinal = 0;
+        // Lifting a group targeted by an outside connector or an opaque
+        // animation would leave a dangling reference.
+        let protected = page
+            .root
+            .descendants()
+            .filter(Node::is_element)
+            .filter_map(|n| {
+                if tag(n, "stCxn") || tag(n, "endCxn") {
+                    attr(n, "id")
+                } else {
+                    attr(n, "spid")
+                }
+            })
+            .filter_map(|id| id.parse::<u32>().ok())
+            .collect();
         for src in &sources {
             let is_page = tag(src.root, "sld");
-            if !is_page && (!show_layout || tag(src.root, "sldMaster") && !show_master) {
+            if !is_page && tag(src.root, "sldMaster") && !show_master {
                 continue;
             }
             let Some(tree) = child(src.root, "cSld").and_then(|n| child(n, "spTree")) else {
                 ensure!(!is_page, "缺少幻灯片画布");
                 continue;
             };
-            for (i, n) in drawing_nodes(tree).enumerate() {
+            for n in drawing_nodes(tree) {
                 // Placeholder examples in masters/layouts are formatting data, not visible labels.
                 if !is_page && !drawing::is_template_artwork(n) {
                     continue;
                 }
                 let mut shape = canvas.object(*src, n, 0)?;
                 if is_page {
-                    shape.origin = Some(i);
+                    shape.index_source(&mut ordinal, &protected);
                     shapes.push(shape);
                 } else if !shape.design.hidden {
                     scene.underlay.push(shape)
                 }
             }
+        }
+        if !show_layout {
+            scene.suppressed_underlay = Some(std::mem::take(&mut scene.underlay));
         }
         if let Some(controls) = child(page.root, "cSld").and_then(|n| child(n, "controls")) {
             scene.posters = self.previews(&slide, controls);
@@ -206,15 +235,17 @@ impl Reader<'_> {
             can_auto,
             max_id,
             path: slide.path.clone(),
-            id: attr(id, "id").context("无效的页码")?.into(),
+            id: id.attribute("id").context("无效的页码")?.into(),
             rel: rel.into(),
             shapes: shapes.clone(),
             background,
         });
         Ok(Slide {
+            identity: links::identity(),
             original: Some(original),
             template: None,
             copy: false,
+            background_edit: background::Edit::Original,
             background,
             shapes,
             scene,
@@ -242,6 +273,7 @@ impl Deck {
             path: String::new(),
             xml: BLANK.to_string(),
             rels: Relations::new(),
+            web: Relations::new(),
             by_type: HashMap::new(),
         };
         if let Some(path) = &current.scene.layout {
@@ -255,12 +287,14 @@ impl Deck {
             remaining: 200_000,
             size: [self.width, self.height],
         };
-        reader.page(
+        let mut blank = reader.page(
             page,
             None,
             doc.root_element(),
             self.first_number + index + 1,
-        )
+        )?;
+        blank.inherit_footer(current, self.first_number + index + 1);
+        Ok(blank)
     }
     pub fn read(pkg: Package) -> Result<Self> {
         let pres = Part::read(&pkg, PART)?;
@@ -312,9 +346,26 @@ impl Deck {
             slides.push(slide);
         }
         ensure!(!slides.is_empty(), "演示文稿没有页面");
+        // A foreground picture reused as a background already has a part in
+        // this package. Synthetic tiles and recolored previews must never
+        // point back to the raw source bitmap.
+        let picture_parts = reader
+            .pictures
+            .into_iter()
+            .filter_map(|(path, pic)| {
+                let name = path.strip_prefix("ppt/media/")?;
+                let id = pic?.cache_id();
+                name.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+                    .then(|| (id, format!("media/{name}")))
+            })
+            .collect();
         Ok(Self {
             pkg,
+            picture_parts: Arc::new(picture_parts),
             first_number: first,
+            shows: Arc::new(custom::Shows::read(root, &slides)),
+            sections: Arc::new(sections::Sections::read(root, &slides)),
             slides,
             width,
             height,

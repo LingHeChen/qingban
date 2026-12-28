@@ -2,13 +2,16 @@
 //! one rendered image per page. A filtered row keeps its physical address.
 use super::*;
 mod drawings;
+mod snapshot;
 use crate::office::{
     formula::Calc,
     sheet::{
-        BorderLines, Borders, COLS, Coord, ROWS, Sheet, Vertical, address, column, parse_address,
+        BorderLines, Borders, COLS, ConditionalStats, Coord, ROWS, Sheet, Vertical, address,
+        column, parse_address,
     },
 };
 use anyhow::{Context, bail};
+pub use snapshot::{SheetSnapshot, sheet_snapshot};
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -51,6 +54,7 @@ pub struct GridOptions {
     pub grid_lines: bool,
     pub center: bool,
     pub wrap: bool,
+    pub include_hidden: bool,
     /// One-based position within the chosen area, zero disables repetition.
     pub repeat: usize,
     /// Number of consecutive header rows starting at repeat.
@@ -68,6 +72,7 @@ impl Default for GridOptions {
             grid_lines: true,
             center: true,
             wrap: true,
+            include_hidden: false,
             repeat: 0,
             repeat_rows: 1,
             breaks: String::new(),
@@ -87,6 +92,9 @@ struct Area {
     cols: usize,
     rows: usize,
     mapped: Option<Arc<Vec<usize>>>,
+    /// A clipboard selection is exact, unpaginated and has had every
+    /// vertical merge checked against its displayed row order.
+    snapshot: bool,
 }
 impl Area {
     fn new(sh: &Sheet, view: &SheetView, options: &GridOptions, stop: &AtomicBool) -> Result<Self> {
@@ -107,6 +115,7 @@ impl Area {
                 cols: 1,
                 rows: 1,
                 mapped: None,
+                snapshot: false,
             });
         }
         let (bottom, right) = sh.view_extent();
@@ -144,6 +153,7 @@ impl Area {
             rows: last.0 - first.0 + 1,
             cols: last.1 - first.1 + 1,
             mapped,
+            snapshot: false,
         })
     }
     fn row(&self, pos: usize) -> usize {
@@ -172,6 +182,8 @@ pub(super) struct Table {
     fixed: bool,
     limited: bool,
     drawings: drawings::Regions,
+    conditional: Option<ConditionalStats>,
+    partial_rules: bool,
 }
 
 pub(super) fn paginate(
@@ -182,12 +194,15 @@ pub(super) fn paginate(
     stop: &AtomicBool,
 ) -> Result<Vec<Table>> {
     let mut tables = vec![];
+    // Share a single duplicate-value budget across a multi-sheet print job.
+    let mut conditional_bytes = 64usize << 20;
     for (i, sh) in book.sheets.iter().enumerate() {
         if sh.hidden || (opt.scope != Scope::Workbook && i != view.index) {
             continue;
         }
         check(stop)?;
-        let plan = Table::new(book, i, view, frame, opt, stop)
+        let plan = Area::new(sh, view, opt, stop)
+            .and_then(|area| Table::new(book, i, area, frame, opt, stop, &mut conditional_bytes))
             .with_context(|| format!("工作表「{}」", sh.name))?;
         tables.push(plan);
     }
@@ -207,17 +222,34 @@ impl Table {
     fn new(
         book: &Book,
         sheet: usize,
-        view: &SheetView,
+        area: Area,
         f: Frame,
         opt: &GridOptions,
         stop: &AtomicBool,
+        conditional_bytes: &mut usize,
     ) -> Result<Self> {
         let sh = &book.sheets[sheet];
-        let area = Area::new(sh, view, opt, stop)?;
+        if !opt.include_hidden && sh.paged() {
+            let last = if area.mapped.is_some() {
+                (0..area.rows).map(|r| area.row(r)).max().unwrap_or(0)
+            } else {
+                area.first.0 + area.rows - 1
+            };
+            sh.index_layout(last, stop)?;
+            check(stop)?;
+        }
+        let hide_rows = !opt.include_hidden && sh.has_hidden_rows();
         let widths = (area.first.1..area.first.1 + area.cols)
-            .map(|c| drawings::width(sh, c))
+            .map(|c| {
+                if !opt.include_hidden && sh.column_hidden(c) {
+                    0.
+                } else {
+                    drawings::width(sh, c)
+                }
+            })
             .collect::<Vec<_>>();
         let full_width = widths.iter().sum::<f32>();
+        ensure!(full_width > 0., "打印区域内的列均已隐藏");
         let fit_width = (f.w / full_width).min(1.);
         let mut scale = match opt.scale {
             Scale::Width | Scale::OnePage => fit_width,
@@ -248,6 +280,8 @@ impl Table {
             fixed,
             limited: false,
             drawings: Default::default(),
+            conditional: None,
+            partial_rules: false,
         };
         if sh.chart_sheet() {
             plan.columns.push(0..1);
@@ -256,6 +290,24 @@ impl Table {
                 heading: 0..0,
             });
             return Ok(plan);
+        }
+        // Do not force a multi-million-cell source to finish indexing just to
+        // preview its first rows. If its tail hasn't arrived, make this explicit.
+        plan.partial_rules = !sh.complete() || sh.conditional_partial();
+        if sh.has_conditional() {
+            let stats = if sh.conditional_aggregates() {
+                match book.conditional_stats_limited(sheet, stop, conditional_bytes) {
+                    Ok(stats) => stats,
+                    Err(_) => {
+                        check(stop)?;
+                        plan.partial_rules = true;
+                        ConditionalStats::default()
+                    }
+                }
+            } else {
+                ConditionalStats::default()
+            };
+            plan.conditional = Some(stats);
         }
         if opt.scale != Scale::Width && opt.scale != Scale::OnePage {
             // A single oversize column must fit even in tiled mode.
@@ -278,18 +330,27 @@ impl Table {
             #[cfg_attr(target_os = "macos", allow(unused_mut))]
             let mut measure = Writer::new()?;
             let mut calc = Calc::workbook(book, sheet).cancellable(stop);
+            let mut budget = snapshot::TextBudget::default();
             for r in 0..plan.area.rows {
                 check(stop)?;
                 let row = plan.area.row(r);
+                if hide_rows && sh.row_hidden(row) {
+                    plan.heights.push(0.);
+                    continue;
+                }
                 sh.prepare(row..row + 1, stop)?;
                 check(stop)?;
                 if !sh.is_csv()
                     && plan.area.cols > 1
+                    && plan.widths[0] > 0.
                     && matches!(opt.scale, Scale::Width | Scale::OnePage)
                 {
                     let first = plan.area.first.1;
                     let at = (row, first);
-                    let fmt = sh.style(at);
+                    let mut fmt = sh.style(at);
+                    if let Some(stats) = &plan.conditional {
+                        sh.conditional_output(at, &mut calc, stats).apply(&mut fmt);
+                    }
                     if fmt.fill.is_none()
                         && !fmt.wrap
                         && fmt.borders == Borders::default()
@@ -302,12 +363,14 @@ impl Table {
                             && measure.advance(bounded(&text), cell_style(fmt, &text, 1.))
                                 > plan.widths[0] - 2. * PAD
                             && (first + 1..first + plan.area.cols).all(|c| {
-                                sh.input((row, c)).is_empty()
-                                    && {
-                                        let style = sh.style((row, c));
-                                        style.fill.is_none() && style.borders == Borders::default()
-                                    }
-                                    && sh.visible_span((row, c)) == (c, c)
+                                plan.widths[c - first] == 0.
+                                    || sh.input((row, c)).is_empty()
+                                        && {
+                                            let style = sh.style((row, c));
+                                            style.fill.is_none()
+                                                && style.borders == Borders::default()
+                                        }
+                                        && sh.visible_span((row, c)) == (c, c)
                             })
                         {
                             plan.labels.insert(row);
@@ -321,13 +384,23 @@ impl Table {
                 let mut height = plan.default_height;
                 let mut cropped = false;
                 plan.cells_at(sh, row, 0..plan.area.cols, |c, width| {
-                    let (a, b) = sh.merged_bounds((row, c));
-                    if a.0 != b.0 && plan.area.mapped.is_none() {
+                    if plan.area.snapshot && budget.done(stop) {
                         return;
                     }
-                    let fmt = sh.style((row, c));
+                    let (a, b) = sh.merged_bounds((row, c));
+                    if a.0 != b.0 && (plan.area.mapped.is_none() || plan.area.snapshot) {
+                        return;
+                    }
+                    let mut fmt = sh.style((row, c));
+                    if let Some(stats) = &plan.conditional {
+                        sh.conditional_output((row, c), &mut calc, stats)
+                            .apply(&mut fmt);
+                    }
                     let text = calc.display((row, c));
                     if !text.is_empty() {
+                        if plan.area.snapshot && !budget.accept(&text) {
+                            return;
+                        }
                         let style = cell_style(fmt, &text, scale);
                         let value = bounded(&text);
                         let h = if amount(value) {
@@ -346,19 +419,24 @@ impl Table {
                         }
                     }
                 });
+                if plan.area.snapshot {
+                    budget.validate(stop)?;
+                }
                 plan.limited |= cropped;
                 plan.heights.push(height);
             }
         } else if sh.has_custom_heights() {
-            // Reuse indexed heights; never decompress a million rows just
-            // to show the first page of a large worksheet.
+            // Use only indexed geometry, without materializing cell data.
             for r in 0..plan.area.rows {
                 if r % 1024 == 0 {
                     check(stop)?;
                 }
-                let h = sh
-                    .custom_row_height(plan.area.row(r))
-                    .unwrap_or(plan.default_height);
+                let row = plan.area.row(r);
+                let h = if hide_rows && sh.row_hidden(row) {
+                    0.
+                } else {
+                    sh.custom_row_height(row).unwrap_or(plan.default_height)
+                };
                 plan.heights.push(h);
             }
         }
@@ -367,6 +445,7 @@ impl Table {
         } else {
             plan.heights.iter().sum()
         };
+        ensure!(heights > 0., "打印区域内的行均已隐藏");
         if opt.scale == Scale::OnePage {
             scale = scale.min(f.h / heights);
             ensure!(
@@ -432,6 +511,8 @@ impl Table {
             used += w;
         }
         plan.columns.push(first..plan.widths.len());
+        plan.columns
+            .retain(|range| plan.widths[range.clone()].iter().any(|w| *w > 0.));
         let breaks = if opt.breaks.trim().is_empty()
             || opt.scope == Scope::Workbook
             || opt.scale == Scale::OnePage
@@ -475,10 +556,12 @@ impl Table {
                 next = header.start;
             }
             ensure!(next > first, "页面可打印高度不足，请减小边距");
-            plan.rows.push(RowBand {
-                data: first..next,
-                heading: title,
-            });
+            if !hide_rows || (first..next).any(|r| plan.height(r) > 0.) {
+                plan.rows.push(RowBand {
+                    data: first..next,
+                    heading: title,
+                });
+            }
             if next == end {
                 breaks.next();
             }
@@ -552,7 +635,9 @@ impl Table {
         )
     }
     pub(super) fn hint(&self) -> Option<&'static str> {
-        if self.limited {
+        if self.partial_rules {
+            Some("部分条件格式可能未显示，请核对预览")
+        } else if self.limited {
             Some("部分单元格过高，内容可能截短")
         } else if self.fixed && self.area.rows * self.area.cols > AUTO_CELLS && self.scale < 0.55 {
             Some("大表按单行显示，文字较小。可改用实际大小或缩小选区")
@@ -577,6 +662,10 @@ impl Table {
             return;
         }
         while pos < cols.end {
+            if self.widths[pos] == 0. {
+                pos += 1;
+                continue;
+            }
             let c = self.area.first.1 + pos;
             let (_, last) = sh.visible_span((row, c));
             let next = (last + 1 - self.area.first.1).min(cols.end);
@@ -593,11 +682,13 @@ impl Table {
         f: Frame,
         opt: &GridOptions,
         stop: &AtomicBool,
-    ) -> Result<()> {
+    ) -> Result<FormulaReport> {
+        let mut report = FormulaReport::default();
         let (rows, cols) = self.band(n);
         let sh = &book.sheets[self.sheet];
         if sh.chart_sheet() {
-            return drawings::standalone(out, &book.drawings(self.sheet), f);
+            drawings::standalone(out, &book.drawings(self.sheet), f)?;
+            return Ok(report);
         }
         let mut calc = Calc::workbook(book, self.sheet).cancellable(stop);
         let k = self.scale;
@@ -609,8 +700,12 @@ impl Table {
         };
         let mut y = f.y;
         let mut borders = BorderLines::default();
+        let mut budget = snapshot::TextBudget::default();
         for i in rows.heading.clone().chain(rows.data.clone()) {
             check(stop)?;
+            if self.height(i) == 0. {
+                continue;
+            }
             let row = self.area.row(i);
             sh.prepare(row..row + 1, stop)?;
             check(stop)?;
@@ -622,10 +717,14 @@ impl Table {
             };
             let mut x = x0;
             self.cells_at(sh, row, cols.clone(), |col, width| {
+                if self.area.snapshot && budget.done(stop) {
+                    return;
+                }
                 let width = width * k;
                 let at = (row, col);
                 let (anchor, end) = sh.merged_bounds(at);
-                let vertical = self.area.mapped.is_none() && anchor.0 != end.0;
+                let vertical =
+                    (self.area.mapped.is_none() || self.area.snapshot) && anchor.0 != end.0;
                 // A merge crossing a manual break gets a clipped perimeter on
                 // each page. The anchor's text is only printed on its own page.
                 if vertical && row != anchor.0 && i != band.start {
@@ -633,26 +732,51 @@ impl Table {
                     return;
                 }
                 let h = if vertical {
-                    let last = (end.0 + 1 - self.area.first.0).min(band.end);
+                    let last = (i + (end.0 - row) + 1).min(band.end);
                     (i..last).map(|r| self.height(r)).sum::<f32>() * k
                 } else {
                     row_height
                 };
                 let rect = [x, y, width, h];
-                let fmt = if self.area.mapped.is_some() && anchor.0 != row {
+                let mut fmt = if self.area.mapped.is_some() && anchor.0 != row {
                     sh.style(at)
                 } else {
                     sh.display_style(at)
                 };
+                let bar = self.conditional.as_ref().and_then(|stats| {
+                    let effect = sh.conditional_output(at, &mut calc, stats);
+                    effect.apply(&mut fmt);
+                    effect.print_bar(fmt.fill)
+                });
                 borders.add(rect, fmt.borders);
                 if let Some(color) = fmt.fill {
                     out.geom(0, rect, color)
                 }
+                if let Some((color, from, to)) = bar
+                    && width > 3. * k
+                    && h > 4.5 * k
+                    && to > from
+                {
+                    let span = width - 3. * k;
+                    out.geom(
+                        0,
+                        [
+                            x + 1.5 * k + from * span,
+                            y + 2.25 * k,
+                            (to - from) * span,
+                            h - 4.5 * k,
+                        ],
+                        color,
+                    );
+                }
                 if opt.grid_lines {
                     out.geom(4, rect, 0xcad5d8)
                 }
-                let text = calc.display(at);
+                let text = calc.display_with_report(at, Some(&mut report));
                 if !text.is_empty() {
+                    if self.area.snapshot && !budget.accept(&text) {
+                        return;
+                    }
                     let p = (PAD * k).min(width * 0.2);
                     let mut st = cell_style(fmt, &text, k);
                     let room = (width - 2. * p).max(0.1);
@@ -677,6 +801,9 @@ impl Table {
                 }
                 x += width;
             });
+            if self.area.snapshot {
+                budget.validate(stop)?;
+            }
             y += row_height;
         }
         // User-defined rules print even when the optional gray grid is hidden.
@@ -696,7 +823,7 @@ impl Table {
             [x0, body_y, w, y - body_y],
             k,
         );
-        Ok(())
+        Ok(report)
     }
 }
 
@@ -717,9 +844,13 @@ fn amount(text: &str) -> bool {
 
 fn cell_style(fmt: crate::office::sheet::Format, text: &str, scale: f32) -> Style {
     Style {
-        size: (fmt.size.clamp(7., 48.) * scale).max(1.),
+        font: fmt.font,
+        size: (fmt.size.clamp(1., 409.) * scale).max(1.),
         color: fmt.color,
         bold: fmt.bold,
+        italic: fmt.italic,
+        underline: fmt.underline,
+        effects: Default::default(),
         align: fmt.align.unwrap_or_else(|| {
             if amount(text) {
                 Align::Right
@@ -727,7 +858,6 @@ fn cell_style(fmt: crate::office::sheet::Format, text: &str, scale: f32) -> Styl
                 Align::Left
             }
         }),
-        ..Style::default()
     }
 }
 
@@ -758,4 +888,57 @@ fn ellipsize<'a>(
         }
     }
     format!("{}{ellipsis}", &text[..low]).into()
+}
+
+#[cfg(test)]
+#[test]
+fn conditional_print_keeps_sheet_colors_and_bars_in_filtered_pdf() -> Result<()> {
+    use crate::office::sheet::{Accent, Comparison, Condition};
+    use crate::{Kind, native::Pdf};
+    let mut body = Body::read(Kind::Sheet, Kind::Sheet.template().to_vec())?;
+    let Body::Sheet(ref mut b) = body else {
+        unreachable!()
+    };
+    let sh = &mut b.sheets[0];
+    sh.paste((0, 0), "1\t2\n8\t10")?;
+    sh.set_conditional(
+        &[((0, 0), (1, 0))],
+        Some((Condition::Value(Comparison::Greater, 5., 0.), Accent::Red)),
+    )?;
+    sh.set_conditional(
+        &[((0, 1), (1, 1))],
+        Some((Condition::DataBar, Accent::Blue)),
+    )?;
+    let view = SheetView {
+        filtered: Some(Arc::new(vec![1])),
+        ..Default::default()
+    };
+    let mut settings = Settings::for_body(&body);
+    settings.grid.scope = Scope::Filtered;
+    settings.grid.grid_lines = false;
+    let stop = AtomicBool::new(false);
+    let plan = Plan::create(
+        Source::capture(&body, None, view)?,
+        settings,
+        "条件".into(),
+        &stop,
+    )?;
+    let pdf = Pdf::read(&plan.render(&[0], &stop, |_| {})?)?;
+    let (_, pixels) = pdf.pages[0].render(900)?;
+    let has_color = |r: u8, g: u8, b: u8| {
+        pixels
+            .chunks_exact(4)
+            .filter(|p| {
+                p[1].abs_diff(g) < 10
+                    && ((p[0].abs_diff(r) < 10 && p[2].abs_diff(b) < 10)
+                        || (p[0].abs_diff(b) < 10 && p[2].abs_diff(r) < 10))
+            })
+            .take(50)
+            .count()
+            == 50
+    };
+    assert!(has_color(255, 199, 206), "threshold background");
+    assert!(has_color(172, 201, 239), "data bar");
+    assert!(pdf.pages[0].text().contains("10"));
+    Ok(())
 }

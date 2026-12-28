@@ -238,7 +238,7 @@ impl Popup {
             f.anchor
         };
         let size = ctx.content_rect().size() - Delta::splat(12.);
-        let proposal = vec2(extent.x.min(size.x), extent.y.min(size.y)).max(Delta::splat(30.));
+        let proposal = extent.min(size).max(Delta::splat(30.));
         let r = overlay(
             ctx,
             id.with("menu-size"),
@@ -261,9 +261,18 @@ impl Popup {
                     .fill(Ink::WHITE)
                     .stroke(Stroke::new(1., Ink(0xd5dee0ff)))
                     .show(u, |u| {
-                        Scroller::vertical()
-                            .max_height((proposal.y - 10.).max(20.))
-                            .show(u, content);
+                        let scroll = Scroller::vertical().max_height((proposal.y - 10.).max(20.));
+                        // Reopening starts at the top. Dismiss nested menus
+                        // when the user scrolls the parent menu underneath.
+                        let scroll = if open {
+                            scroll.vertical_scroll_offset(0.)
+                        } else {
+                            scroll
+                        };
+                        if u.accepts_gesture(u.max_rect()) && u.input(|i| i.scroll != Delta::ZERO) {
+                            ctx.0.route.borrow_mut().flyouts.truncate(depth + 1);
+                        }
+                        scroll.show(u, content);
                     });
             },
         );
@@ -387,6 +396,17 @@ impl Pane {
         width: f32,
         content: impl FnOnce(&mut Pane),
     ) -> MenuButton {
+        self.menu_with_width_open(s, width, false, content)
+    }
+    /// A one-frame request from the command palette opens the regular
+    /// anchored menu, including its viewport clamping and vertical scroller.
+    pub fn menu_with_width_open(
+        &mut self,
+        s: impl Into<Caption>,
+        width: f32,
+        open: bool,
+        content: impl FnOnce(&mut Pane),
+    ) -> MenuButton {
         let hit = self.add(Button::new(s).frame(false));
         let nested = self.menu_depth > 0;
         let anchor = if nested {
@@ -404,7 +424,7 @@ impl Pane {
         Popup::show(
             &hit,
             self.menu_depth,
-            hit.clicked(),
+            hit.clicked() || (open && self.is_enabled()),
             anchor,
             vec2(if nested { 192. } else { width }, 540.),
             content,
@@ -466,6 +486,9 @@ impl Choice {
             StrokeKind::Inside,
         );
         let at = Align2::LEFT_CENTER.origin(r.left_center() + vec2(9., 0.), text.size());
+        if text.size().x > w - 32. {
+            hit.on_hover_text(text.text());
+        }
         b.with_clip_rect(Rect::from_min_max(r.min, r.max - vec2(23., 0.)))
             .paragraph(at, text);
         let pt = r.right_center() - vec2(13., 1.);

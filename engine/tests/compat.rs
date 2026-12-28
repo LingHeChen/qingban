@@ -21,5 +21,7 @@ mod printing;
 mod roundtrip;
 #[path = "compat/slides_media.rs"]
 mod slides_media;
+#[path = "compat/summary.rs"]
+mod summary;
 #[path = "compat/text_formats.rs"]
 mod text_formats;

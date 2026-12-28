@@ -3,7 +3,7 @@ import AppKit
 
 let output = URL(fileURLWithPath: CommandLine.arguments[1])
 let minimum = CommandLine.arguments[2]
-let width = 560, height = 424
+let width = Int(CommandLine.arguments[3])!, height = Int(CommandLine.arguments[4])!
 
 func color(_ rgb: Int) -> NSColor {
     NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
@@ -42,7 +42,7 @@ for scale in [1, 2] {
     color(0x087D69).setStroke()
     arrow.stroke()
     center("Apple 芯片   ·   macOS \(minimum) 或更高版本",
-           y: 389, size: 12, weight: .regular, ink: 0x627975)
+           y: rect.height - 35, size: 12, weight: .regular, ink: 0x627975)
     context.flushGraphics()
     let name = scale == 1 ? "Install.png" : "Install@2x.png"
     try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent(name))

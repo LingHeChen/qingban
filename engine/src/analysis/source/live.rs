@@ -2,9 +2,12 @@
 //! a frozen rectangle of its visible rows. No file path comes from Luau.
 use super::*;
 pub(super) mod memory;
+mod values;
 use crate::office::sheet::{COLS, Coord, ROWS, Sheet, column};
 use memory::{CachedQuery, Pending};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use values::ReadValue;
+pub use values::{FormulaState, LiveValues, cell_value};
 
 #[derive(Clone, Copy)]
 pub struct Window<'a> {
@@ -45,27 +48,22 @@ impl Window<'_> {
     }
 }
 
-/// Read a value without evaluating formulas or following references out of
-/// the authorized rectangle. An uncached formula is an empty value.
-pub fn cell_value(sh: &Sheet, at: Coord) -> (Cow<'_, str>, bool) {
-    sh.analysis_value(at)
-}
-
 fn push(
     f: &mut Field,
-    value: &str,
-    formula: bool,
+    cell: ReadValue<'_>,
     at: usize,
     row: usize,
     bytes_left: &mut usize,
 ) -> Result<()> {
+    let value = cell.value.as_ref();
     *bytes_left = bytes_left
         .checked_sub(value.len())
         .context("分析数据过大，请减少列数或选区")?;
     f.raw_bytes += value.len();
-    if formula {
+    if cell.state != FormulaState::Plain {
         f.formulas.count += 1;
-        f.formulas.missing += u32::from(value.is_empty());
+        f.formulas.missing += u32::from(cell.state == FormulaState::Unavailable);
+        f.formulas.calculated += u32::from(cell.state == FormulaState::Calculated);
     }
     f.pad(at)?;
     f.push(value, row + 1)
@@ -104,7 +102,17 @@ pub fn read_views(
     stop: &AtomicBool,
     bytes_left: &mut usize,
 ) -> Result<Vec<(Table, Load)>> {
-    read_impl(inputs, limit, stop, bytes_left, None)
+    read_impl(inputs, limit, stop, bytes_left, &[], None)
+}
+
+pub fn inspect_views(
+    inputs: &[ViewInput<'_>],
+    limit: usize,
+    stop: &AtomicBool,
+    bytes_left: &mut usize,
+    sheets: &[Sheet],
+) -> Result<Vec<(Table, Load)>> {
+    read_impl(inputs, Some(limit), stop, bytes_left, sheets, None)
 }
 
 fn read_impl(
@@ -112,6 +120,7 @@ fn read_impl(
     limit: Option<usize>,
     stop: &AtomicBool,
     bytes_left: &mut usize,
+    sheets: &[Sheet],
     mut cache: Option<&mut CachedQuery<'_>>,
 ) -> Result<Vec<(Table, Load)>> {
     ensure!(inputs.len() <= 16, "单次最多读取 16 份输入");
@@ -126,14 +135,25 @@ fn read_impl(
     let mut tables = Vec::with_capacity(inputs.len());
     for group in groups {
         let views = group.iter().map(|&i| inputs[i]).collect::<Vec<_>>();
-        let loaded = scan(&views, limit, stop, bytes_left, cache.as_deref_mut())?;
+        let loaded = scan(
+            &views,
+            limit,
+            stop,
+            bytes_left,
+            sheets,
+            cache.as_deref_mut(),
+        )?;
         tables.extend(group.into_iter().zip(loaded));
     }
     tables.sort_unstable_by_key(|(i, _)| *i);
     Ok(tables.into_iter().map(|(_, table)| table).collect())
 }
 
-fn prepare<'a>(input: ViewInput<'a>, stop: &AtomicBool) -> Result<(Window<'a>, usize, Import)> {
+fn prepare<'a>(
+    input: ViewInput<'a>,
+    stop: &AtomicBool,
+    reader: &mut LiveValues<'_>,
+) -> Result<(Window<'a>, usize, Import)> {
     let ViewInput {
         sheet: sh,
         window,
@@ -146,7 +166,6 @@ fn prepare<'a>(input: ViewInput<'a>, stop: &AtomicBool) -> Result<(Window<'a>, u
     ensure!(!stop.load(Relaxed), "授权已撤销");
     let range = if let Some(w) = window {
         ensure!(spec.sheet.is_none(), "选区授权不允许指定其他工作表");
-        w.validate()?;
         w
     } else {
         sh.prepare(0..1, stop)?;
@@ -183,7 +202,7 @@ fn prepare<'a>(input: ViewInput<'a>, stop: &AtomicBool) -> Result<(Window<'a>, u
         sh.prepare(row..row + 1, stop)?;
         let mut header = Vec::with_capacity(cols.len());
         for &col in &cols {
-            let value = cell_value(sh, (row, col)).0;
+            let value = reader.get((row, col))?.value;
             ensure!(value.len() <= 4096, "表头过长，请指定正确的表头行");
             header.push(value.into_owned());
         }
@@ -211,43 +230,59 @@ fn scan(
     limit: Option<usize>,
     stop: &AtomicBool,
     bytes_left: &mut usize,
+    sheets: &[Sheet],
     mut cache: Option<&mut CachedQuery<'_>>,
 ) -> Result<Vec<(Table, Load)>> {
     let start = Instant::now();
     let ViewInput {
         sheet: sh, window, ..
     } = inputs[0];
-    let (range, begin, import) = prepare(inputs[0], stop)?;
+    let mut readers = inputs
+        .iter()
+        .map(|input| LiveValues::new(sh, input.window, sheets, stop))
+        .collect::<Result<Vec<_>>>()?;
+    let (range, begin, import) = prepare(inputs[0], stop, &mut readers[0])?;
     let mut imports = vec![import];
-    for &input in &inputs[1..] {
-        let (_, _, import) = prepare(input, stop)?;
+    for (&input, reader) in inputs[1..].iter().zip(&mut readers[1..]) {
+        let (_, _, import) = prepare(input, stop, reader)?;
         imports.push(import);
     }
     let last = range.hi.0;
     let end = limit.map_or(last + 1, |n| begin.saturating_add(n).min(last + 1));
     let n = end - begin;
     // Resolve columns and validate grants/header/types before any lookup.
-    let key = cache
-        .as_ref()
-        .map(|q| q.range(inputs[0], begin, end))
-        .transpose()?;
+    let keys = inputs
+        .iter()
+        .map(|&input| {
+            cache
+                .as_ref()
+                .map(|q| q.range(input, begin, end))
+                .transpose()
+        })
+        .collect::<Result<Vec<_>>>()?;
     let mut cached_rows = None;
     let mut fields = vec![];
-    for field in imports.iter_mut().flat_map(|d| &mut d.fields) {
-        if let (Some(q), Some(key)) = (cache.as_deref_mut(), key)
+    let mut owners = vec![];
+    for (owner, field) in imports
+        .iter_mut()
+        .enumerate()
+        .flat_map(|(i, d)| d.fields.iter_mut().map(move |f| (i, f)))
+    {
+        if let (Some(q), Some(key)) = (cache.as_deref_mut(), &keys[owner])
             && let Some(rows) = q.restore(key, field, bytes_left)?
         {
             ensure!(cached_rows.is_none_or(|r| r == rows), "缓存列的行数不一致");
             cached_rows = Some(rows);
         } else {
             fields.push(field);
+            owners.push(owner);
         }
     }
     let cols: Vec<_> = fields.iter().map(|f| f.index).collect();
     if fields.is_empty()
         && cached_rows.is_none()
         && window.is_none()
-        && let (Some(q), Some(key)) = (cache.as_ref(), key)
+        && let (Some(q), Some(key)) = (cache.as_ref(), &keys[0])
     {
         cached_rows = q.row_count(key);
     }
@@ -316,7 +351,9 @@ fn scan(
                         reserved = idx + 1;
                     }
                     for &i in &lookup[c] {
-                        push(fields[i], value, formula, idx, r, bytes_left)?;
+                        let cell =
+                            readers[owners[i]].resolve((r, c), Cow::Borrowed(value), formula);
+                        push(fields[i], cell, idx, r, bytes_left)?;
                     }
                     Ok(())
                 })?;
@@ -339,9 +376,8 @@ fn scan(
             if !sh.ready(r) {
                 sh.prepare(r..r + 1, stop)?;
             }
-            for (f, &c) in fields.iter_mut().zip(&cols) {
-                let (value, formula) = cell_value(sh, (r, c));
-                push(f, &value, formula, v - begin, r, bytes_left)?;
+            for ((f, &c), &owner) in fields.iter_mut().zip(&cols).zip(&owners) {
+                push(f, readers[owner].get((r, c))?, v - begin, r, bytes_left)?;
             }
         }
     }
@@ -354,7 +390,8 @@ fn scan(
     inputs
         .iter()
         .zip(imports)
-        .map(|(input, mut data)| {
+        .zip(keys)
+        .map(|((input, mut data), key)| {
             let spec = input.source;
             if spec.count_only {
                 data.count_only = Some(count);
@@ -365,17 +402,24 @@ fn scan(
                 sheet: Some(sh.name.clone()),
                 ..Default::default()
             };
-            let pending = key.map(|_| {
+            let pending = key.as_ref().map(|_| {
                 data.fields
                     .iter()
                     .map(Pending::from_field)
                     .collect::<Vec<_>>()
             });
             let mut table = data.finish(begin + 1, &mut info)?;
+            info.cached_formulas -= info.recalculated_formulas + info.missing_formula_values;
+            if info.missing_formula_values > 0 {
+                info.import_warning = format!(
+                    "{} 个公式超出授权范围或无法重算，已按空值处理，请勿当作零。",
+                    info.missing_formula_values
+                );
+            }
             if let (Some(q), Some(key), Some(pending)) = (cache.as_deref_mut(), key, pending) {
                 for (item, col) in pending.into_iter().zip(&table.columns) {
                     if let Some(item) = item {
-                        q.stage(key, item, &col.data);
+                        q.stage(&key, item, &col.data);
                     }
                 }
             }

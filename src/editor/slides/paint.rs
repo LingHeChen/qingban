@@ -128,13 +128,21 @@ impl Layer<'_> {
         if fx.alpha <= 0. {
             return;
         }
+        let mut position = bounds.child(obj, space, fx, self.page);
+        if self.active
+            && self.sample.is_none()
+            && let Some(j) = j
+            && let Some(preview) = v.objects.preview(j, self.page, self.scale)
+        {
+            position.rect = preview;
+        }
         self.placed(
             ui,
             v,
             obj,
             j,
             Placement {
-                bounds: bounds.child(obj, space, fx, self.page),
+                bounds: position,
                 effect: fx,
                 text_opacity: 1.,
             },
@@ -188,6 +196,19 @@ impl Layer<'_> {
                 let running = self.active && j.is_some_and(|j| v.media.has_session(j));
                 media::poster(ui, r, media, obj.image.is_some(), running);
             }
+            // Prompts are editor chrome. Never include them in a thumbnail,
+            // slide show, print scene, source text or search results.
+            if self.active
+                && self.sample.is_none()
+                && j.is_some()
+                && obj.editable
+                && obj.text.is_empty()
+                && obj.image.is_none()
+                && !(v.editing && v.selection == j)
+                && let Some(kind) = obj.design.placeholder.as_deref()
+            {
+                layout::prompt(ui, r, kind);
+            }
             if !obj.text.is_empty()
                 && !(self.active && v.editing && j.is_some() && j == v.selection)
             {
@@ -216,6 +237,37 @@ pub(super) fn slide(
     sample: Option<&Sample>,
 ) {
     transformed(ui, Box2::new(page), width, slide, v, active, sample);
+}
+
+/// Paint only the moving selection, without cloning any model objects or
+/// starting a second media session. Large selections use their outlines.
+pub(super) fn copy_preview(
+    ui: &mut Pane,
+    v: &mut View,
+    slide: &Slide,
+    page: Rect,
+    boxes: &[(usize, Rect)],
+    shift: Delta,
+) {
+    if boxes.len() > 32 {
+        return;
+    }
+    let scale = v.zoom;
+    let space = [0., 0., page.width() / scale, page.height() / scale];
+    let layer = Layer {
+        page,
+        scale,
+        stretch: Delta::splat(1.),
+        active: false,
+        sample: None,
+    };
+    let bounds = Box2::new(page.translate(shift));
+    let mut canvas = sub(ui, page, "copy-preview");
+    ui.ctx().composite(0.60, None, || {
+        for &(j, _) in boxes {
+            layer.object(&mut canvas, v, &slide.shapes[j], None, bounds, space);
+        }
+    });
 }
 pub(super) fn transformed(
     ui: &mut Pane,

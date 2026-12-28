@@ -32,6 +32,7 @@ pub(super) struct State {
     caret: Option<(usize, usize)>,
     editor_id: Option<Id>,
     source_offset: f32,
+    source_layout: Option<(f32, Location, std::sync::Weak<ParagraphLayout>)>,
 }
 impl State {
     pub fn new_file(&mut self) {
@@ -41,6 +42,7 @@ impl State {
     pub fn invalidate(&mut self) {
         self.ready = false;
         self.layout = Default::default();
+        self.source_layout = None;
     }
     fn sync(&mut self, d: &Markdown) {
         if self.ready {
@@ -58,33 +60,33 @@ impl State {
         self.chars = d.text.chars().count();
         self.ready = true;
     }
-    pub(super) fn matches(&mut self, d: &Markdown, q: &str) -> Vec<(usize, usize, usize)> {
+    pub(super) fn matches(
+        &mut self,
+        d: &Markdown,
+        q: &str,
+        sensitive: bool,
+        limit: usize,
+    ) -> Vec<(usize, usize, usize)> {
         self.sync(d);
+        let matcher = super::search::literal::Literal::new(q, sensitive);
         if self.mode != Mode::Preview {
-            // Source may contain link destinations, references or syntax that
-            // doesn't appear in the rendered document. Search it by line.
-            let mut offset = 0;
-            return d
-                .text
-                .split_inclusive('\n')
-                .filter_map(|line| {
-                    let start = offset;
-                    offset += line.len();
-                    if !line.to_lowercase().contains(q) {
-                        return None;
-                    }
+            return matcher
+                .bytes(&d.text, limit)
+                .into_iter()
+                .map(|r| {
                     let i = self
                         .blocks
-                        .partition_point(|b| b.start <= start)
+                        .partition_point(|b| b.start <= r.start)
                         .saturating_sub(1);
-                    Some((i, start, 1))
+                    (i, r.start, r.end)
                 })
                 .collect();
         }
         self.blocks
             .iter()
             .enumerate()
-            .filter_map(|(i, b)| b.plain().to_lowercase().contains(q).then_some((i, 0, 0)))
+            .filter_map(|(i, b)| (!matcher.ranges(&b.plain(), 1).is_empty()).then_some((i, 0, 0)))
+            .take(limit)
             .collect()
     }
     pub fn find_hit(&mut self, i: usize, offset: usize, raw: bool) {
@@ -99,7 +101,7 @@ impl State {
             self.source_jump = Some(block.start);
         }
     }
-    fn set_mode(&mut self, mode: Mode, ctx: &CanvasContext) {
+    pub(super) fn set_mode(&mut self, mode: Mode, ctx: &CanvasContext) {
         if self.mode == mode {
             return;
         }
@@ -271,6 +273,10 @@ pub fn show(
             &mut m,
         );
         area.min.x += w;
+    }
+    if let Some(zoom) = ui.gesture_zoom(area, v.zoom, 0.6, 3.) {
+        v.zoom = zoom;
+        ui.ctx().request_repaint();
     }
     if m.mode != Mode::Preview {
         let mut left = area;

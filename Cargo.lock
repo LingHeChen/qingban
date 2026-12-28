@@ -4435,7 +4435,7 @@ checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
 
 [[package]]
 name = "qingban-engine"
-version = "0.6.11"
+version = "0.6.12"
 dependencies = [
  "ahash",
  "anyhow",
@@ -4462,6 +4462,7 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "similar",
  "subsetter",
  "tempfile",
@@ -4474,7 +4475,7 @@ dependencies = [
 
 [[package]]
 name = "qingban-gpui"
-version = "0.6.11"
+version = "0.6.12"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -4490,6 +4491,7 @@ dependencies = [
  "mlua",
  "pulldown-cmark",
  "qingban-engine",
+ "raw-window-handle",
  "rayon",
  "same-file",
  "semver",

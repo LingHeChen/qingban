@@ -2,16 +2,46 @@
 //! print paths continue to use the native PDF. Editing and comparison can
 //! inspect original page streams without rasterising the source document.
 mod assembly;
+mod bookmark;
+pub use bookmark::{BookmarkChange, BookmarkInput, BookmarkRevision};
+mod crop;
+pub use crop::{CropImage, CropInput, CropRevision};
+mod decoration;
+pub use decoration::{DecorationInput, DecorationKind, PageDecoration};
+mod extract;
+mod raster;
+pub use PageFiles as SplitOutput;
+pub use raster::{ImageExport, ImagePreview, ImageRenderer, PreviewTile};
+mod forms;
+pub use forms::{
+    Form, FormField, FormInput, FormKind, FormValue, FormWidget, PdfRevision,
+    PdfRevision as FormRevision,
+};
 mod layout;
+pub use layout::LayoutIssue;
+mod markup;
+pub use markup::TextMark;
+mod merge;
+pub use merge::{MergeDocument, MergeInput, MergeRevision};
+pub(crate) mod navigation;
+pub use navigation::{Bookmark, LinkTarget, Outline};
 mod objects;
 mod original;
 mod original_image;
 mod page;
 mod paragraph;
 mod preview;
-pub use preview::{PreviewPage, PreviewSource};
+pub use preview::{PreviewPage, PreviewSource, TextMetrics};
+mod review;
+pub use review::{Review, ReviewKind, ReviewList, ReviewValue};
 mod search;
+mod selection;
+pub use selection::PageText;
+pub(crate) const MAX_SELECTION_UNITS: usize = 128 * 1024;
 mod transaction;
+pub use transaction::EditPage;
+mod trim;
+pub use trim::{PageTrim, PageTrimInput, PageTrimPreview, PageTrimRevision};
 
 use crate::native::{Page, Pdf};
 use anyhow::{Context, Result, bail, ensure};
@@ -20,6 +50,19 @@ pub use page::Space;
 pub use search::{ReplaceReport, ReplaceScope, SearchHit, SearchResults, SearchSource};
 use serde::{Deserialize, Serialize};
 use std::{cell::OnceCell, rc::Rc, sync::Arc};
+
+/// Temporary page exports are published as a single folder only after every
+/// file has finished. Dropping this value removes an incomplete or cancelled set.
+pub struct PageFiles {
+    stage: tempfile::TempDir,
+    suffix: &'static str,
+}
+
+impl PageFiles {
+    pub fn publish(self, name: &str) -> Result<std::path::PathBuf> {
+        crate::export::publish_folder(self.stage, name, self.suffix)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Id {
@@ -112,7 +155,11 @@ pub struct Item {
 
 /// Do not duplicate decoded image data or text lists in undo snapshots.
 #[derive(Default)]
-pub(crate) struct Cache(OnceCell<Result<Vec<Item>, String>>, OnceCell<Vec<Item>>);
+pub(crate) struct Cache {
+    objects: OnceCell<Result<Vec<Item>, String>>,
+    paragraphs: OnceCell<Vec<Item>>,
+    fonts: OnceCell<std::collections::HashMap<usize, String>>,
+}
 
 impl Clone for Cache {
     fn clone(&self) -> Self {
@@ -248,10 +295,10 @@ impl Parsed {
         Ok(Self { doc, page, space })
     }
 
-    fn scan(&self, require_original: bool) -> Result<Vec<Item>> {
+    fn scan(&self, require_original: bool, cache: Option<&Cache>) -> Result<Vec<Item>> {
         // Unrecognised text programs are never rewritten. The isolated
         // drawing layer can still be edited, e.g. on an image-only scan.
-        let mut items = match original::scan(&self.doc, self.page, self.space) {
+        let mut items = match original::scan_with_fonts(&self.doc, self.page, self.space, cache) {
             Ok(items) => items,
             Err(error) if require_original => return Err(error),
             Err(_) => Vec::new(),
@@ -381,6 +428,15 @@ impl Parsed {
 
 pub(crate) fn has_objects(data: &[u8]) -> bool {
     memchr::memmem::find(data, b"/QBEditLayer").is_some()
+        || memchr::memmem::find(data, b"/QBDecoration").is_some()
+        || trim::marked(data)
+}
+
+/// Native writers for rotations and notes may bypass the content editor.
+/// A signed document must be read-only there too. Only parse candidates,
+/// since ordinary PDFs can be opened without loading their entire object tree.
+pub(crate) fn signed_or_unreadable(data: &[u8]) -> bool {
+    memchr::memmem::find(data, b"/ByteRange").is_some() && page::open(data).is_err()
 }
 
 impl Page {
@@ -406,10 +462,10 @@ impl Pdf {
     /// rendering never instantiate the editing parser.
     pub fn items(&self, index: usize) -> Result<&[Item]> {
         let p = self.pages.get(index).context("找不到此页")?;
-        let result = p.items.0.get_or_init(|| {
+        let result = p.items.objects.get_or_init(|| {
             let load = || -> Result<Vec<Item>> {
                 ensure!(self.editable(), "此 PDF 限制编辑");
-                Parsed::open(p)?.scan(false)
+                Parsed::open(p)?.scan(false, Some(&p.items))
             };
             load().map_err(|error| format!("{error:#}"))
         });
@@ -417,6 +473,22 @@ impl Pdf {
             Ok(items) => Ok(items),
             Err(message) => bail!("{message}"),
         }
+    }
+
+    /// PDF BaseFont of the selected source line, or the first line of a
+    /// paragraph. New embedded text uses style settings instead.
+    pub fn source_font(&self, index: usize, id: Id) -> Option<&str> {
+        let (Id::Original(first) | Id::Paragraph { first, .. }) = id else {
+            return None;
+        };
+        self.items(index).ok()?;
+        self.pages
+            .get(index)?
+            .items
+            .fonts
+            .get()?
+            .get(&first)
+            .map(String::as_str)
     }
 
     /// Apply one atomic edit. Pending rotations, annotations, page order and

@@ -30,7 +30,7 @@ impl View {
             for e in &self.input.events {
                 let message = match e {
                     Event::Text(_) => "commit",
-                    Event::Paste(_) => "paste",
+                    Event::Paste(_) | Event::PasteWithOptions { .. } => "paste",
                     Event::Copy => "copy",
                     Event::Cut => "cut",
                     Event::Key { pressed: true, .. } => "key",
@@ -79,6 +79,13 @@ impl View {
         for cmd in out.commands {
             match cmd {
                 HostCommand::CopyText(s) => cx.write_to_clipboard(ClipboardItem::new_string(s)),
+                HostCommand::CopyPng(bytes) => {
+                    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes);
+                    cx.write_to_clipboard(ClipboardItem::from(image));
+                }
+                HostCommand::CopyLocal(text, marker) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(text, marker))
+                }
                 HostCommand::OpenLink(url) => cx.open_url(&url),
                 HostCommand::Close => close = true,
                 HostCommand::CancelClose => close = false,
@@ -106,6 +113,7 @@ impl View {
                     });
                 }
                 HostCommand::RequestPaste => self.input.paste(cx),
+                HostCommand::RequestPasteValues => self.input.paste_with_options(cx, true),
                 HostCommand::RequestCut => self.input.events.push(Event::Cut),
                 _ => (),
             }
@@ -141,7 +149,7 @@ impl View {
             cx.spawn(async move |view, cx| {
                 // show() may re-enter the main run loop. This task holds no
                 // borrow on the GPUI app, window or editor until it returns.
-                let result = panel.show();
+                let result = panel.show_async(cx).await;
                 let _ = view.update(cx, |v, cx| {
                     v.input.reset_events();
                     v.input.events.push(Event::PointerGone);

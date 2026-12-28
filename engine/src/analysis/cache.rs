@@ -35,6 +35,8 @@ pub struct Entry {
 pub struct Formulas {
     pub count: u32,
     pub missing: u32,
+    // Desktop-only statistic. Offline archive imports only read saved values.
+    pub calculated: u32,
 }
 
 fn stamp(path: &Path) -> Result<(u64, SystemTime)> {
@@ -171,6 +173,7 @@ impl Entry {
         let formulas = Formulas {
             count: num(45),
             missing: num(49),
+            calculated: 0,
         };
         let extra = num(53) as usize;
         let kind = match head[40] {

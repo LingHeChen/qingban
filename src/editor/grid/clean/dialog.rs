@@ -12,6 +12,7 @@ impl Dialog {
         u.spacing_mut().item_spacing = vec2(9., 6.);
         let (title, submit) = match self.which {
             Tool::Split => ("数据分列", "应用分列"),
+            Tool::Fill => ("填充空白", "应用填充"),
             Tool::Dedup => ("数据去重", "删除重复行"),
             Tool::Highlight => ("重复项高亮", "应用高亮"),
         };
@@ -22,11 +23,12 @@ impl Dialog {
             });
         });
         let old = self.req.clone();
-        let padded = self.which == Tool::Split;
+        let padded = matches!(self.which, Tool::Split | Tool::Fill);
         self.scope(u, sh);
         u.separator();
         match &mut self.req.operation {
             Operation::Split(opt) => split_options(u, opt, &mut self.req.trim),
+            Operation::Fill(opt) => fill_options(u, opt, sh.is_csv()),
             Operation::Deduplicate { keep_last } => {
                 u.horizontal(|u| {
                     note(u, "保留记录");
@@ -117,7 +119,9 @@ impl Dialog {
         u.horizontal(|u| {
             note(u, "数据范围");
             u.label(Caption::new(label).font(heavy(13.)).color(GREEN));
-            if single && self.which == Tool::Split && u.checkbox(&mut self.whole, "整列").changed()
+            if single
+                && matches!(self.which, Tool::Split | Tool::Fill)
+                && u.checkbox(&mut self.whole, "整列").changed()
             {
                 request.through_end = self.whole;
                 request.from.0 = if self.whole { 0 } else { self.original.lo.0 };
@@ -130,6 +134,13 @@ impl Dialog {
             }
             if request.through_end || request.to.0 > request.from.0 {
                 u.checkbox(&mut request.header, "首行为表头");
+            }
+            if (sh.has_hidden_rows() || sh.has_hidden_columns())
+                && u.checkbox(&mut request.include_hidden, "包含隐藏行列")
+                    .changed()
+                && !request.include_hidden
+            {
+                request.keys.retain(|&c| !sh.column_hidden(c));
             }
         });
     }
@@ -147,7 +158,9 @@ impl Dialog {
         u.horizontal(|u| {
             note(u, format!("判断列   {}/{}", req.keys.len(), count));
             if u.button("全选").clicked() {
-                req.keys = (first..=req.to.1).collect();
+                req.keys = (first..=req.to.1)
+                    .filter(|&c| req.include_hidden || !sh.column_hidden(c))
+                    .collect();
             }
             if u.button("清空").clicked() {
                 req.keys.clear();
@@ -175,6 +188,10 @@ impl Dialog {
                             vec2(width - 3., 26.),
                         );
                         let mut slot = sub(u, slot, ("key", col));
+                        if sh.column_hidden(col) && !req.include_hidden {
+                            note(&mut slot, format!("{} 列 · 已隐藏", column(col)));
+                            continue;
+                        }
                         let label =
                             if req.header && sh.ready(row) && !sh.input((row, col)).is_empty() {
                                 format!(
@@ -206,13 +223,25 @@ impl Dialog {
     fn heading(&self, p: &Preview) -> String {
         let count = p.affected;
         if count == 0 {
-            return if self.which == Tool::Split {
-                "未匹配分隔符，请更换分隔符".into()
-            } else {
-                "未找到重复项".into()
-            };
+            return match self.which {
+                Tool::Split => "未匹配分隔符，请更换分隔符",
+                Tool::Fill if p.skipped_blank != 0 => "空白格没有来源，请调整范围或改用固定值",
+                Tool::Fill => "选区内没有可填充的空白格",
+                _ => "未找到重复项",
+            }
+            .into();
         }
         match self.which {
+            Tool::Fill => {
+                let mut summary = format!("将填充 {count} 个空白格");
+                if p.skipped_blank > 0 {
+                    summary += &format!("   ·   {} 格无来源", p.skipped_blank);
+                }
+                if p.skipped_hidden > 0 {
+                    summary += &format!("   ·   跳过 {} 个隐藏行", p.skipped_hidden);
+                }
+                summary
+            }
             Tool::Split => format!(
                 "{count} 行可分列   ·   最多 {} 列   ·   写入 {} 至 {} 列",
                 p.target.1 + 1 - p.target.0,
@@ -252,10 +281,17 @@ impl Dialog {
                 .font(heavy(13.5))
                 .color(if p.affected > 0 { GREEN } else { SUB }),
         );
-        if p.affected == 0 {
+        if p.affected == 0 || p.skipped_hidden > 0 && self.which != Tool::Fill {
             note(
                 u,
-                format!("已检查 {} 行，跳过 {} 个空白项", p.rows, p.skipped_blank),
+                if p.skipped_hidden > 0 {
+                    format!(
+                        "已检查 {} 行，跳过 {} 个隐藏行、{} 个空白项",
+                        p.rows, p.skipped_hidden, p.skipped_blank
+                    )
+                } else {
+                    format!("已检查 {} 行，跳过 {} 个空白项", p.rows, p.skipped_blank)
+                },
             );
         }
         let by_row = matches!(
@@ -266,6 +302,8 @@ impl Dialog {
             let source = if let Some(other) = ex.matches {
                 if self.which == Tool::Dedup {
                     format!("删第 {} 行   留第 {} 行", ex.at.0 + 1, other.0 + 1)
+                } else if self.which == Tool::Fill {
+                    format!("{} → {}", address(other), address(ex.at))
                 } else if by_row {
                     format!("第 {}、{} 行", other.0 + 1, ex.at.0 + 1)
                 } else {
@@ -276,7 +314,7 @@ impl Dialog {
             };
             let w = if self.which == Tool::Split {
                 72.
-            } else if self.which == Tool::Dedup {
+            } else if matches!(self.which, Tool::Dedup | Tool::Fill) {
                 186.
             } else {
                 133.
@@ -325,6 +363,21 @@ impl Dialog {
         if let Some(Ok(p)) = &self.ready
             && p.needs_confirmation()
         {
+            if p.hidden_affected > 0 {
+                let warning = if self.which == Tool::Fill {
+                    format!("确认同时填充 {} 个隐藏的空白格", p.hidden_affected)
+                } else {
+                    format!(
+                        "确认删除含 {} 条隐藏记录的整行，包括未选列",
+                        p.hidden_affected
+                    )
+                };
+                u.checkbox(
+                    &mut self.approved,
+                    Caption::new(warning).color(rgb(0x914515)),
+                );
+                return;
+            }
             let first = p.first_conflict.map(address).unwrap_or_default();
             let what = match (p.conflicts, p.formulas) {
                 (0, n) => format!("{n} 个公式"),
@@ -338,13 +391,15 @@ impl Dialog {
             );
         } else {
             let note = match self.which {
+                Tool::Fill if projected => "按筛选后的顺序填充，应用后回到原表。可一次撤销。",
+                Tool::Fill => "只填选区内的空白格，保留已有值、公式和合并单元格。可一次撤销。",
                 Tool::Highlight => "仅在当前表中显示，编辑后自动更新，不改动文件或底色。",
                 Tool::Split if projected => "仅处理可见行，应用后回到原表。结果按文本保存。",
                 Tool::Split => "结果按文本写入，保留前导零。只覆盖实际分出的字段。",
                 Tool::Dedup if projected => {
                     "按可见顺序删除重复项所在整行，含未选列。隐藏行保留，完成后回到原表。"
                 }
-                Tool::Dedup => "将删除重复项所在的整行，包含未选中的列。可一次撤销。",
+                Tool::Dedup => "将删除重复项所在的整行，包含未选列和隐藏列。可一次撤销。",
             };
             let tone = if self.which == Tool::Dedup {
                 rgb(0x914515)
@@ -356,6 +411,37 @@ impl Dialog {
             });
         }
     }
+}
+
+fn fill_options(u: &mut Pane, opt: &mut Fill, csv: bool) {
+    u.horizontal(|u| {
+        note(u, "填充方式");
+        u.selectable_value(opt, Fill::Above, "同上方");
+        u.selectable_value(opt, Fill::Below, "同下方");
+        let fixed = matches!(opt, Fill::Fixed { .. });
+        if u.selectable_label(fixed, "固定值").clicked() && !fixed {
+            *opt = Fill::Fixed {
+                value: String::new(),
+                as_text: false,
+            };
+            u.memory_mut(|m| m.request_focus(Id::new("fill-value")));
+        }
+    });
+    u.horizontal(|u| match opt {
+        Fill::Fixed { value, as_text } => {
+            u.add(
+                TextField::singleline(value)
+                    .id(Id::new("fill-value"))
+                    .desired_width(195.)
+                    .hint_text("输入数字或文本"),
+            );
+            if !csv {
+                u.checkbox(as_text, "按文本填充");
+                note(u, "不会执行输入的公式");
+            }
+        }
+        _ => note(u, "各列独立取最近的非空值。遇到公式时仅复制计算结果。"),
+    });
 }
 
 fn split_options(u: &mut Pane, opt: &mut Split, trim: &mut bool) {

@@ -12,6 +12,63 @@ pub(crate) enum Encoding {
     Gbk,
 }
 
+// GBK has no marker. If an edit removes the last invalid UTF-8 sequence,
+// reopening can change characters even though the bytes encoded successfully.
+// Test the complete stream, never individual CSV records. Carry at most the
+// incomplete UTF-8 code point between encoder chunks.
+#[derive(Default)]
+pub(crate) struct GbkStream {
+    bytes: usize,
+    different: bool,
+    invalid_utf8: bool,
+    starts_with_bom: bool,
+    carry: Vec<u8>,
+}
+
+impl GbkStream {
+    pub fn written(&self) -> usize {
+        self.bytes
+    }
+
+    pub fn write(&mut self, out: &mut (impl Write + ?Sized), mut text: &str) -> Result<()> {
+        ensure!(!text.contains('\0'), "文本中包含空字符，请先移除");
+        while !text.is_empty() {
+            let (piece, rest) = text.split_at(text.floor_char_boundary(64 * 1024));
+            let (bytes, _, errors) = encoding_rs::GBK.encode(piece);
+            ensure!(!errors, "有字符无法保存为 GBK，请选择 UTF-8 编码");
+            self.bytes += bytes.len();
+            if !self.invalid_utf8 {
+                self.different |= piece.as_bytes() != bytes.as_ref();
+                if self.different {
+                    self.carry.extend_from_slice(&bytes);
+                    if self.carry.len() == self.bytes {
+                        self.starts_with_bom = self.carry.starts_with(Encoding::Utf8Bom.bom());
+                    }
+                    match std::str::from_utf8(&self.carry) {
+                        Ok(_) => self.carry.clear(),
+                        Err(e) if e.error_len().is_none() => {
+                            self.carry.drain(..e.valid_up_to());
+                        }
+                        Err(_) => self.invalid_utf8 = true,
+                    }
+                }
+            }
+            out.write_all(&bytes)?;
+            text = rest;
+        }
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<()> {
+        ensure!(
+            !self.starts_with_bom
+                && (!self.different || self.invalid_utf8 || !self.carry.is_empty()),
+            "GBK 内容重新打开时会被误识别，请先在工具栏转为 UTF-8"
+        );
+        Ok(())
+    }
+}
+
 impl Encoding {
     pub fn read(mut bytes: Vec<u8>) -> Result<(Self, String)> {
         let (encoding, text) =
@@ -76,9 +133,9 @@ impl Encoding {
         match self {
             Self::Utf8 | Self::Utf8Bom => out.write_all(text.as_bytes())?,
             Self::Gbk => {
-                let (bytes, _, errors) = encoding_rs::GBK.encode(text);
-                ensure!(!errors, "有字符无法保存为 GBK，请选择 UTF-8 编码");
-                out.write_all(&bytes)?;
+                let mut stream = GbkStream::default();
+                stream.write(out, text)?;
+                stream.finish()?;
             }
             Self::Utf16Le | Self::Utf16Be => {
                 for unit in text.encode_utf16() {

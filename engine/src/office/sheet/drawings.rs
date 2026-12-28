@@ -3,6 +3,8 @@
 use super::*;
 use slides::{Chart, ChartKind, Graphic};
 use std::sync::OnceLock;
+#[cfg(test)]
+mod tests;
 mod write;
 pub(in crate::office) use write::import_charts;
 pub(super) use write::{attach, owners, save};
@@ -40,6 +42,7 @@ struct Source {
 }
 #[derive(Default)]
 struct Linked {
+    preview: bool,
     versions: Vec<(usize, u64)>,
     items: Arc<Vec<SheetDrawing>>,
 }
@@ -214,49 +217,33 @@ fn read(sheet: &Sheet) -> Result<Source> {
         items: Arc::new(items),
     })
 }
-fn values(sheet: &Sheet, s: &str) -> Option<(Coord, Coord)> {
-    let (tab, a, b) = slides::chart_range(s)?;
-    (tab.eq_ignore_ascii_case(&sheet.name) && (!sheet.paged() || sheet.ready(b.0)))
-        .then_some((a, b))
-}
 fn coords(a: Coord, b: Coord) -> impl Iterator<Item = Coord> {
     (a.0..=b.0).flat_map(move |r| (a.1..=b.1).map(move |c| (r, c)))
 }
-fn refresh(sheet: &Sheet, chart: &mut Chart, initial: bool) -> bool {
-    let mut calc = Calc::for_view(sheet);
+fn refresh(calc: &mut Calc<'_>, chart: &mut Chart, initial: bool, preview: bool) -> bool {
+    use CalcError::{Limit, Pending, Unsupported};
     let mut used = 0;
     for (j, s) in chart.series.iter_mut().enumerate() {
         for (k, formula) in s.references.iter().enumerate() {
-            if k == 1
-                && j == 0
-                && chart.kind.hierarchy()
-                && let Some((name, a, b)) = formula.as_ref().and_then(|f| slides::chart_area(f))
-                && name.eq_ignore_ascii_case(&sheet.name)
-                && (!sheet.paged() || sheet.ready(b.0))
-                && b.1 > a.1
-                && b.1 - a.1 < 16
-            {
-                used += (b.0 - a.0 + 1) * (b.1 - a.1 + 1);
-                if used > 262144 {
-                    return false;
+            let hierarchy = k == 1 && j == 0 && chart.kind.hierarchy();
+            let Some((name, a, b)) = formula.as_deref().and_then(|f| {
+                if hierarchy {
+                    slides::chart_area(f)
+                } else {
+                    slides::chart_range(f)
                 }
-                if initial
-                    || coords(a, b).any(|at| sheet.edits.contains_key(&at) || sheet.is_formula(at))
-                {
-                    let mut labels = (a.1..=b.1).rev().map(|col| {
-                        (a.0..=b.0)
-                            .map(|r| calc.display((r, col)))
-                            .collect::<Vec<_>>()
-                    });
-                    chart.categories = labels.next().unwrap_or_default();
-                    chart.levels = labels.collect();
-                }
-                continue;
-            }
-            let Some((a, b)) = formula.as_ref().and_then(|f| values(sheet, f)) else {
+            }) else {
                 continue;
             };
-            used += b.0 - a.0 + b.1 - a.1 + 1;
+            let Some((index, sheet)) = calc.named_sheet(&name) else {
+                continue;
+            };
+            if hierarchy && b.1 - a.1 >= 16
+                || !sheet.ready(b.0) && (preview || sheet.paged() || sheet.load().is_err())
+            {
+                continue;
+            }
+            used += (b.0 - a.0 + 1) * (b.1 - a.1 + 1);
             if used > 262144 {
                 return false;
             }
@@ -267,25 +254,68 @@ fn refresh(sheet: &Sheet, chart: &mut Chart, initial: bool) -> bool {
             {
                 continue;
             }
-            if k == 0 {
-                s.name = calc.display(a);
+            // A chart, its source cells and their dependencies may all be
+            // on different sheets. Use a single workbook calculation context.
+            // Preserve an existing cache on an unavailable calculation, never
+            // on an intentional clear or an actual spreadsheet error.
+            let mut local = Calc::for_view(sheet);
+            let mut label = |at: Coord, old: Option<&String>| {
+                if !sheet.is_formula(at) {
+                    return local.display(at);
+                }
+                match calc.value_in(index, at) {
+                    Ok(v) => v.formatted(sheet, at),
+                    Err(e @ (Pending | Unsupported | Limit)) if !sheet.edits.contains_key(&at) => {
+                        old.cloned()
+                            .or_else(|| sheet.cached(at).map(Cow::into_owned))
+                            .unwrap_or_else(|| e.label().into())
+                    }
+                    Err(e) => e.label().into(),
+                }
+            };
+            if hierarchy && b.1 > a.1 {
+                let mut labels = (a.1..=b.1).rev().enumerate().map(|(level, col)| {
+                    let old = if level == 0 {
+                        Some(&chart.categories)
+                    } else {
+                        chart.levels.get(level - 1)
+                    };
+                    (a.0..=b.0)
+                        .map(|r| label((r, col), old.and_then(|x| x.get(r - a.0))))
+                        .collect::<Vec<_>>()
+                });
+                let categories = labels.next().unwrap_or_default();
+                chart.levels = labels.collect();
+                chart.categories = categories;
+            } else if k == 0 {
+                s.name = label(a, Some(&s.name));
             } else if k == 1 && !s.kind.xy() {
                 if j == 0 {
-                    chart.categories = coords(a, b).map(|at| calc.display(at)).collect();
+                    chart.categories = coords(a, b)
+                        .enumerate()
+                        .map(|(i, at)| label(at, chart.categories.get(i)))
+                        .collect();
                 }
             } else {
-                let data = coords(a, b)
-                    .map(|at| {
-                        calc.number(at)
-                            .ok()
-                            .or_else(|| sheet.cached(at)?.parse().ok())
+                let points = match k {
+                    1 => &mut s.x,
+                    2 => &mut s.values,
+                    _ => &mut s.sizes,
+                };
+                *points = coords(a, b)
+                    .enumerate()
+                    .map(|(i, at)| match calc.value_in(index, at) {
+                        Ok(Scalar::Number(n)) => Some(n),
+                        Err(Pending | Unsupported | Limit) if !sheet.edits.contains_key(&at) => {
+                            points
+                                .get(i)
+                                .copied()
+                                .flatten()
+                                .or_else(|| sheet.cached(at)?.parse().ok())
+                        }
+                        _ => None,
                     })
                     .collect();
-                match k {
-                    1 => s.x = data,
-                    2 => s.values = data,
-                    _ => s.sizes = data,
-                }
             }
         }
     }
@@ -320,6 +350,7 @@ impl Sheet {
         }
         self.layer.refreshed.get_or_init(|| {
             let mut objects = base.to_vec();
+            let mut calc = Calc::for_view(self);
             for item in &mut objects {
                 if let Graphic::Chart(c) = item.object.graphic()
                     && c.linked()
@@ -327,7 +358,7 @@ impl Sheet {
                     let mut updated = c.clone();
                     let inserted = item.object.index().is_none();
                     if (inserted || !self.edits.is_empty())
-                        && refresh(self, &mut updated, inserted)
+                        && refresh(&mut calc, &mut updated, inserted, true)
                         && updated != *c
                     {
                         let _ = item.object.update(Graphic::Chart(updated));
@@ -340,42 +371,69 @@ impl Sheet {
     /// Live links to another sheet. A cell edit on an unrelated sheet
     /// never opens the other sheets or forces their row indexes to load.
     pub fn linked_drawings(&self, before: &[Sheet], after: &[Sheet]) -> Arc<Vec<SheetDrawing>> {
-        let local = self.local_drawings();
-        if local.is_empty() || before.is_empty() && after.is_empty() {
-            return local.clone();
+        self.contextual_drawings(before, after, true)
+    }
+    fn contextual_drawings(
+        &self,
+        before: &[Sheet],
+        after: &[Sheet],
+        preview: bool,
+    ) -> Arc<Vec<SheetDrawing>> {
+        let base = self.originals();
+        if base.is_empty() || before.is_empty() && after.is_empty() {
+            return self.local_drawings().clone();
         }
-        let other = || {
-            before
-                .iter()
-                .chain(after)
-                .enumerate()
-                .filter(|(_, sheet)| !sheet.edits.is_empty())
-        };
-        let mut versions = other()
+        let mut versions = before
+            .iter()
+            .chain(after)
+            .enumerate()
+            .filter(|(_, sheet)| sheet.values_changed())
             .map(|(i, s)| (i, s.layer.epoch()))
             .collect::<Vec<_>>();
-        if versions.is_empty() {
-            return local.clone();
+        if versions.is_empty() && !self.values_changed() && !self.layer.changed() {
+            return base.clone();
         }
         versions.push((usize::MAX, self.layer.epoch()));
-        let mut guard = self.layer.linked.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.versions == versions && guard.items.len() == local.len() {
-            return guard.items.clone();
+        // Do not block the UI on background formula evaluation during a save.
+        let cache = || self.layer.linked.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let guard = cache();
+            if guard.preview == preview
+                && guard.versions == versions
+                && guard.items.len() == base.len()
+            {
+                return guard.items.clone();
+            }
         }
-        let mut result = local.clone();
-        for (i, item) in local.iter().enumerate() {
+        // Viewports must not initialise cold dependencies while painting.
+        // Saving can evaluate them and must not reuse a partial preview.
+        let empty = Default::default();
+        let mut calc = if preview {
+            Calc::grid(self, before, after, &empty)
+        } else {
+            Calc::with_siblings(self, before, after)
+        };
+        let mut result = base.clone();
+        for (i, item) in base.iter().enumerate() {
             if let Graphic::Chart(c) = item.object.graphic()
                 && c.linked()
             {
                 let mut updated = c.clone();
-                if other().all(|(_, s)| refresh(s, &mut updated, false)) && updated != *c {
+                if refresh(
+                    &mut calc,
+                    &mut updated,
+                    item.object.index().is_none(),
+                    preview,
+                ) && updated != *c
+                {
                     let _ = Arc::make_mut(&mut result)[i]
                         .object
                         .update(Graphic::Chart(updated));
                 }
             }
         }
-        *guard = Linked {
+        *cache() = Linked {
+            preview,
             versions,
             items: result.clone(),
         };
@@ -636,7 +694,7 @@ impl Sheet {
             c.set_volume(count == 5)?;
         }
         ensure!(
-            refresh(self, &mut c, true)
+            refresh(&mut Calc::for_view(self), &mut c, true, true)
                 && c.series
                     .iter()
                     .any(|s| s.values.iter().any(Option::is_some)),
@@ -653,6 +711,6 @@ impl Book {
         let Some(sheet) = self.sheets.get(index) else {
             return Default::default();
         };
-        sheet.linked_drawings(&self.sheets[..index], &self.sheets[index + 1..])
+        sheet.contextual_drawings(&self.sheets[..index], &self.sheets[index + 1..], false)
     }
 }

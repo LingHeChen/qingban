@@ -96,6 +96,23 @@ pub(super) fn show(ui: &mut Pane, d: &mut Markdown, m: &mut State, v: &mut View)
     let id = panel.id().with("source-text");
     m.editor_id = Some(id);
     let size = (15. * v.zoom).max(9.);
+    let zoomed = m
+        .source_layout
+        .as_ref()
+        .is_some_and(|(old, _, _)| *old != size);
+    let anchor = m.source_layout.take().and_then(|(_, origin, layout)| {
+        if !zoomed {
+            return None;
+        }
+        let pos = ui
+            .input(|i| i.pointer.interact_pos())
+            .filter(|p| r.contains(*p))
+            .unwrap_or_else(|| r.center());
+        let old = layout.upgrade()?;
+        let cursor = old.cursor_from_pos(pos - origin);
+        let baseline = origin.y + old.pos_from_cursor(cursor).top();
+        Some((cursor, baseline))
+    });
     let jump = m
         .source_jump
         .take()
@@ -156,6 +173,7 @@ pub(super) fn show(ui: &mut Pane, d: &mut Markdown, m: &mut State, v: &mut View)
     };
     let out = Scroller::vertical()
         .id_salt("md-source")
+        .zoom_anchor(size, vec2(0., 23.))
         .auto_shrink([false, false])
         .show_viewport(&mut panel, |ui, viewport| {
             ui.add_space(23.);
@@ -175,7 +193,15 @@ pub(super) fn show(ui: &mut Pane, d: &mut Markdown, m: &mut State, v: &mut View)
                     .pos_from_cursor(TextOffset::new(offset))
                     .translate(edit.paragraph_pos.to_vec2());
                 ui.scroll_to_rect(line.expand2(vec2(0., 22.)), Some(Align::Min));
+            } else if let Some((cursor, baseline)) = anchor {
+                let new_y = edit.paragraph_pos.y + edit.paragraph.pos_from_cursor(cursor).top();
+                let top = r.top() + new_y - baseline;
+                ui.scroll_to_rect(
+                    Rect::from_min_size(pos2(r.left() + pad, top), vec2(1., 1.)),
+                    Some(Align::Min),
+                );
             }
+            m.source_layout = Some((size, edit.paragraph_pos, Arc::downgrade(&edit.paragraph)));
             if edit.response.changed() {
                 m.invalidate();
                 changed = true;
@@ -187,7 +213,7 @@ pub(super) fn show(ui: &mut Pane, d: &mut Markdown, m: &mut State, v: &mut View)
             ui.add_space(32.);
             top
         });
-    if jump.is_none() && (m.source_offset - out.state.offset.y).abs() >= 0.5 {
+    if !zoomed && jump.is_none() && (m.source_offset - out.state.offset.y).abs() >= 0.5 {
         let start = byte(&d.text, out.inner);
         let top = m
             .blocks

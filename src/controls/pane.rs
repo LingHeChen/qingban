@@ -67,13 +67,31 @@ impl Hit {
             && self.p.up == Some(PointerButton::Primary)
     }
     pub fn double_clicked(&self) -> bool {
-        self.clicked() && self.p.double
+        self.clicked() && self.primary_click_count() == 2
+    }
+    pub fn triple_clicked(&self) -> bool {
+        self.clicked() && self.primary_click_count() == 3
+    }
+    pub fn primary_click_count(&self) -> u8 {
+        if self.owner {
+            self.p.primary_click_count()
+        } else {
+            0
+        }
     }
     pub fn secondary_clicked(&self) -> bool {
         self.owner && self.hover && !self.p.dragging && self.p.up == Some(PointerButton::Secondary)
     }
     pub fn drag_started_by(&self, b: PointerButton) -> bool {
         self.dragged_by(b) && self.p.start_drag
+    }
+    /// Selection and resize gestures must observe a threshold crossing
+    /// even when the pointer was released before the next display frame.
+    pub fn primary_drag_began(&self) -> bool {
+        self.sense.drag && self.p.start_drag && (self.dragged() || self.drag_stopped())
+    }
+    pub fn drag_origin(&self) -> Option<Location> {
+        self.primary_drag_began().then_some(self.p.origin)
     }
     pub fn dragged_by(&self, b: PointerButton) -> bool {
         self.owner && self.sense.drag && self.p.dragging && self.p.button == Some(b)
@@ -234,6 +252,12 @@ impl Pane {
             reveal: None,
             menu_depth: 0,
         }
+    }
+    /// A non-modal suggestion list. The text field keeps keyboard focus.
+    pub fn suggestions(ctx: &CanvasContext, id: Id, bounds: Rect) -> Self {
+        let mut pane = Self::layer(ctx, id, bounds, Order::Foreground);
+        pane.set_clip_rect(bounds.intersect(ctx.content_rect()));
+        pane
     }
     pub fn child(&self, id: Id, bounds: Rect, layout: Layout) -> Self {
         let mut child = Self::layer(self.ctx(), id, bounds, self.brush.order);

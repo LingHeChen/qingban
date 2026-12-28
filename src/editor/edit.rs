@@ -1,4 +1,5 @@
 use super::*;
+mod overflow;
 pub fn show(ui: &mut Pane, t: &mut Tab, resume: bool) -> Command {
     let mut cmd = Command::None;
     let r = ui.max_rect();
@@ -24,22 +25,13 @@ pub fn show(ui: &mut Pane, t: &mut Tab, resume: bool) -> Command {
     if matches!(t.body, Body::Pdf(_) | Body::Word(_)) && compare::toolbar(ui, &mut tools, resume) {
         cmd = Command::Compare;
     }
-    let mut box_ui = sub(ui, tools, "format-tools");
-    Scroller::horizontal()
-        .id_salt("tools")
-        .show(&mut box_ui, |u| {
-            u.spacing_mut().item_spacing.x = 2.;
-            u.horizontal_centered(|u| {
-                u.set_height(40.);
-                match &mut t.body {
-                    Body::Word(d) => word::toolbar(u, d, v),
-                    Body::Markdown(d) => markdown::toolbar(u, d, v),
-                    Body::Slides(d) => slides::toolbar(u, d, v),
-                    Body::Sheet(d) => grid::toolbar(u, d, v, &mut cmd),
-                    Body::Pdf(d) => pdf::toolbar(u, d, v, &mut cmd),
-                }
-            });
-        });
+    overflow::tools(ui, tools, |u| match &mut t.body {
+        Body::Word(d) => word::toolbar(u, d, v),
+        Body::Markdown(d) => markdown::toolbar(u, d, v),
+        Body::Slides(d) => slides::toolbar(u, d, v),
+        Body::Sheet(d) => grid::toolbar(u, d, v, &mut cmd),
+        Body::Pdf(d) => pdf::toolbar(u, d, v, &mut cmd),
+    });
     if v.find.open {
         let sr = Rect::from_min_size(canvas.min, vec2(canvas.width(), 44.));
         canvas.min.y += 44.;

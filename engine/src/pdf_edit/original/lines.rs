@@ -8,7 +8,7 @@ pub(super) struct Line {
     pub item: Item,
     pub last: usize,
     pub glyphs: Option<Vec<Glyph>>,
-    font: Vec<u8>,
+    pub(super) font: Vec<u8>,
     slot: usize,
     boundary: usize,
     horizontal: bool,

@@ -17,7 +17,7 @@ def environment(profile, media):
     init = "set -e\n" + ("source scripts/media-env.sh\n" if media else "")
     init += """source scripts/release-env.sh
 python3 -c 'import json, os
-print(json.dumps({k: v for k, v in os.environ.items() if k.startswith("QB_") or k in ("PATH", "CARGO_ENCODED_RUSTFLAGS")}))'"""
+print(json.dumps({k: v for k, v in os.environ.items() if k.startswith("QB_") or k in ("PATH", "CARGO_ENCODED_RUSTFLAGS", "LUAU_CXXFLAGS")}))'"""
     env.update(json.loads(subprocess.check_output(["/bin/bash", "-c", init], cwd=ROOT, env=env)))
     return env
 

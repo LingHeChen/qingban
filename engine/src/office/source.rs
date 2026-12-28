@@ -44,7 +44,12 @@ impl Source {
         Self::open_bounded(path, 256)
     }
     pub(super) fn open_bounded(path: &Path, max_mib: u64) -> io::Result<Self> {
-        let file = File::open(path)?;
+        Self::file(File::open(path)?, max_mib, false)
+    }
+    pub(super) fn temporary(file: File) -> io::Result<Self> {
+        Self::file(file, 256, true)
+    }
+    fn file(file: File, max_mib: u64, _private: bool) -> io::Result<Self> {
         let meta = file.metadata()?;
         if !meta.is_file() {
             return Err(io::Error::other("打开工作簿需要普通文件"));
@@ -57,7 +62,7 @@ impl Source {
         #[cfg(windows)]
         let file = InputFile(std::sync::Mutex::new(WinFile {
             file,
-            private: false,
+            private: _private,
         }));
         Ok(Self::File {
             file: Arc::new(file),

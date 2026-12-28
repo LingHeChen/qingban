@@ -5,6 +5,10 @@ pub mod analysis;
 pub mod clean;
 pub mod compare;
 pub mod export;
+mod font_effects;
+pub use font_effects::{FontEffects, FontScript, Highlight, Strike};
+mod word_boundaries;
+pub use word_boundaries::word_range;
 pub mod markdown;
 #[cfg_attr(not(feature = "media-ffmpeg"), path = "media_disabled.rs")]
 pub mod media;
@@ -16,6 +20,7 @@ pub mod native;
 pub mod office;
 pub mod pdf_edit;
 pub mod printing;
+pub mod recovery;
 mod text_file;
 
 use anyhow::{Context, Result, ensure};
@@ -180,23 +185,21 @@ impl Body {
         }
     }
     pub fn save(&self, path: &Path) -> Result<()> {
+        self.stage(path)?.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+
+    /// Write and sync a sibling temporary file. The desktop checks for
+    /// concurrent changes after serialization, immediately before publishing.
+    pub fn stage(&self, path: &Path) -> Result<tempfile::NamedTempFile> {
         ensure!(
             Kind::from_path(path) == Some(self.kind()),
             "文件后缀与内容不符"
         );
         if let Self::Sheet(book) = self {
-            book.stage(path)?.persist(path).map_err(|e| e.error)?;
-            return Ok(());
+            return book.stage(path);
         }
-        let data = self.bytes()?;
-        if self.kind() == Kind::Markdown {
-            stage_file(path, true, |f| Ok(f.write_all(&data)?))?
-                .persist(path)
-                .map_err(|e| e.error)?;
-            Ok(())
-        } else {
-            atomic_save(path, &data)
-        }
+        stage_bytes(path, &self.bytes()?, self.kind() == Kind::Markdown)
     }
 }
 fn read_document(path: &Path) -> Result<Vec<u8>> {
@@ -215,10 +218,19 @@ fn read_document(path: &Path) -> Result<Vec<u8>> {
 }
 
 pub fn atomic_save(path: &Path, bytes: &[u8]) -> Result<()> {
-    stage_file(path, false, |f| Ok(f.write_all(bytes)?))?
+    stage_bytes(path, bytes, false)?
         .persist(path)
         .map_err(|e| e.error)?;
     Ok(())
+}
+
+/// Stage an already serialized document, including a verified PDF copy.
+pub fn stage_bytes(
+    path: &Path,
+    bytes: &[u8],
+    allow_empty: bool,
+) -> Result<tempfile::NamedTempFile> {
+    stage_file(path, allow_empty, |f| Ok(f.write_all(bytes)?))
 }
 
 fn stage_file(
@@ -259,6 +271,7 @@ pub struct Style {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub effects: FontEffects,
     pub color: u32,
     pub align: Align,
 }
@@ -270,6 +283,7 @@ impl Default for Style {
             bold: false,
             italic: false,
             underline: false,
+            effects: FontEffects::default(),
             color: 0x222b35,
             align: Align::Left,
         }
@@ -309,13 +323,28 @@ impl Picture {
             path.metadata()?.len() < 32 * 1024 * 1024,
             "图片请控制在 32 MB 以内"
         );
-        let mut img = Self::from_bytes(std::fs::read(path)?)?;
-        if !matches!(
+        Self::import(std::fs::read(path)?, false)
+    }
+    /// A clipboard entry may consist of only a header. Check that it decodes
+    /// before making an undo state that would save the damaged image.
+    pub fn from_clipboard(bytes: Vec<u8>) -> Result<Self> {
+        Self::import(bytes, true)
+    }
+    fn import(bytes: Vec<u8>, check_pixels: bool) -> Result<Self> {
+        ensure!(bytes.len() < 32 * 1024 * 1024, "图片请控制在 32 MB 以内");
+        let mut img = Self::from_bytes(bytes)?;
+        let native = matches!(
             image::guess_format(&img.bytes)?,
             image::ImageFormat::Png | image::ImageFormat::Jpeg
-        ) {
+        );
+        if !native || check_pixels {
+            let pixels = image::load_from_memory(&img.bytes)?;
+            if native {
+                return Ok(img);
+            }
             let mut out = std::io::Cursor::new(Vec::new());
-            image::load_from_memory(&img.bytes)?.write_to(&mut out, image::ImageFormat::Png)?;
+            pixels.write_to(&mut out, image::ImageFormat::Png)?;
+            ensure!(out.position() < 32 * 1024 * 1024, "转换后的图片超过 32 MB");
             img.bytes = out.into_inner().into();
         }
         Ok(img)

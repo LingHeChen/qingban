@@ -168,7 +168,7 @@ impl Pdf {
             .pages
             .get(index)?
             .items
-            .1
+            .paragraphs
             .get_or_init(|| blocks(items).into_iter().map(|b| b.item).collect());
         let at =
             blocks.partition_point(|it| matches!(it.id, Id::Paragraph{last,..} if last<target));

@@ -448,6 +448,7 @@ pub fn on_center(p: &Brush, id: Icon, pt: Location, size: f32, col: Ink) {
 pub fn shortcut(s: &str) -> std::borrow::Cow<'_, str> {
     if cfg!(windows) && s.contains(['⌘', '⇧']) {
         s.replace("⇧ ⌘ ", "Ctrl+Shift+")
+            .replace("⌥ ⌘ ", "Ctrl+Alt+")
             .replace("⇧⌘", "Ctrl+Shift+")
             .replace("⌘ ", "Ctrl+")
             .replace('⌘', "Ctrl+")

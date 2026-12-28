@@ -104,7 +104,7 @@ impl Canvas<'_> {
             (self.start.y as f64 + self.axis.top(r)) as f32,
         ) + vec2(off[0], off[1]) * self.scale
     }
-    pub(super) fn draw(&self, u: &mut Pane, v: &mut View, items: &[SheetDrawing]) {
+    pub(super) fn draw(&self, u: &mut Pane, v: &mut View, items: &[SheetDrawing], part: usize) {
         for (i, d) in items.iter().enumerate() {
             let top = self.at(d.from, d.offset);
             let [w, h] = d.object.size();
@@ -116,7 +116,7 @@ impl Canvas<'_> {
             if !clip.is_positive() {
                 continue;
             }
-            let mut canvas = sub(u, clip, ("sheet-drawing", i));
+            let mut canvas = sub(u, clip, ("sheet-drawing", part, i));
             graphic::embedded(
                 &mut canvas,
                 v,

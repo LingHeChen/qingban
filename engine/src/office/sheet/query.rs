@@ -1,12 +1,21 @@
 //! Filtering and sorting never shuffle cells. The projection is a list of
 //! physical row numbers, so a correction cannot detach a value from its order.
+use super::super::formula::FormulaReport;
+pub mod combine;
+mod export;
+mod order;
+mod pivot;
+pub mod reconcile;
+mod values;
 use super::*;
+pub use pivot::{Aggregate, Pivot, PivotReport, Sort as PivotSort};
 use std::{
     cmp::Ordering,
     collections::HashSet,
     io::{BufWriter, Seek, SeekFrom},
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
 };
+pub use values::ValueList;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Op {
@@ -23,12 +32,19 @@ pub enum Op {
     NonEmpty,
     Duplicate,
     Different(usize),
+    OneOf,
+    Except,
 }
 impl Op {
     pub fn needs_value(self) -> bool {
         !matches!(
             self,
-            Self::Empty | Self::NonEmpty | Self::Duplicate | Self::Different(_)
+            Self::Empty
+                | Self::NonEmpty
+                | Self::Duplicate
+                | Self::Different(_)
+                | Self::OneOf
+                | Self::Except
         )
     }
 }
@@ -41,8 +57,8 @@ pub struct Rule {
 #[derive(Clone, Default, Debug)]
 pub struct Query {
     pub rules: Vec<Rule>,
-    /// Column and direction (true = descending).
-    pub sort: Option<(usize, bool)>,
+    /// Keys in priority order. Each pair is (column, descending).
+    pub sort: Vec<(usize, bool)>,
     pub total: Option<usize>,
     /// Original row used as the header. Rows before it are outside the view.
     pub header: Option<usize>,
@@ -54,6 +70,9 @@ pub struct Projection {
     pub numbers: usize,
     pub sum: f64,
     pub cached: bool,
+    /// Count failures in all queried columns, including formulas in filter
+    /// criteria that could have excluded a row from the result.
+    pub unavailable: usize,
     /// Signed difference for the first column comparison, over matched rows
     /// that contain two numeric values. Never coerce missing amounts to zero.
     pub difference: Option<Difference>,
@@ -86,14 +105,32 @@ impl Progress {
 }
 #[derive(Default)]
 struct Field {
+    num: Option<NumberFormat>,
     value: String,
     number: Option<f64>,
     cached: bool,
+    unavailable: bool,
 }
 impl Field {
+    fn formula<const RAW: bool>(&mut self, calc: &mut Calc<'_>, at: Coord) {
+        let result = calc.value(at);
+        if RAW && let Ok(Scalar::Number(n)) = &result {
+            self.value = n.to_string();
+            self.cached = false;
+        } else {
+            (self.value, self.cached) = calc.formula_display(at, &result);
+        }
+        self.unavailable = result.is_err() && !self.cached;
+        self.number = match result {
+            Ok(Scalar::Number(n)) => Some(n),
+            _ => None,
+        };
+    }
     fn raw(&mut self, raw: &str, literal: bool) {
         self.cached = false;
+        self.unavailable = false;
         self.value.clear();
+        self.num = None;
         self.value.push_str(raw);
         self.number = if literal {
             None
@@ -146,36 +183,6 @@ impl Field {
         }
     }
 }
-#[derive(Debug)]
-enum Key {
-    Number(f64),
-    Text(String),
-    Blank,
-}
-impl Key {
-    fn from(field: &Field) -> Self {
-        if let Some(n) = field.number {
-            Self::Number(n)
-        } else if field.value.is_empty() {
-            Self::Blank
-        } else {
-            Self::Text(field.value.to_lowercase())
-        }
-    }
-    fn compare(&self, other: &Self, desc: bool) -> Ordering {
-        use Key::*;
-        let ord = match (self, other) {
-            (Blank, Blank) => return Ordering::Equal,
-            (Blank, _) => return Ordering::Greater,
-            (_, Blank) => return Ordering::Less,
-            (Number(a), Number(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
-            (Text(a), Text(b)) => a.cmp(b),
-            (Number(_), _) => Ordering::Less,
-            _ => Ordering::Greater,
-        };
-        if desc { ord.reverse() } else { ord }
-    }
-}
 impl Sheet {
     /// Read only the requested columns. The paged path scans decompressed
     /// blocks in sequence without evicting the user's visible rows.
@@ -184,53 +191,104 @@ impl Sheet {
         columns: &[usize],
         progress: &Progress,
         calc: &mut Calc,
+        visit: impl FnMut(usize, &[Field]) -> Result<()>,
+    ) -> Result<()> {
+        self.stream_selected(columns, progress, calc, 0..ROWS, &|_| true, visit)
+    }
+    fn stream_selected(
+        &self,
+        columns: &[usize],
+        progress: &Progress,
+        calc: &mut Calc,
+        bounds: Range<usize>,
+        include: &dyn Fn(usize) -> bool,
+        visit: impl FnMut(usize, &[Field]) -> Result<()>,
+    ) -> Result<()> {
+        self.stream_fields::<false, true>(columns, progress, calc, bounds, include, visit)
+    }
+    // RAW keeps the stored decimal spelling. Reconciliation skips numeric
+    // parsing altogether. A combined workbook also needs the cell type but
+    // must never reconstruct an identifier or a decimal from a rounded f64.
+    fn stream_fields<const RAW: bool, const NUMBERS: bool>(
+        &self,
+        columns: &[usize],
+        progress: &Progress,
+        calc: &mut Calc,
+        bounds: Range<usize>,
+        include: &dyn Fn(usize) -> bool,
         mut visit: impl FnMut(usize, &[Field]) -> Result<()>,
     ) -> Result<()> {
         progress.check()?;
         self.finish_index(&progress.stop)?;
         progress.check()?;
         let (last, _) = self.view_extent();
+        let bounds = bounds.start..bounds.end.min(last + 1);
+        if bounds.is_empty() {
+            return Ok(());
+        }
         let mut lookup = vec![usize::MAX; COLS];
         for (i, &c) in columns.iter().enumerate() {
             ensure!(c < COLS, "列超出范围");
             lookup[c] = i;
         }
         let mut values: Vec<Field> = (0..columns.len()).map(|_| Field::default()).collect();
-        let mut row = 0;
+        let mut row = bounds.start;
+        let previous = if !NUMBERS {
+            progress.rows.load(Relaxed)
+        } else {
+            0
+        };
+        let update = |r| {
+            progress.rows.store(
+                if !NUMBERS {
+                    previous + (r - bounds.start)
+                } else {
+                    r
+                },
+                Relaxed,
+            );
+        };
         let mut finish = |r: usize, values: &mut [Field], calc: &mut Calc<'_>| -> Result<()> {
             if r.is_multiple_of(512) {
                 progress.check()?;
-                progress.rows.store(r, Relaxed);
+                update(r);
+            }
+            if !include(r) {
+                return Ok(());
             }
             for (f, &col) in values.iter_mut().zip(columns) {
                 let at = (r, col);
                 if self.is_csv() {
                     let s = self.input(at);
-                    f.raw(&s, !numeric(&s));
+                    f.raw(&s, !NUMBERS || !numeric(&s));
                 } else if self.edits.contains_key(&at) {
                     let s = self.input(at);
                     if self.is_formula(at) {
-                        f.number = calc.number(at).ok();
-                        f.value = calc.display(at);
-                        f.cached = matches!(
-                            calc.number(at),
-                            Err(CalcError::Pending | CalcError::Unsupported | CalcError::Limit)
-                        );
+                        f.formula::<RAW>(calc, at);
+                        if NUMBERS {
+                            f.num = Some(self.style(at).num);
+                        }
                     } else if self.is_literal(at) {
                         f.raw(&self.literal_text(at), true);
                     } else {
-                        f.raw(&s, false);
+                        f.raw(&s, !NUMBERS);
                         if let Some(n) = f.number {
-                            f.value = self.format(at, n, &s);
+                            let num = self.style(at).num;
+                            f.num = Some(num);
+                            if !RAW && let Some(display) = num.render(n, self.date1904) {
+                                f.value = display;
+                            }
                         }
                     }
                 }
             }
             visit(r, values)?;
             for f in values {
+                f.num = None;
                 f.value.clear();
                 f.number = None;
                 f.cached = false;
+                f.unavailable = false;
             }
             Ok(())
         };
@@ -241,7 +299,7 @@ impl Sheet {
                 let Some(&slot) = lookup.get(c) else {
                     return true;
                 };
-                if slot == usize::MAX {
+                if slot == usize::MAX || !include(r) {
                     return true;
                 }
                 while row < r {
@@ -253,36 +311,40 @@ impl Sheet {
                 }
                 let f = &mut values[slot];
                 let at = (r, c);
+                let fmt = self
+                    .formats
+                    .get(&at)
+                    .map(|(_, fmt)| fmt)
+                    .or_else(|| self.base.formats.get(cell.style));
                 if !cell.literal && cell.input.starts_with('=') {
-                    let number = calc.number(at);
-                    f.value = calc.display(at);
-                    f.number = number.ok();
-                    f.cached = matches!(
-                        number,
-                        Err(CalcError::Pending | CalcError::Unsupported | CalcError::Limit)
-                    );
+                    f.formula::<RAW>(calc, at);
+                    // Numeric-looking text caches are often IDs. Only use a
+                    // numeric cache if the cell itself declares it as such.
+                    if RAW && NUMBERS && f.cached && cell.numeric_cache {
+                        f.number = f.value.parse::<f64>().ok().filter(|n| n.is_finite());
+                    }
                 } else {
-                    f.raw(&cell.input, cell.literal);
-                    if let Some(n) = f.number {
-                        let fmt = self
-                            .formats
-                            .get(&at)
-                            .or_else(|| self.base.formats.get(cell.style));
-                        if let Some(s) = fmt.and_then(|fmt| fmt.num.render(n, self.date1904)) {
-                            f.value = s;
-                        }
+                    f.raw(&cell.input, !NUMBERS || cell.literal);
+                    if !RAW
+                        && let Some(n) = f.number
+                        && let Some(s) = fmt.and_then(|fmt| fmt.num.render(n, self.date1904))
+                    {
+                        f.value = s;
                     }
                 }
+                f.num = fmt.map(|f| f.num);
                 true
             };
             if let Some(paged) = &data.paged {
-                paged.visit_columns(
+                paged.visit_range(
+                    bounds.clone(),
                     &progress.stop,
                     |c| lookup.get(c).is_some_and(|&i| i != usize::MAX),
+                    include,
                     &mut cell,
                 )?;
             } else {
-                for (&pos, data) in &data.cells {
+                for (&pos, data) in data.cells.range((bounds.start, 0)..(bounds.end, 0)) {
                     if !cell(pos, data) {
                         break;
                     }
@@ -293,31 +355,55 @@ impl Sheet {
             }
         }
         progress.check()?;
-        while row <= last {
+        while row < bounds.end {
             finish(row, &mut values, calc)?;
             row += 1;
         }
-        progress.rows.store(row, Relaxed);
+        update(row);
         Ok(())
     }
     pub fn project(&self, q: &Query, progress: &Progress) -> Result<Projection> {
-        self.project_with(q, progress, Calc::new(self))
+        self.project_with(
+            q,
+            progress,
+            Calc::new(self).cancellable(&progress.stop),
+            None,
+        )
     }
-    fn project_with(&self, q: &Query, progress: &Progress, mut calc: Calc) -> Result<Projection> {
+    fn project_with(
+        &self,
+        q: &Query,
+        progress: &Progress,
+        mut calc: Calc,
+        mut choices: Option<&mut values::Choices>,
+    ) -> Result<Projection> {
+        progress.check()?;
+        self.finish_index(&progress.stop)?;
+        progress.check()?;
+        let hide_rows = self.has_hidden_rows();
         if let Some(header) = q.header {
-            self.finish_index(&progress.stop)?;
-            progress.check()?;
             ensure!(header <= self.view_extent().0, "表头行超出数据范围");
+            ensure!(!self.row_hidden(header), "表头行已隐藏，请选择可见的表头行");
         }
         let first = q.header.map_or(0, |r| r + 1);
-        let mut cols: Vec<_> = q
+        // Candidate counts use all other criteria, but no sort keys,
+        // aggregates or the filter panel's empty starter condition.
+        let listing = choices.is_some();
+        let sort = if listing { &[][..] } else { q.sort.as_slice() };
+        let skip_placeholder = listing || !sort.is_empty();
+        let rules = q
             .rules
             .iter()
+            .filter(|r| !(skip_placeholder && r.op == Op::Contains && r.value.is_empty()));
+        let total = q.total.filter(|_| !listing);
+        let mut cols: Vec<_> = rules
+            .clone()
             .map(|rule| rule.col)
-            .chain(q.sort.map(|s| s.0))
-            .chain(q.total)
+            .chain(sort.iter().map(|s| s.0))
+            .chain(total)
+            .chain(choices.as_ref().map(|c| c.col))
             .collect();
-        for rule in &q.rules {
+        for rule in rules.clone() {
             if let Op::Different(other) = rule.op {
                 ensure!(other != rule.col, "两列对账需要选择不同的列");
                 cols.push(other);
@@ -326,14 +412,14 @@ impl Sheet {
         cols.sort_unstable();
         cols.dedup();
         ensure!(!cols.is_empty(), "请选择筛选、排序或合计列");
+        ensure!(cols.last().is_some_and(|&c| c < COLS), "列超出范围");
         let index = |col| cols.binary_search(&col).unwrap();
-        let rules: Vec<_> = q
-            .rules
-            .iter()
-            .map(|rule| (index(rule.col), rule.op, rule.value.to_lowercase()))
-            .collect();
-        let sort = q.sort.map(|(c, desc)| (index(c), desc));
-        let total = q.total.map(index);
+        let rules: Vec<_> = rules
+            .map(|rule| Ok((index(rule.col), rule.op, values::Target::new(rule)?)))
+            .collect::<Result<_>>()?;
+        let mut order = order::Order::new(sort, index)?;
+        let total = total.map(index);
+        let choice_slot = choices.as_ref().map(|c| index(c.col));
         let mut duplicate = HashMap::new();
         for (slot, op, _) in &rules {
             if *op != Op::Duplicate || duplicate.contains_key(slot) {
@@ -342,7 +428,8 @@ impl Sheet {
             let mut seen = HashSet::new();
             let mut repeated = HashSet::new();
             self.stream_rows(&[cols[*slot]], progress, &mut calc, |r, values| {
-                if r >= first && !values[0].value.is_empty() {
+                if r >= first && (!hide_rows || !self.row_hidden(r)) && !values[0].value.is_empty()
+                {
                     let key = values[0].value.to_lowercase();
                     if !seen.insert(key.clone()) {
                         repeated.insert(key);
@@ -353,9 +440,10 @@ impl Sheet {
             duplicate.insert(*slot, repeated);
         }
         let mut stats = Projection::default();
-        let mut matches = Vec::new();
+        let mut rows: Vec<_> = q.header.into_iter().collect();
+        let header_len = rows.len();
         let compare = rules.iter().find_map(|&(i, op, _)| match op {
-            Op::Different(col) => Some((i, index(col))),
+            Op::Different(col) if !listing => Some((i, index(col))),
             _ => None,
         });
         stats.difference = compare.map(|(a, b)| Difference {
@@ -366,20 +454,25 @@ impl Sheet {
         let mut compensation = 0.;
         let mut gap_error = 0.;
         self.stream_rows(&cols, progress, &mut calc, |r, values| {
-            if r < first {
+            if r < first || (hide_rows && self.row_hidden(r)) {
                 return Ok(());
             }
             stats.scanned += 1;
             stats.cached |= values.iter().any(|f| f.cached);
+            stats.unavailable += values.iter().filter(|f| f.unavailable).count();
             for (i, op, target) in &rules {
                 let ok = match op {
                     Op::Duplicate => duplicate[i].contains(&values[*i].value.to_lowercase()),
                     Op::Different(col) => values[*i].differs(&values[index(*col)]),
-                    _ => values[*i].test(*op, target),
+                    _ => target.matches(*op, &values[*i]),
                 };
                 if !ok {
                     return Ok(());
                 }
+            }
+            if let (Some(i), Some(list)) = (choice_slot, choices.as_mut()) {
+                list.record(&values[i].value);
+                return Ok(());
             }
             if let Some(i) = total
                 && let Some(n) = values[i].number
@@ -394,20 +487,13 @@ impl Sheet {
                 accumulate(&mut diff.sum, &mut gap_error, left - right)?;
                 diff.numbers += 1;
             }
-            matches.push((r, sort.map(|(i, _)| Key::from(&values[i]))));
+            rows.push(order.record(r, values)?);
             Ok(())
         })?;
         progress.check()?;
-        if let Some((_, desc)) = sort {
-            matches.sort_by(|a, b| a.1.as_ref().unwrap().compare(b.1.as_ref().unwrap(), desc));
-        }
+        order.apply(&mut rows[header_len..]);
         progress.check()?;
-        stats.rows = Arc::new(
-            q.header
-                .into_iter()
-                .chain(matches.into_iter().map(|m| m.0))
-                .collect(),
-        );
+        stats.rows = Arc::new(rows);
         Ok(stats)
     }
 }
@@ -421,13 +507,14 @@ impl Sheet {
         path: &std::path::Path,
         rows: Option<&[usize]>,
     ) -> Result<tempfile::NamedTempFile> {
-        self.stage_csv_with(path, rows, Calc::new(self))
+        self.stage_csv_with(path, rows, Calc::new(self), &mut FormulaReport::default())
     }
     fn stage_csv_with(
         &self,
         path: &std::path::Path,
         rows: Option<&[usize]>,
         mut calc: Calc,
+        report: &mut FormulaReport,
     ) -> Result<tempfile::NamedTempFile> {
         let progress = Progress::default();
         self.finish_index(&progress.stop)?;
@@ -437,62 +524,27 @@ impl Sheet {
             (last + 1) * (col + 1) <= 70_000_000,
             "导出区域过大，请先缩小工作表范围"
         );
-        let mut selected = vec![rows.is_none(); last + 1];
-        if let Some(rows) = rows {
-            ensure!(!rows.is_empty(), "没有可导出的数据");
-            for &r in rows {
-                ensure!(r <= last && !selected[r], "筛选行已变化，请重新筛选");
-                selected[r] = true;
-            }
-        }
-        let sort = rows.is_some_and(|rows| !rows.is_sorted());
+        let selected = export::Rows::new(last, rows, None, 0..last + 1)?;
         crate::stage_file(path, false, |file| {
             let mut output = BufWriter::with_capacity(256 * 1024, file);
             output.write_all(b"\xef\xbb\xbf")?;
-            let mut spool = if sort {
-                Some(BufWriter::with_capacity(256 * 1024, tempfile::tempfile()?))
-            } else {
-                None
-            };
-            let mut positions = if sort {
-                vec![(0u64, 0usize); last + 1]
-            } else {
-                vec![]
-            };
-            let mut offset = 0u64;
-            let mut text = String::new();
-            self.stream_rows(&columns, &progress, &mut calc, |r, data| {
-                if !selected[r] {
-                    return Ok(());
-                }
-                text.clear();
-                for (i, f) in data.iter().enumerate() {
-                    if i > 0 {
-                        text.push(',');
+            selected.write(
+                &mut output,
+                self,
+                &columns,
+                &mut calc,
+                report,
+                |text, _, data| {
+                    for (i, f) in data.iter().enumerate() {
+                        if i > 0 {
+                            text.push(',');
+                        }
+                        csv::field(text, &f.value, b',');
                     }
-                    csv::field(&mut text, &f.value, b',');
-                }
-                text.push_str("\r\n");
-                if let Some(s) = &mut spool {
-                    positions[r] = (offset, text.len());
-                    offset += text.len() as u64;
-                    s.write_all(text.as_bytes())?;
-                } else {
-                    output.write_all(text.as_bytes())?;
-                }
-                Ok(())
-            })?;
-            if let Some(spool) = spool {
-                let mut file = spool.into_inner()?;
-                let mut buffer = Vec::new();
-                for &row in rows.unwrap() {
-                    let (pos, len) = positions[row];
-                    file.seek(SeekFrom::Start(pos))?;
-                    buffer.resize(len, 0);
-                    file.read_exact(&mut buffer)?;
-                    output.write_all(&buffer)?;
-                }
-            }
+                    text.push_str("\r\n");
+                    Ok(())
+                },
+            )?;
             output.flush()?;
             Ok(())
         })
@@ -501,10 +553,11 @@ impl Sheet {
 
 impl Book {
     pub fn project(&self, i: usize, q: &Query, progress: &Progress) -> Result<Projection> {
-        self.sheets[i].project_with(
+        self.sheets.get(i).context("工作表已关闭")?.project_with(
             q,
             progress,
             Calc::workbook(self, i).cancellable(&progress.stop),
+            None,
         )
     }
     pub fn stage_csv(
@@ -513,6 +566,17 @@ impl Book {
         path: &std::path::Path,
         rows: Option<&[usize]>,
     ) -> Result<tempfile::NamedTempFile> {
-        self.sheets[i].stage_csv_with(path, rows, Calc::workbook(self, i))
+        Ok(self.stage_csv_report(i, path, rows)?.0)
+    }
+    pub fn stage_csv_report(
+        &self,
+        i: usize,
+        path: &std::path::Path,
+        rows: Option<&[usize]>,
+    ) -> Result<(tempfile::NamedTempFile, FormulaReport)> {
+        let mut report = FormulaReport::default();
+        let file =
+            self.sheets[i].stage_csv_with(path, rows, Calc::workbook(self, i), &mut report)?;
+        Ok((file, report))
     }
 }

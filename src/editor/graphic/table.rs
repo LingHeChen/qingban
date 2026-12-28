@@ -44,6 +44,71 @@ fn traverse(t: &SlideTable, s: &mut State, back: bool) -> Edits {
     }
     Ok(None)
 }
+fn clear_contents(t: &SlideTable, span: TableSpan) -> Edits {
+    let mut next = None;
+    for (r, row) in t.cells.iter().enumerate().skip(span.row).take(span.rows) {
+        for (c, cell) in row.iter().enumerate().skip(span.col).take(span.cols) {
+            if cell.body.text.is_empty() {
+                continue;
+            }
+            // Imported merge continuations may still contain an original
+            // value. Only clear the visible, selected cell bodies.
+            let visible = t.span_at(r, c);
+            if (visible.row, visible.col) == (r, c) {
+                next.get_or_insert_with(|| t.clone()).cells[r][c].set_text("");
+            }
+        }
+    }
+    match next {
+        Some(next) => change(Graphic::Table(next)),
+        None => Ok(None),
+    }
+}
+
+fn cell_keys(u: &Pane, t: &SlideTable, s: &mut State) -> Edits {
+    let mods = u.input(|i| i.modifiers);
+    let take = |key| u.input_mut(|i| i.consume_key(mods, key));
+    if take(Key::Delete) || take(Key::Backspace) {
+        return clear_contents(t, selection(t, s));
+    }
+    if mods.command && take(Key::A) {
+        s.pick((0, 0), false);
+        s.pick((t.rows() - 1, t.cols() - 1), true);
+        return Ok(None);
+    }
+    if mods.command || mods.alt || mods.ctrl {
+        return Ok(None);
+    }
+    if take(Key::Enter) || take(Key::F2) {
+        s.panel = 0;
+        s.focus();
+        return Ok(None);
+    }
+    let Some(key) = [
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::ArrowUp,
+        Key::ArrowDown,
+    ]
+    .into_iter()
+    .find(|&key| take(key)) else {
+        return Ok(None);
+    };
+    let at = t.span_at(s.end.0.min(t.rows() - 1), s.end.1.min(t.cols() - 1));
+    let mut dest = (at.row, at.col);
+    match key {
+        Key::ArrowDown => dest.0 += at.rows,
+        Key::ArrowUp => dest.0 = dest.0.saturating_sub(1),
+        _ if (key == Key::ArrowRight) != t.rtl => dest.1 += at.cols,
+        _ => dest.1 = dest.1.saturating_sub(1),
+    }
+    if dest.0 < t.rows() && dest.1 < t.cols() {
+        let next = t.span_at(dest.0, dest.1);
+        s.pick((next.row, next.col), mods.shift);
+    }
+    Ok(None)
+}
+
 fn clipboard(u: &mut Pane, t: &SlideTable, span: TableSpan, typing: bool) -> Edits {
     let event = u.input_mut(|input| {
         let index = input.events.iter().position(|e| match e {
@@ -65,14 +130,7 @@ fn clipboard(u: &mut Pane, t: &SlideTable, span: TableSpan, typing: bool) -> Edi
         Some(event @ (Event::Copy | Event::Cut)) => {
             u.ctx().copy_text(t.selection_text(span));
             if matches!(event, Event::Cut) {
-                return apply(t, |t| {
-                    for row in &mut t.cells[span.row..span.row + span.rows] {
-                        for cell in &mut row[span.col..span.col + span.cols] {
-                            cell.set_text("");
-                        }
-                    }
-                    Ok(())
-                });
+                return clear_contents(t, span);
             }
             Ok(None)
         }
@@ -81,11 +139,22 @@ fn clipboard(u: &mut Pane, t: &SlideTable, span: TableSpan, typing: bool) -> Edi
 }
 
 pub(super) fn controls(u: &mut Pane, t: &SlideTable, s: &mut State) -> Edits {
-    if s.panel == 0 && u.is_enabled() && !Popup::is_any_open(u.ctx()) {
+    if s.focus {
+        s.panel = 0;
+    }
+    let slide = matches!(s.target, Some(Target::Slide(..)));
+    if (s.panel == 0 || slide) && u.is_enabled() && !Popup::is_any_open(u.ctx()) {
         let span = selection(t, s);
         let id = u.id().with(("cell", span.row, span.col));
-        let editing = u.memory(|m| m.has_focus(id));
+        let editing = s.panel == 0 && u.memory(|m| m.has_focus(id));
         if editing || !u.ctx().wants_keyboard_input() {
+            if slide
+                && !editing
+                && let Some(change) = cell_keys(u, t, s)?
+            {
+                return Ok(Some(change));
+            }
+            let span = selection(t, s);
             if let Some(change) = clipboard(u, t, span, editing)? {
                 return Ok(Some(change));
             }
@@ -178,10 +247,21 @@ pub(super) fn controls(u: &mut Pane, t: &SlideTable, s: &mut State) -> Edits {
         });
         if t.widths[c] != x || t.heights[r] != y {
             return apply(t, |t| {
-                t.widths[c..c + span.cols].fill(x);
-                t.heights[r..r + span.rows].fill(y);
+                if t.widths[c] != x {
+                    t.widths[c..c + span.cols].fill(x);
+                }
+                if t.heights[r] != y {
+                    t.heights[r..r + span.rows].fill(y);
+                }
                 Ok(())
             });
+        }
+        // A single click on a merged cell is not a request to delete all
+        // covered rows or columns. Bulk edits need an explicit selection.
+        let rows = if s.cell.0 == s.end.0 { 1 } else { span.rows };
+        let cols = if s.cell.1 == s.end.1 { 1 } else { span.cols };
+        if rows > 1 || cols > 1 {
+            note(u, format!("已选 {rows} 行 × {cols} 列，按选中行列数增删。"));
         }
         let mut cmd = None;
         u.horizontal(|u| {
@@ -191,7 +271,13 @@ pub(super) fn controls(u: &mut Pane, t: &SlideTable, s: &mut State) -> Edits {
             if u.button("下方加行").clicked() {
                 cmd = Some(1);
             }
-            if u.button("删行").clicked() {
+            if u.button(if rows > 1 {
+                format!("删{rows}行")
+            } else {
+                "删行".into()
+            })
+            .clicked()
+            {
                 cmd = Some(2);
             }
         });
@@ -202,7 +288,13 @@ pub(super) fn controls(u: &mut Pane, t: &SlideTable, s: &mut State) -> Edits {
             if u.button("右侧加列").clicked() {
                 cmd = Some(4);
             }
-            if u.button("删列").clicked() {
+            if u.button(if cols > 1 {
+                format!("删{cols}列")
+            } else {
+                "删列".into()
+            })
+            .clicked()
+            {
                 cmd = Some(5);
             }
         });
@@ -218,26 +310,48 @@ pub(super) fn controls(u: &mut Pane, t: &SlideTable, s: &mut State) -> Edits {
             return apply(t, |t| {
                 let mut at = (r, c);
                 match cmd {
-                    0 => t.insert_row(r)?,
-                    1 => {
-                        at.0 = r + span.rows;
-                        t.insert_row(at.0)?;
+                    0 | 1 => {
+                        if cmd == 1 {
+                            at.0 = r + span.rows;
+                        }
+                        for offset in 0..rows {
+                            t.insert_row(at.0 + offset)?;
+                        }
                     }
-                    2 => t.remove_row(r)?,
+                    2 => {
+                        for index in (r..r + rows).rev() {
+                            t.remove_row(index)?;
+                        }
+                    }
                     3 | 4 => {
                         let after = (cmd == 4) != t.rtl;
                         at.1 = if after { c + span.cols } else { c };
-                        t.insert_column(at.1)?;
+                        for offset in 0..cols {
+                            t.insert_column(at.1 + offset)?;
+                        }
                     }
-                    5 => t.remove_column(c)?,
+                    5 => {
+                        for index in (c..c + cols).rev() {
+                            t.remove_column(index)?;
+                        }
+                    }
                     _ => {
                         let dims = if cmd == 6 {
-                            &mut t.widths
+                            if cols > 1 {
+                                &mut t.widths[c..c + cols]
+                            } else {
+                                &mut t.widths[..]
+                            }
                         } else {
-                            &mut t.heights
+                            if rows > 1 {
+                                &mut t.heights[r..r + rows]
+                            } else {
+                                &mut t.heights[..]
+                            }
                         };
                         let size = dims.iter().sum::<f32>() / dims.len() as f32;
                         dims.fill(size);
+                        return Ok(());
                     }
                 }
                 s.pick((at.0.min(t.rows() - 1), at.1.min(t.cols() - 1)), false);
@@ -246,6 +360,9 @@ pub(super) fn controls(u: &mut Pane, t: &SlideTable, s: &mut State) -> Edits {
         }
         rule(u);
         note(u, "行高和列宽按比例分配。拖动表格四角可以改变整体大小。");
+        if matches!(s.target, Some(Target::Slide(..))) {
+            note(u, "拖动表格内的分隔线可调整相邻两行或两列的尺寸。");
+        }
         return Ok(None);
     }
 
@@ -403,7 +520,11 @@ pub(super) fn controls(u: &mut Pane, t: &SlideTable, s: &mut State) -> Edits {
                 Ok(())
             });
         }
-        note(u, "Shift 点选另一格可框选，Tab 切换单元格。");
+        if slide {
+            note(u, "方向键移动，Shift 扩选，回车编辑，Delete 清空内容。");
+        } else {
+            note(u, "Shift 点选另一格可框选，Tab 切换单元格。");
+        }
     }
     rule(u);
     if u.button("复制整表").clicked() {

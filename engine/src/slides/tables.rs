@@ -4,6 +4,7 @@ use super::{
     graphics::{block, caption, path, rule},
     *,
 };
+mod clipboard;
 mod read;
 mod write;
 pub(super) use read::read;
@@ -251,6 +252,27 @@ impl SlideTable {
             if vertical { target } else { rows },
             if vertical { cols } else { target },
         )?;
+        if !insert {
+            // Removing a merge anchor promotes its neighbour. Imported files
+            // may keep real content there that is visible only after a split.
+            for span in &self.spans {
+                let (row, col) = (span.row, span.col);
+                if (vertical && row == at && span.rows > 1)
+                    || (!vertical && col == at && span.cols > 1)
+                {
+                    let (r, c) = if vertical {
+                        (row + 1, col)
+                    } else {
+                        (row, col + 1)
+                    };
+                    let next = &self.cells[r][c].body;
+                    ensure!(
+                        next.text.is_empty() && next.image.is_none(),
+                        "合并单元格内还有隐藏内容，请先拆分再删除行列"
+                    );
+                }
+            }
+        }
         let from = at.min(count - 1);
         for span in &mut self.spans {
             let TableSpan { row, col, .. } = *span;

@@ -1,11 +1,89 @@
 use super::*;
+pub(super) mod catalog;
+mod cells;
+mod find;
+mod formatting;
+pub(super) use formatting::FormatBrush;
+mod mail_merge;
+pub(super) use mail_merge::{MailMerge, merge_dialog};
+mod outline;
+pub(super) use outline::{Outline, focused as outline_focused};
+mod page;
 mod paper;
+mod picture;
+mod review;
+mod ruler;
+pub(super) use review::ReviewPanel;
+mod selection;
 pub(super) use paper::Paper;
 use paper::{dimensions, layout_paper};
 use qingban::office::word::{List, Paragraph, Run, TableAction, Word};
+pub(super) use selection::Selection;
+
+fn insert_picture(d: &mut Word, v: &mut View, pic: Picture) -> Result<()> {
+    let i = v.index;
+    ensure!(
+        d.lines
+            .get(i)
+            .is_some_and(|p| !p.is_toc() && !p.has_revisions()),
+        "请在目录和修订内容之外选择正文段落"
+    );
+    d.insert_image(i, pic)?;
+    // The image and its trailing paragraph shift subsequent text field IDs.
+    v.goto(i + 2);
+    v.revision += 1;
+    v.paper = None;
+    v.focus = Some(0);
+    v.edit();
+    Ok(())
+}
+
+pub(super) fn paste_picture(
+    ctx: &CanvasContext,
+    d: &mut Word,
+    v: &mut View,
+    pic: Picture,
+) -> Result<()> {
+    ensure!(
+        !v.word_tracking && v.word_review.is_none() && !v.merging(),
+        "请先结束修订或关闭审阅、邮件合并面板"
+    );
+    ensure!(!v.find.open, "请先关闭查找栏，再粘贴图片");
+    ensure!(
+        !outline::focused(ctx) && v.graphic.target.is_none() && !ctx.input(|i| i.preedit.is_some()),
+        "请先结束当前编辑，再点击正文粘贴图片"
+    );
+    ensure!(
+        v.word_selection.cells.is_none() && v.word_selection.span().is_none(),
+        "请在一个正文段落内粘贴图片"
+    );
+    insert_picture(d, v, pic)
+}
+
 pub fn toolbar(ui: &mut Pane, d: &mut Word, v: &mut View) {
+    if v.word_review.is_some() || v.merging() {
+        ui.disable();
+    }
     if button(ui, Icon::Panel, "文档大纲", v.sidebar, true) {
-        v.sidebar = !v.sidebar
+        v.sidebar = !v.sidebar;
+        if !v.sidebar && outline::focused(ui.ctx()) {
+            ui.memory_mut(|m| m.stop_text_input());
+        }
+    }
+    if v.word_tracking {
+        review::toolbar(ui, d, v);
+        if v.word_tracking && ui.button("结束修订").clicked() {
+            review::toggle(v);
+        }
+        if tool(ui, Icon::Copy, "复制全文") {
+            copy_document(ui.ctx(), d, v);
+        }
+        ui.label(
+            Caption::new("文字修订中  ·  仅记录普通正文的文字变化")
+                .color(GREEN)
+                .size(12.5),
+        );
+        return;
     }
     if let Some(choice) = graphic::insert_menu(ui, false) {
         match choice.build().and_then(|g| d.insert_graphic(v.index, g)) {
@@ -18,270 +96,68 @@ pub fn toolbar(ui: &mut Pane, d: &mut Word, v: &mut View) {
             Err(e) => v.message(e.to_string()),
         }
     }
-    let p = &mut d.lines[v.index];
-    let selected = v
-        .word_range
-        .as_ref()
-        .filter(|(i, r)| *i == v.index && !r.is_empty())
-        .map(|(_, r)| r.clone())
-        .unwrap_or_default();
-    let initial = p.style;
-    let mut old = initial;
-    let title = if old.size >= 22. {
-        "大标题"
-    } else if old.size >= 16. {
-        "小标题"
-    } else {
-        "正文"
-    };
-    edit::dropdown(ui, title, |u| {
-        for (name, size, bold) in [
-            ("正文", 12., false),
-            ("大标题", 26., true),
-            ("小标题", 17., true),
-        ] {
-            if u.selectable_label(title == name, name).clicked() {
-                let mut st = p.style;
-                st.size = size;
-                st.bold = bold;
-                p.format(0..0, initial, st);
-                v.edit();
-                u.close()
-            }
-        }
+    let is_toc = d.lines[v.index].is_toc();
+    let revised = d.lines[v.index].has_revisions();
+    ui.add_enabled_ui(!is_toc && !revised, |ui| formatting::controls(ui, d, v));
+    page::menu(ui, d, v);
+    ui.add_enabled_ui(!is_toc, |ui| {
+        ui.add_enabled_ui(!revised, |ui| table_controls(ui, d, v));
     });
-    if !selected.is_empty() {
-        old = p.style_at(selected.start);
+    review::toolbar(ui, d, v);
+    mail_merge::toolbar(ui, d, v);
+    let mut image = false;
+    let mut copy = false;
+    if ui.ctx().content_rect().width() < 1230. {
+        ui.menu_with_width("更多", 180., |u| {
+            if menus::item(
+                u,
+                if v.word_brush.is_some() {
+                    "取消格式刷"
+                } else {
+                    "格式刷"
+                },
+                "",
+                !v.word_selection.protected(),
+            ) && v.word_brush.take().is_none()
+            {
+                FormatBrush::start(d, v, selection::selected(v));
+            }
+            image = menus::item(u, "插入图片", "", true);
+            copy = menus::item(u, "复制全文", "", true);
+        });
     } else {
-        old = p.style;
+        FormatBrush::toolbar(ui, d, v);
+        sep(ui);
+        image = tool(ui, Icon::Image, "在本段后插入图片");
+        copy = tool(ui, Icon::Copy, "复制全文");
     }
-    let mut style = old;
-    edit::format_controls(ui, &mut style, true, !v.find.focused(ui.ctx()));
-    if style != old {
-        p.format(selected.clone(), old, style);
-        v.edit();
-    }
-    paragraph_controls(ui, p, v);
-    table_controls(ui, d, v);
-    sep(ui);
-    if tool(ui, Icon::Image, "在本段后插入图片") {
+    if image {
         v.pick(panel::IMAGES, |data, v, paths| {
             let Body::Word(d) = data else { return };
-            let mut index = v.index;
             for path in paths {
-                match Picture::from_path(&path).and_then(|pic| d.insert_image(index, pic)) {
-                    Ok(()) => {
-                        index += 2;
-                        v.goto(index);
-                        v.edit()
-                    }
-                    Err(e) => {
-                        v.message(e.to_string());
-                        break;
-                    }
+                if let Err(e) = Picture::from_path(&path).and_then(|pic| insert_picture(d, v, pic))
+                {
+                    v.message(e.to_string());
+                    break;
                 }
             }
         });
     }
-    if tool(ui, Icon::Copy, "复制全文") {
+    if copy {
         copy_document(ui.ctx(), d, v);
     }
 }
 fn copy_document(ctx: &CanvasContext, d: &Word, v: &mut View) {
-    ctx.copy_text(
-        d.lines
-            .iter()
-            .map(|p| p.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
+    let i = d.lines.len() - 1;
+    selection::copy(
+        ctx,
+        d,
+        qingban::office::word::TextSpan::new((0, 0), (i, d.lines[i].text.chars().count())),
     );
     v.message("已复制正文");
 }
 fn text_id(ui: &Pane, v: &View, i: usize) -> Id {
     ui.id().with(("paragraph", v.revision, i))
-}
-fn keys(ui: &mut Pane, d: &mut Word, v: &mut View, cw: f32, scale: f32) {
-    let i = v.index;
-    let id = text_id(ui, v, i);
-    if !ui.is_enabled() || !ui.memory(|m| m.has_focus(id)) || ui.input(|inp| inp.preedit.is_some())
-    {
-        return;
-    }
-    let Some(cursor) = TextField::range(ui.ctx(), id) else {
-        return;
-    };
-    let range = cursor.as_sorted_char_range();
-    let paste = d
-        .can_split(i)
-        .then(|| {
-            ui.input_mut(|input| {
-                let index = input
-                    .events
-                    .iter()
-                    .position(|e| matches!(e, Event::Paste(s) if s.contains(['\r','\n'])))?;
-                if let Event::Paste(s) = input.events.remove(index) {
-                    Some(s)
-                } else {
-                    None
-                }
-            })
-        })
-        .flatten();
-    let at_end = range.start == d.lines[i].text.chars().count();
-    let at_start = range.end == 0;
-    let key = |k| ui.input_mut(|inp| inp.consume_key(Modifiers::NONE, k));
-    let mut focus = None;
-    // A continuation of a vertically merged cell is an XML placeholder.
-    // Entering it would leave keyboard focus on an invisible field.
-    let adjacent = |backward: bool| {
-        let visible = |&n: &usize| {
-            v.paper
-                .as_ref()
-                .and_then(|paper| paper.rows.get(n))
-                .is_none_or(|row| !row.covered)
-        };
-        if backward {
-            (0..i).rev().find(visible)
-        } else {
-            (i + 1..d.lines.len()).find(visible)
-        }
-    };
-    if let Some(text) = paste {
-        if text.len() > 8 * 1024 * 1024 || text.lines().count() > 50_000 {
-            v.message("内容较长，请分批粘贴");
-            return;
-        }
-        focus = d.paste_paragraphs(i, range, &text);
-        if focus.is_some() {
-            v.edit();
-        }
-    } else if ui.input(|i| i.modifiers != Modifiers::NONE) {
-        // Leave Shift+Enter (line break) and selection shortcuts to TextField.
-        return;
-    } else if d.can_split(i) && key(Key::Enter) {
-        if d.lines[i].list.is_some() && d.lines[i].text.is_empty() {
-            d.lines[i].list = None;
-            v.edit();
-            return;
-        }
-        if !range.is_empty() {
-            let p = &mut d.lines[i];
-            let old = p.text.clone();
-            delete_chars(&mut p.text, range.clone());
-            p.reflow(&old);
-        }
-        if d.split(i, range.start) {
-            focus = Some((i + 1, 0));
-            v.edit()
-        }
-    } else if at_start && i > 0 && d.can_split(i) && d.can_split(i - 1) && key(Key::Backspace) {
-        if let Some(pos) = d.join(i) {
-            focus = Some((i - 1, pos));
-            v.edit()
-        }
-    } else if at_end && d.can_split(i) && d.can_split(i + 1) && key(Key::Delete) {
-        if let Some(pos) = d.join(i + 1) {
-            focus = Some((i, pos));
-            v.edit()
-        }
-    } else if i > 0 && at_start && key(Key::ArrowLeft) {
-        focus = adjacent(true).map(|j| (j, d.lines[j].text.chars().count()));
-    } else if i + 1 < d.lines.len() && at_end && key(Key::ArrowRight) {
-        focus = adjacent(false).map(|j| (j, 0));
-    } else if range.is_empty()
-        && ui.input(|input| input.key_pressed(Key::ArrowUp) || input.key_pressed(Key::ArrowDown))
-    {
-        let up = ui.input(|input| input.key_pressed(Key::ArrowUp));
-        let layout = |p: &Paragraph| {
-            let width = p
-                .table_row(cw / scale)
-                .and_then(|r| r.columns.get(p.cell?.col).map(|c| c.inner_width() * scale))
-                .unwrap_or(cw);
-            rich_layout(
-                ui,
-                &p.text,
-                &p.runs,
-                Format::new(p),
-                (width - (p.inset() + p.right_indent()) * scale).max(1.),
-                scale,
-                &[],
-            )
-        };
-        let from = layout(&d.lines[i]);
-        let row = from.row_for(cursor.primary);
-        let next = adjacent(up);
-        if let Some(j) = next
-            && (if up {
-                row == 0
-            } else {
-                row + 1 == from.rows.len()
-            })
-        {
-            let x = from.pos_from_cursor(cursor.primary).left();
-            let to = layout(&d.lines[j]);
-            let row = if up { to.rows.last() } else { to.rows.first() };
-            let y = row.map_or(0., |r| r.rect().center().y);
-            if key(if up { Key::ArrowUp } else { Key::ArrowDown }) {
-                focus = Some((j, to.cursor_from_pos(vec2(x, y)).index));
-            }
-        }
-    }
-    if let Some((j, at)) = focus {
-        v.word_range = None;
-        v.index = j;
-        v.focus = Some(at);
-        v.jump = true;
-        v.revision += 1;
-    }
-}
-fn outline(ui: &mut Pane, d: &Word, v: &mut View, area: &mut Rect) {
-    let sidebar = Rect::from_min_size(area.min, vec2(200., area.height()));
-    area.min.x += 200.;
-    ui.painter().rect_filled(sidebar, 0, WHITE);
-    line(
-        ui.painter(),
-        sidebar.right_top(),
-        sidebar.right_bottom(),
-        LINE,
-    );
-    let mut ui = sub(ui, sidebar.shrink2(vec2(13., 18.)), "outline");
-    ui.label(Caption::new("文档大纲").font(heavy(14.)));
-    ui.add_space(8.);
-    Scroller::vertical().show(&mut ui, |ui| {
-        let mut empty = true;
-        for (i, p) in d
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.style.size >= 16. && !p.text.trim().is_empty())
-        {
-            empty = false;
-            let (rect, resp) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 30.), Interaction::click());
-            if i == v.index || resp.hovered() {
-                ui.painter()
-                    .rect_filled(rect, 5, if i == v.index { MINT } else { PALE });
-            }
-            label(
-                ui.painter(),
-                rect.left_center() + vec2(if p.style.size >= 22. { 7. } else { 18. }, 0.),
-                Align2::LEFT_CENTER,
-                truncate(&p.text, 11),
-                font(13.),
-                if v.index == i { GREEN } else { TEXT },
-            );
-            if resp.on_hover_cursor(Cursor::PointingHand).clicked() {
-                v.goto(i)
-            }
-        }
-        if empty {
-            ui.label(
-                Caption::new("将段落设为标题后，会在这里列出。")
-                    .size(13.)
-                    .color(SUB),
-            );
-        }
-    });
 }
 fn paint_pictures(ui: &Pane, v: &mut View, p: &Paragraph, rect: &mut Rect, scale: f32) {
     for pic in p.block_images() {
@@ -301,10 +177,12 @@ fn paint_inline(
     p: &Paragraph,
     layout: &ParagraphLayout,
     origin: Location,
-) {
+    interactive: bool,
+) -> Option<picture::Action> {
     if p.drawings.is_empty() {
-        return;
+        return None;
     }
+    let mut action = None;
     for row in &layout.rows {
         for &(i, x, size) in &row.objects {
             let drawing = &p.drawings[i];
@@ -326,7 +204,12 @@ fn paint_inline(
                         rgb(note.marker.color),
                     );
                 }
-                Graphic::Image(pic) => edit::image(ui, v, pic, rect),
+                Graphic::Image(pic) => {
+                    edit::image(ui, v, pic, rect);
+                    if interactive && let Some(c) = picture::interact(ui, rect, pic, j, i) {
+                        action = Some(c);
+                    }
+                }
                 Graphic::Chart(obj) | Graphic::SmartArt(obj) => {
                     graphic::embedded(ui, v, rect, graphic::Target::Word(j, i), obj);
                 }
@@ -336,24 +219,29 @@ fn paint_inline(
             }
         }
     }
+    action
 }
 pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
     let mut area = ui.max_rect();
-    if v.sidebar {
-        outline(ui, d, v, &mut area)
-    }
+    let sidebar = v.sidebar.then(|| outline::reserve(ui, &mut area));
+    let ruler = ruler::reserve(ui, &mut area, v);
     let mut main = sub(ui, area, "paper");
     let ([w, _], margins) = dimensions(d);
     if v.fit {
         v.zoom = ((area.width() - 50.) / (w * 1.28)).clamp(0.4, 2.)
     }
+    v.gesture(ui, area);
     let scale = v.zoom * 1.28;
     let cw = (w - margins[1] - margins[3]) * scale;
-    keys(ui, d, v, cw, scale);
+    if v.word_review.is_some() || v.merging() {
+        main.disable();
+    } else {
+        selection::keys(ui, d, v, cw, scale);
+    }
     // Text shaping and pagination are invalidated by edits or a change of
     // scale, not by a scroll, a hover, a caret blink or switching back to a tab.
     let geometry = [area.width(), scale, ui.ctx().pixels_per_point()];
-    let paper = v
+    let mut paper = v
         .paper
         .take()
         .filter(|p| !v.changed && p.geometry == geometry)
@@ -362,17 +250,25 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
     let pages = &paper.pages;
     let bottom = pages.last().unwrap().rect.bottom();
     let mut page = rows[v.index].page + 1;
+    let original = v.index;
+    let mut reading = original;
     let base_id = ui.id();
     let only_one = d.lines.len() == 1;
+    let native_toc = matches!(
+        d.toc_status(),
+        qingban::office::word::TocStatus::Editable(_)
+    );
     let mut table_action = None;
+    let mut picture_action = None;
     Scroller::both()
         .id_salt("word")
+        .zoom_anchor(scale, pages[0].rect.min.to_vec2())
         .auto_shrink([false, false])
         .show(&mut main, |ui| {
             ui.set_min_size(vec2(paper.width + 40., bottom + 20.));
             let origin = ui.min_rect().min.to_vec2();
             let mut blank_click = None;
-            let mut paste_here = false;
+            let mut paste_here = None;
             let mut copy_all = false;
             let clip = ui.clip_rect().translate(-origin).expand(18.);
             let first = pages.partition_point(|p| p.rect.bottom() < clip.top());
@@ -384,6 +280,21 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
             indices.sort_unstable();
             indices.dedup();
             let visible = indices.iter().map(|&i| &rows[i]).filter(|r| !r.covered);
+            if sidebar.is_some() && !v.jump {
+                // Scrolling away from a caret must not move it. Follow the first
+                // visible paragraph in the navigation pane instead.
+                let viewport = ui.clip_rect().translate(-origin);
+                let current = rows[v.index].rect;
+                let top = viewport.top() + 8.;
+                if (current.bottom() < top || current.top() > viewport.bottom())
+                    && let Some(row) = visible
+                        .clone()
+                        .find(|r| r.rect.bottom() >= top)
+                        .or_else(|| visible.clone().next_back())
+                {
+                    reading = row.index;
+                }
+            }
             if !v.jump && !(first..end).contains(&rows[v.index].page) {
                 page = (first + 1).min(pages.len());
             }
@@ -398,12 +309,23 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                         blank_click = page_response.interact_pointer_pos().map(|pt| pt - origin);
                     }
                     menus::show(&page_response, |u| {
-                        paste_here = menus::item(u, "粘贴", "⌘V", true);
+                        paste_here = selection::menu::paste_menu(
+                            u,
+                            true,
+                            !v.word_tracking && d.lines[v.index].can_paste_format(),
+                        );
                         copy_all = menus::item(u, "复制全文", "", true);
                     });
                 }
             }
             let mut next = None;
+            let mut menu_action = None;
+            let mut toc_click = None;
+            let mut drag = selection::Drag::begin(ui, v, base_id);
+            if blank_click.is_some() {
+                v.word_selection = Selection::default();
+                v.word_range = None;
+            }
             if let Some(pt) = blank_click
                 && let Some(index) = paper.repeated_at(pt)
             {
@@ -411,9 +333,15 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                 v.focus = Some(0);
             } else if let Some(pt) = blank_click
                 && let Some(near) = visible.clone().min_by(|a, b| {
-                    a.rect
-                        .distance_sq_to_pos(pt)
-                        .total_cmp(&b.rect.distance_sq_to_pos(pt))
+                    let distance = |row: &paper::Row| {
+                        let d = row.rect.distance_sq_to_pos(pt);
+                        if row.cell_rect.is_some_and(|r| r.contains(pt)) {
+                            -1. / (1. + d)
+                        } else {
+                            d
+                        }
+                    };
+                    distance(a).total_cmp(&distance(b))
                 })
             {
                 v.index = near.index;
@@ -429,31 +357,26 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                 .binary_search(&v.index)
                 .is_err()
                 .then(|| &rows[v.index]);
+            let requested = v.jump.then_some(v.index);
             for row in visible.chain(extra) {
                 let j = row.index;
                 let p = &mut d.lines[j];
                 let id = base_id.with(("paragraph", v.revision, j));
                 let mut rect = row.rect.translate(origin);
-                if j == v.index && v.jump {
-                    ui.scroll_to_rect(rect.expand(16.), None);
-                    v.jump = false
+                let reveal = j == v.index && v.jump;
+                if reveal {
+                    v.jump = false;
                 }
-                if !ui.is_rect_visible(rect.expand(18.))
+                if !reveal
+                    && !ui.is_rect_visible(rect.expand(18.))
                     && !(j == v.index && v.focus.is_some())
                     && !ui.memory(|m| m.has_focus(id))
                 {
                     continue;
                 }
-                if v.find.matches(&p.text) {
-                    ui.painter().rect_filled(
-                        rect.expand(2.),
-                        2,
-                        if v.index == j {
-                            rgb(0xffedb4)
-                        } else {
-                            rgb(0xfff8dc)
-                        },
-                    );
+                if v.word_selection.cells.is_some_and(|r| r.contains(j)) {
+                    let area = row.cell_rect.unwrap_or(row.rect).translate(origin);
+                    ui.painter().rect_filled(area, 0, GREEN.fade(0.19));
                 }
                 paint_pictures(ui, v, p, &mut rect, scale);
                 let st = p.style;
@@ -476,7 +399,9 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                         rgb(st.color),
                     );
                 }
-                let previous = p.tracks_positions().then(|| p.text.clone());
+                let highlight = v.word_selection.highlight(j, p);
+                let record = v.word_tracking && p.can_record();
+                let previous = (record || p.tracks_positions()).then(|| p.text.clone());
                 let mut lay = |u: &Pane, s: &str, _: f32| {
                     rich_layout(u, s, &p.runs, format, row.line_width, scale, &row.starts)
                 };
@@ -486,12 +411,16 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                     let selection = v.word_reveal.take().unwrap_or(pos..pos);
                     edit::focus(&mut inner, id, selection.start, selection.end)
                 }
-                let hint = if only_one && p.images.is_empty() && p.drawings.is_empty() {
+                let revised = p.has_revisions() && !record;
+                let blocked = v.word_tracking && !record;
+                let hint = if only_one && !revised && p.images.is_empty() && p.drawings.is_empty() {
                     "开始输入正文…"
                 } else {
                     ""
                 };
-                let out = TextField::multiline(&mut p.text)
+                let is_toc = p.is_toc();
+                let mut out = TextField::multiline(&mut p.text)
+                    .interactive(!is_toc && !revised && !blocked)
                     .id(id)
                     .frame(false)
                     .margin(0)
@@ -502,54 +431,81 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                     .text_color(rgb(st.color))
                     .horizontal_align(edit::align(format.style.align))
                     .layouter(&mut lay)
+                    .selection_highlight(highlight)
                     .hint_text(hint)
                     .show(&mut inner);
-                paint_inline(ui, j, v, p, &out.paragraph, out.paragraph_pos);
-                let mut style_change = None;
-                menus::text_with(&out, &p.text, |u, range| {
-                    u.separator();
-                    if range.is_empty() {
-                        if menus::item(
-                            u,
-                            if p.cell.is_some() {
-                                "复制单元格文字"
-                            } else {
-                                "复制本段"
-                            },
-                            "",
-                            !p.text.is_empty(),
-                        ) {
+                let target = find::highlight(ui, v, j, &out);
+                if reveal {
+                    ui.scroll_to_rect(target.unwrap_or(rect).expand(16.), None);
+                }
+                if let Some(a) = paint_inline(
+                    ui,
+                    j,
+                    v,
+                    p,
+                    &out.paragraph,
+                    out.paragraph_pos,
+                    !is_toc && !revised && !v.word_tracking,
+                ) {
+                    picture_action = Some(a);
+                }
+                if is_toc {
+                    let link = native_toc && p.text.contains('\t');
+                    let hit = ui.interact(rect, id.with("toc-entry"), Interaction::click());
+                    let hit = if link {
+                        hit.on_hover_cursor(Cursor::PointingHand)
+                            .on_hover_text("跳转到标题")
+                    } else {
+                        hit
+                    };
+                    if hit.clicked() {
+                        toc_click = Some((j, link));
+                    }
+                    menus::show(&hit, |u| {
+                        if link && menus::item(u, "跳转到标题", "", true) {
+                            toc_click = Some((j, true));
+                        }
+                        if menus::item(u, "复制目录文字", "", true) {
                             u.ctx().copy_text(p.text.clone());
                         }
-                    } else {
-                        let old = p.style_at(range.start);
-                        let mut st = old;
-                        if menus::item(u, if old.bold { "取消加粗" } else { "加粗" }, "⌘B", true)
-                        {
-                            st.bold = !old.bold;
-                        }
-                        if menus::item(u, if old.italic { "取消斜体" } else { "斜体" }, "⌘I", true)
-                        {
-                            st.italic = !old.italic;
-                        }
-                        if st != old {
-                            style_change = Some((range, old, st));
-                        }
+                    });
+                    continue;
+                }
+                if let Some((mode, span)) = review::marks(ui, j, p, &out) {
+                    menu_action = Some(selection::menu::Action::Review(mode, span));
+                }
+                if revised {
+                    if let Some(span) = review::tracked(ui, j, p, &out) {
+                        menu_action = Some(selection::menu::Action::Review(
+                            review::Mode::Revision,
+                            span,
+                        ));
                     }
-                    if menus::item(u, "复制全文", "", true) {
-                        copy_all = true;
+                    continue;
+                }
+                if blocked {
+                    let hit = ui
+                        .interact(rect, id.with("tracking-locked"), Interaction::click())
+                        .on_hover_text("文字修订只支持普通正文，请先结束修订再编辑此处");
+                    if hit.clicked() {
+                        v.message("该段落含表格、域或对象，请先结束文字修订");
                     }
-                    if p.cell.is_some() {
-                        u.separator();
-                        if let Some(a) = table_items(u) {
-                            table_action = Some((j, a));
+                    menus::show(&hit, |u| {
+                        if menus::item(u, "复制本段", "", true) {
+                            u.ctx().copy_text(p.text.clone());
                         }
-                    }
-                });
-                if let Some((range, old, st)) = style_change {
-                    p.format(range, old, st);
-                    v.edit();
-                    out.response.request_focus();
+                    });
+                    continue;
+                }
+                drag.observe(
+                    v,
+                    j,
+                    &out,
+                    ui.clip_rect(),
+                    row.cell_rect.map(|r| r.translate(origin)),
+                );
+                if let Some(action) = selection::menu::show(&mut out, p, j, v, &paper) {
+                    menu_action = Some(action);
                 }
                 // GPUI relinquishes focus on an outside click while creating
                 // the text widget. Transfer that click after the widget runs.
@@ -559,39 +515,139 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
                 if out.response.clicked() {
                     v.graphic.close();
                 }
-                if out.response.has_focus() || out.response.clicked() {
+                if v.word_selection.span().is_none()
+                    && v.word_selection.cells.is_none()
+                    && (out.response.clicked()
+                        || out.response.has_focus() && requested.is_none_or(|at| at == j))
+                {
                     v.word_range = out.cursor_range.map(|c| (j, c.as_sorted_char_range()));
                     next = Some(j)
                 }
                 if out.response.changed() {
+                    v.word_selection = Selection::default();
                     if let Some(old) = previous {
-                        p.reflow(&old);
+                        if record {
+                            let caret = out.cursor_range.map_or(usize::MAX, |r| r.primary.index);
+                            if let Err(e) = p.record_edit(old, caret, &review::author(ui.ctx())) {
+                                v.message(e.to_string());
+                                continue;
+                            }
+                        } else {
+                            p.reflow(&old);
+                        }
                     }
-                    v.typing(j as u64)
+                    // Tracking must never merge its undo group into ordinary typing.
+                    v.typing(j as u64 | (u64::from(record) << 63))
                 }
             }
-            if let Some(j) = next {
+            if let Some((i, link)) = toc_click {
+                if link {
+                    if let Some(target) = d.toc_target(i) {
+                        v.goto(target);
+                        v.focus = Some(0);
+                    } else {
+                        v.message("标题已变化，请在「页面 → 自动目录」中刷新目录");
+                    }
+                } else {
+                    v.goto(i);
+                    v.jump = false;
+                    v.message(if native_toc {
+                        "请在「页面 → 自动目录」中刷新或移除目录"
+                    } else {
+                        "此目录含外部格式或复杂域，仅可查看"
+                    });
+                }
+            } else if let Some(j) = next {
                 v.index = j
             }
-            if paste_here {
+            let paint = v.word_brush.is_some() && drag.released(v);
+            drag.finish(ui, d, v, base_id);
+            if paint && let Some(brush) = v.word_brush.take() {
+                brush.apply(d, v, selection::selected(v));
+            }
+            if let Some(resize) = cells::dimensions::interact(ui, d, v, &paper, &indices, origin) {
+                resize.apply(ui.ctx(), d, v);
+            }
+            if let Some(action) = menu_action {
+                table_action = action.apply(ui, d, v, base_id);
+            }
+            if let Some(mode) = paste_here {
                 ui.memory_mut(|m| {
                     m.request_focus(base_id.with(("paragraph", v.revision, v.index)))
                 });
-                ui.ctx().send(HostCommand::RequestPaste);
+                mode.request(ui.ctx(), v);
             }
             if copy_all {
                 copy_document(ui.ctx(), d, v);
             }
+            if let Some(bar) = &ruler {
+                ruler::show(bar, ui, d, v, &paper, origin);
+            }
         });
+    if let Some(a) = picture_action {
+        a.apply(d, v);
+    }
     if let Some((j, a)) = table_action {
         change_table(d, v, j, a);
     }
-    let count = paper.characters;
+    ReviewPanel::dialog(ui.ctx(), d, v);
+    let count = paper.words;
     let page_count = pages.len();
+    if let Some(sidebar) = sidebar {
+        if v.index != original || v.jump {
+            reading = v.index;
+        }
+        outline::show(sidebar, d, v, &mut paper, reading);
+    }
     if v.changed {
+        v.word_brush = None;
         ui.ctx().request_repaint();
     } else {
         v.paper = Some(paper);
+    }
+    if v.word_tracking {
+        let note = if d.lines[v.index].can_record() {
+            "文字修订中 · Shift+Enter 换行"
+        } else {
+            "文字修订中 · 此段只读"
+        };
+        return format!("第 {page} / {page_count} 页      {count} 字      {note}");
+    }
+    if d.lines[v.index].has_revisions() && v.word_selection.span().is_none() {
+        return format!(
+            "第 {page} / {page_count} 页      {count} 字      本段有修订 · 单击查看或处理"
+        );
+    }
+    if d.lines[v.index].is_toc() && v.word_selection.span().is_none() {
+        let note = if native_toc {
+            "在「页面 → 自动目录」中刷新"
+        } else {
+            "外部目录 · 只读"
+        };
+        return format!("第 {page} / {page_count} 页      {count} 字      {note}");
+    }
+    if v.word_brush.is_some() {
+        return format!("第 {page} / {page_count} 页      格式刷  ·  单击段落或拖选文字，Esc 取消");
+    }
+    if let Some(range) = v.word_selection.cells {
+        let [r, c] = range.size();
+        let note = if v.word_selection.protected() {
+            " · 仅可复制文字"
+        } else {
+            ""
+        };
+        return format!(
+            "第 {page} / {page_count} 页      {count} 字      已选 {r} 行 × {c} 列{note}"
+        );
+    }
+    if let Some(span) = v.word_selection.span() {
+        let n = selection::paragraphs(span).len();
+        let mode = if v.word_selection.protected() {
+            " · 仅可复制文字"
+        } else {
+            ""
+        };
+        return format!("第 {page} / {page_count} 页      {count} 字      已选 {n} 段{mode}");
     }
     format!(
         "第 {page} / {} 页      {count} 字      第 {} 段",
@@ -600,84 +656,12 @@ pub fn show(ui: &mut Pane, d: &mut Word, v: &mut View) -> String {
     )
 }
 
-fn paragraph_controls(ui: &mut Pane, p: &mut Paragraph, v: &mut View) {
-    let old = (
-        p.indent,
-        p.line_spacing,
-        p.before,
-        p.after,
-        p.list,
-        p.page_break,
-    );
-    ui.menu_button("段落", |ui| {
-        if p.cell.is_none() {
-            ui.horizontal(|u| {
-                u.label("列表");
-                for (style, caption) in [
-                    (None, "无"),
-                    (Some(List::Bullet), "•  项目符号"),
-                    (Some(List::Number), "1.  编号"),
-                ] {
-                    u.selectable_value(&mut p.list, style, caption);
-                }
-            });
-            ui.separator();
-            ui.horizontal(|u| {
-                u.label("左缩进");
-                if tool(u, Icon::Minus, "减少缩进") {
-                    p.indent = (p.indent - 18.).max(0.);
-                }
-                u.add(
-                    DragValue::new(&mut p.indent)
-                        .range(0.0..=280.)
-                        .suffix(" pt"),
-                );
-                if tool(u, Icon::Plus, "增加缩进") {
-                    p.indent = (p.indent + 18.).min(280.);
-                }
-            });
-        }
-        ui.horizontal(|u| {
-            u.label("行距");
-            for s in [1., 1.15, 1.5, 2.] {
-                u.selectable_value(&mut p.line_spacing, s, s.to_string());
-            }
-            u.add(
-                DragValue::new(&mut p.line_spacing)
-                    .speed(0.05)
-                    .range(1.0..=3.0),
-            );
-        });
-        if p.cell.is_none() {
-            ui.horizontal(|u| {
-                u.label("段前");
-                u.add(
-                    DragValue::new(&mut p.before)
-                        .range(0.0..=100.)
-                        .suffix(" pt"),
-                );
-                u.label("段后");
-                u.add(DragValue::new(&mut p.after).range(0.0..=100.).suffix(" pt"));
-            });
-            ui.checkbox(&mut p.page_break, "段前分页");
-        }
-    });
-    if p.line_spacing != old.1 {
-        p.set_multiple_spacing(p.line_spacing);
-    }
-    if old
-        != (
-            p.indent,
-            p.line_spacing,
-            p.before,
-            p.after,
-            p.list,
-            p.page_break,
-        )
-    {
-        v.edit();
-    }
+// GPUI clips a field at its left edge. Start at the leftmost of the
+// first and subsequent lines, then use positive offsets inside the field.
+fn frame_inset(p: &Paragraph) -> f32 {
+    (p.inset() + p.first_indent().min(0.)).max(0.)
 }
+
 #[derive(Clone, Copy)]
 struct Format<'a> {
     objects: &'a [qingban::office::word::Drawing],
@@ -710,12 +694,12 @@ impl<'a> Format<'a> {
         Self {
             objects,
             tabs,
-            inset: p.inset(),
+            inset: frame_inset(p),
             tab_interval: p.tab_interval(),
             terminal_break: p.break_after(),
             cuts: None,
             style,
-            first: p.first_indent(),
+            first: p.first_indent().max(-p.inset()),
             height: p.line_height(p.largest_size()),
             baseline: p.grid_baseline(p.largest_size()),
             justify: p.justified(),
@@ -773,8 +757,18 @@ fn rich_layout(
         if end <= offset {
             continue;
         }
-        let style = run.style;
+        let mut style = run.style;
+        let (drawn, shift) = style.effects.script.metrics(style.size);
+        // With no explicit baseline GPUI centers each font within the line.
+        // Compensate for the smaller font before applying the script offset.
+        let center = if format.baseline.is_none() {
+            (style.size - drawn) * 0.32
+        } else {
+            0.
+        };
+        style.size = drawn;
         let size = (style.size * scale).clamp(1., 512.);
+        let stroke = Stroke::new((size * 0.055).max(1.), rgb(style.color));
         job.append(
             &text[offset..end],
             TextFormat {
@@ -782,12 +776,18 @@ fn rich_layout(
                 color: rgb(style.color),
                 italics: style.italic,
                 underline: if style.underline {
-                    Stroke::new((size * 0.055).max(1.), rgb(style.color))
+                    stroke
                 } else {
                     Stroke::NONE
                 },
+                strikethrough: match style.effects.strike {
+                    qingban::Strike::None => Stroke::NONE,
+                    qingban::Strike::Single => stroke,
+                    qingban::Strike::Double => Stroke::new(stroke.width * 1.65, stroke.color),
+                },
+                background: style.effects.highlight.rgb().map_or(Ink::TRANSPARENT, rgb),
+                baseline_shift: (shift + center) * scale,
                 line_height: Some(row_height),
-                ..Default::default()
             },
         );
         offset = end;
@@ -796,7 +796,8 @@ fn rich_layout(
         f.layout_paragraph(
             job,
             text::ParagraphFormat {
-                first: format.first * scale,
+                first: format.first.max(0.) * scale,
+                rest: (-format.first).max(0.) * scale,
                 justify: format.justify,
                 hanging_spaces: true,
                 tab_interval: format.tab_interval * scale,
@@ -843,12 +844,35 @@ fn rich_layout(
     layout
 }
 
-fn table_items(u: &mut Pane) -> Option<TableAction> {
+fn table_items(u: &mut Pane, p: &Paragraph) -> Option<TableAction> {
     use TableAction::*;
     let mut action = None;
     for (name, a) in [
+        ("在上方插入行", AddRowAbove),
         ("在下方插入行", AddRow),
+        ("在左侧插入列", AddColumnLeft),
         ("在右侧插入列", AddColumn),
+    ] {
+        if menus::item(u, name, "", true) {
+            action = Some(a);
+        }
+    }
+    if let Some(repeated) = p.first_row_header()
+        && menus::item(
+            u,
+            if repeated {
+                "取消重复首行"
+            } else {
+                "跨页重复首行"
+            },
+            "",
+            true,
+        )
+    {
+        action = Some(RepeatHeader(!repeated));
+    }
+    u.separator();
+    for (name, a) in [
         ("删除当前行", DeleteRow),
         ("删除当前列", DeleteColumn),
         ("删除表格", Remove),
@@ -862,10 +886,20 @@ fn table_items(u: &mut Pane) -> Option<TableAction> {
 fn table_controls(ui: &mut Pane, d: &mut Word, v: &mut View) {
     use qingban::office::word::TableAction::*;
     let mut action = None;
+    let mut cell_action = None;
     ui.menu_button("表格", |u| {
         if d.lines[v.index].cell.is_some() {
-            action = table_items(u);
+            let p = &d.lines[v.index];
+            cell_action = cells::menu(u, v.index, p, v.word_selection.cells, v.paper.as_ref());
+            if p.regular_table() {
+                u.separator();
+                action = table_items(u, p);
+            }
         } else {
+            if menus::item(u, "从剪贴板插入表格", "", true) {
+                cell_action = Some(cells::Action::Insert);
+            }
+            u.separator();
             let (rows, cols) = v.table_shape.get_or_insert((3, 3));
             u.horizontal(|u| {
                 u.add(DragValue::new(rows).range(1..=50).suffix(" 行"));
@@ -882,6 +916,8 @@ fn table_controls(ui: &mut Pane, d: &mut Word, v: &mut View) {
     });
     if let Some(action) = action {
         change_table(d, v, v.index, action);
+    } else if let Some(action) = cell_action {
+        action.apply(ui.ctx(), d, v);
     }
 }
 

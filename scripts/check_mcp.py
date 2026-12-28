@@ -108,16 +108,21 @@ def verify_edit(tool, gid):
     assert len(rows) == 3 and all(len(r["values"]) == 3 for r in rows)
     assert rows[1]["values"][:2] == ["50", "24"], "请先把示例 B2 改成 50"
     assert values["formula_cells"] == 2
-    assert values["missing_formula_values"] == sum(r["values"][2] == "" for r in rows[1:])
-    print("编辑值和公式缓存统计一致")
+    assert values["visible_columns"] == ["B", "C", "D"]
+    assert values["recalculated_formulas"] == 2
+    assert values["cached_formulas"] == values["missing_formula_values"] == 0
+    assert [r["values"][2] for r in rows[1:]] == ["1200", "768"]
+    print("编辑后选区内两笔公式已重算，预算分别为 1200 和 768。")
     cols = tool("inspect_workbook", grant_id=gid, header=1)["reports"]["result"]["columns"]
     assert len(cols) == 3
     first = json.dumps(cols[0]["name"], ensure_ascii=False)
-    query = "return qb.read('s1',{header=1}):agg({n=count(),total=sum(" + first + ")})"
+    amount = json.dumps(cols[2]["name"], ensure_ascii=False)
+    query = ("return qb.read('s1',{header=1}):agg({n=count(),total=sum(" +
+             first + "),amount=sum(" + amount + ")})")
     data = tool("run_analysis", grant_id=gid, script=query)
     result = data["reports"]["result"]["preview"][0]
-    assert result["n"] == 2 and result["total"] == 82
-    print("未保存的表格已参与计算，2 笔单价合计 82。")
+    assert result["n"] == 2 and result["total"] == 82 and result["amount"] == 1968
+    print("未保存的表格已参与计算，单价合计 82，预算合计 1968。")
 
 
 def verify_reconciliation(tool, gid):

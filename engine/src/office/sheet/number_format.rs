@@ -1,8 +1,71 @@
 //! Common Excel display formats. Always retain the underlying numeric value
 //! and the source style for calculations and round trips.
-#[derive(Clone, Copy, Debug, PartialEq)]
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberStyle {
+    General,
+    Number,
+    Grouped,
+    Currency,
+    Percent,
+    Date,
+    DateTime,
+    Text,
+}
+
+impl Format {
+    pub fn number_style(&self) -> NumberStyle {
+        match self.num {
+            NumberFormat::General => NumberStyle::General,
+            NumberFormat::Fixed { percent: true, .. } => NumberStyle::Percent,
+            NumberFormat::Fixed { grouped: true, .. } => NumberStyle::Grouped,
+            NumberFormat::Fixed { .. } => NumberStyle::Number,
+            NumberFormat::Currency(_) => NumberStyle::Currency,
+            NumberFormat::Date => NumberStyle::Date,
+            NumberFormat::DateTime { .. } => NumberStyle::DateTime,
+            NumberFormat::Text => NumberStyle::Text,
+        }
+    }
+    pub fn set_number_style(&mut self, style: NumberStyle) {
+        self.num = match style {
+            NumberStyle::General => NumberFormat::General,
+            NumberStyle::Number => NumberFormat::builtin(2),
+            NumberStyle::Grouped => NumberFormat::builtin(4),
+            NumberStyle::Currency => NumberFormat::Currency(2),
+            NumberStyle::Percent => NumberFormat::builtin(10),
+            NumberStyle::Date => NumberFormat::Date,
+            NumberStyle::DateTime => NumberFormat::builtin(22),
+            NumberStyle::Text => NumberFormat::Text,
+        }
+    }
+    pub fn decimal_places(&self) -> Option<usize> {
+        match self.num {
+            NumberFormat::Currency(n) | NumberFormat::Fixed { places: n, .. } => Some(n),
+            _ => None,
+        }
+    }
+    pub fn set_decimal_places(&mut self, n: usize) {
+        let n = n.min(15);
+        match &mut self.num {
+            NumberFormat::Currency(p) | NumberFormat::Fixed { places: p, .. } => *p = n,
+            NumberFormat::General => {
+                self.num = NumberFormat::Fixed {
+                    places: n,
+                    grouped: false,
+                    percent: false,
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum NumberFormat {
     General,
+    Text,
+    Currency(usize),
     Fixed {
         places: usize,
         grouped: bool,
@@ -17,6 +80,7 @@ pub(super) enum NumberFormat {
 impl NumberFormat {
     pub(super) fn builtin(id: usize) -> Self {
         match id {
+            49 => Self::Text,
             1..=4 | 9 | 10 => Self::Fixed {
                 places: if matches!(id, 2 | 4 | 10) { 2 } else { 0 },
                 grouped: matches!(id, 3 | 4),
@@ -32,6 +96,9 @@ impl NumberFormat {
     }
     pub(super) fn custom(code: &str) -> Self {
         let code = code.trim().to_ascii_lowercase();
+        if code == "@" {
+            return Self::Text;
+        }
         if code.contains('y') && code.contains('d') && code.contains('m') {
             return if code.contains('h') {
                 Self::DateTime {
@@ -42,13 +109,19 @@ impl NumberFormat {
                 Self::Date
             };
         }
+        let currency = code
+            .strip_prefix(r#""¥""#)
+            .or_else(|| code.strip_prefix('¥'));
         let percent = code.ends_with('%');
-        let number = code.strip_suffix('%').unwrap_or(&code);
+        let number = currency.or_else(|| code.strip_suffix('%')).unwrap_or(&code);
         let (whole, decimals) = number.split_once('.').unwrap_or((number, ""));
         if matches!(whole, "0" | "#,##0")
             && decimals.len() <= 15
             && decimals.bytes().all(|x| x == b'0')
         {
+            if currency.is_some() {
+                return Self::Currency(decimals.len());
+            }
             return Self::Fixed {
                 places: decimals.len(),
                 grouped: whole.contains(','),
@@ -60,6 +133,15 @@ impl NumberFormat {
     pub(super) fn render(self, n: f64, date1904: bool) -> Option<String> {
         let offset = if date1904 { 1462 } else { 0 };
         match self {
+            Self::Currency(places) => {
+                let amount = Self::Fixed {
+                    places,
+                    grouped: true,
+                    percent: false,
+                }
+                .render(n.abs(), date1904)?;
+                Some(format!("{}¥{amount}", if n < 0. { "-" } else { "" }))
+            }
             Self::Fixed {
                 places,
                 grouped,
@@ -106,6 +188,137 @@ impl NumberFormat {
             }
             _ => None,
         }
+    }
+}
+
+/// Existing numFmt records may be shared by many sheets. Append only the
+/// distinct custom codes required by edited cells, never rewrite the originals.
+pub(super) struct Formats<'a> {
+    root: Node<'a, 'a>,
+    used: BTreeSet<usize>,
+    ids: HashMap<NumberFormat, usize>,
+    extra: String,
+    count: usize,
+    next: usize,
+}
+impl<'a> Formats<'a> {
+    pub(super) fn new(root: Node<'a, 'a>) -> Self {
+        let mut table = Self {
+            root,
+            used: BTreeSet::new(),
+            ids: HashMap::new(),
+            extra: String::new(),
+            count: 0,
+            next: 164,
+        };
+        for n in root.descendants().filter(Node::is_element) {
+            if tag(n, "numFmt") && n.parent().is_some_and(|p| tag(p, "numFmts")) {
+                table.count += 1;
+            }
+            if let Some(id) = attr(n, "numFmtId").and_then(|s| s.parse().ok()) {
+                table.used.insert(id);
+            }
+        }
+        table
+    }
+    pub(super) fn id(&mut self, format: NumberFormat) -> Result<usize> {
+        use NumberFormat::*;
+        if let Some(&id) = self.ids.get(&format) {
+            return Ok(id);
+        }
+        let code = match format {
+            General => return Ok(0),
+            Text => return Ok(49),
+            Fixed {
+                places,
+                grouped,
+                percent,
+            } => {
+                if matches!(places, 0 | 2) && !(grouped && percent) {
+                    let start = if percent {
+                        9
+                    } else if grouped {
+                        3
+                    } else {
+                        1
+                    };
+                    return Ok(start + usize::from(places == 2));
+                }
+                format!(
+                    "{}{}{}",
+                    if grouped { "#,##0" } else { "0" },
+                    fractional(places),
+                    if percent { "%" } else { "" }
+                )
+            }
+            Currency(n) => format!("\"¥\"#,##0{}", fractional(n)),
+            Date => "yyyy-mm-dd".into(),
+            DateTime {
+                seconds,
+                milliseconds,
+            } => format!(
+                "yyyy-mm-dd hh:mm{}{}",
+                if seconds { ":ss" } else { "" },
+                if milliseconds { ".000" } else { "" }
+            ),
+        };
+        if let Some(existing) = child(self.root, "numFmts")
+            .and_then(|list| {
+                list.children()
+                    .find(|&n| tag(n, "numFmt") && attr(n, "formatCode") == Some(code.as_str()))
+            })
+            .and_then(|n| attr(n, "numFmtId")?.parse().ok())
+        {
+            self.ids.insert(format, existing);
+            return Ok(existing);
+        }
+        while self.used.contains(&self.next) {
+            self.next += 1;
+        }
+        ensure!(self.next <= 65535, "自定义数字格式数量已达上限");
+        let id = self.next;
+        self.next += 1;
+        self.ids.insert(format, id);
+        self.count += 1;
+        let p = self.prefix();
+        let entry = format!(
+            r#"<{p}numFmt numFmtId="{id}" formatCode="{}"/>"#,
+            esc(&code)
+        );
+        self.extra.push_str(&entry);
+        Ok(id)
+    }
+    fn prefix(&self) -> &str {
+        qname(self.root)
+            .split_once(':')
+            .map_or("", |(p, _)| &qname(self.root)[..p.len() + 1])
+    }
+    pub(super) fn finish(self, edits: &mut Vec<(std::ops::Range<usize>, String)>) {
+        if self.extra.is_empty() {
+            return;
+        }
+        let count = self.count;
+        if let Some(n) = child(self.root, "numFmts") {
+            let open = replace_attrs(n, &[("count", count.to_string())]);
+            edits.push((
+                n.range(),
+                format!("{open}>{}{}</{}>", contents(n), self.extra, qname(n)),
+            ));
+        } else if let Some(first) = self.root.children().find(Node::is_element) {
+            let at = first.range().start;
+            let p = self.prefix();
+            edits.push((
+                at..at,
+                format!(r#"<{p}numFmts count="{count}">{}</{p}numFmts>"#, self.extra),
+            ));
+        }
+    }
+}
+fn fractional(places: usize) -> String {
+    if places == 0 {
+        String::new()
+    } else {
+        format!(".{}", "0".repeat(places))
     }
 }
 fn excel_date(serial: i64) -> String {

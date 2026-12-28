@@ -5,6 +5,26 @@ pub(super) struct Positions {
     size: Delta,
     y: Vec<f32>,
     overflow: f32,
+    offset: Delta,
+    gutter: f32,
+    lengths: Vec<usize>,
+}
+
+// A fixed scale factor is not enough for reflowing text. Preserve the
+// position within the block under the pointer, then adjust once more after
+// the visible rows have their real (as opposed to estimated) heights.
+#[derive(Clone, Copy)]
+struct Anchor {
+    block: usize,
+    fraction: f32,
+    screen: Delta,
+    table_x: f32,
+}
+impl Anchor {
+    fn y(self, positions: &[f32]) -> f32 {
+        let start = positions[self.block];
+        (start + self.fraction * (positions[self.block + 1] - start) - self.screen.y).max(0.)
+    }
 }
 fn table_width(b: &Block, width: f32, z: f32) -> f32 {
     // Wide tables pan horizontally, keeping prose at its reading width.
@@ -32,6 +52,22 @@ fn point(b: &Block) -> f32 {
     }
 }
 impl Positions {
+    fn anchor(&self, screen: Delta) -> Option<Anchor> {
+        let last = self.y.len().checked_sub(2)?;
+        let y = self.offset.y + screen.y;
+        let i = self
+            .y
+            .partition_point(|&v| v <= y)
+            .saturating_sub(1)
+            .min(last);
+        let span = (self.y[i + 1] - self.y[i]).max(1.);
+        Some(Anchor {
+            block: i,
+            fraction: ((y - self.y[i]) / span).clamp(0., 1.),
+            screen,
+            table_x: (self.offset.x + screen.x - self.gutter) / self.size.y.max(0.01),
+        })
+    }
     fn prepare(&mut self, width: f32, z: f32, blocks: &[Block]) {
         let size = vec2(width, z);
         if self.size == size && self.y.len() == blocks.len() + 1 {
@@ -40,8 +76,17 @@ impl Positions {
         self.size = size;
         self.y.clear();
         self.overflow = 0.;
+        if self.lengths.len() != blocks.len() {
+            self.lengths = blocks
+                .iter()
+                .map(|b| match b.kind {
+                    BlockKind::Code(_) => b.content.text.lines().count().max(1),
+                    _ => b.content.text.chars().count(),
+                })
+                .collect();
+        }
         let mut y = 18.;
-        for block in blocks {
+        for (block, &len) in blocks.iter().zip(&self.lengths) {
             let pt = point(block) * z;
             let (top, bottom) = spacing(block);
             let h = match &block.kind {
@@ -49,18 +94,10 @@ impl Positions {
                 BlockKind::Rule => 12.,
                 BlockKind::Row { .. } => {
                     self.overflow = self.overflow.max(table_width(block, width, z) - width);
-                    pt * 1.65 + 15.
+                    pt * 1.65 + 14. * z
                 }
-                BlockKind::Code(_) => {
-                    block.content.text.lines().count().max(1) as f32 * pt * 1.55 + 48.
-                }
-                _ => {
-                    (block.content.text.chars().count() as f32 * pt * 0.8 / width)
-                        .ceil()
-                        .max(1.)
-                        * pt
-                        * 1.65
-                }
+                BlockKind::Code(_) => len as f32 * pt * 1.55 + 48. * z,
+                _ => (len as f32 * pt * 0.8 / width).ceil().max(1.) * pt * 1.65,
             };
             self.y.push(y);
             y += (top + bottom) * z + h;
@@ -110,6 +147,7 @@ fn paragraph(ui: &Pane, content: &Rich, b: &Block, w: f32, z: f32) -> Arc<Paragr
         };
         let format = TextFormat {
             font_id: typeface,
+            baseline_shift: 0.,
             color: fg,
             italics: style.italic,
             line_height: Some(
@@ -474,10 +512,21 @@ pub(super) fn show(ui: &mut Pane, m: &mut State, v: &mut View, cmd: &mut Command
     let z = v.zoom.clamp(0.6, 3.);
     let pad = if m.mode == Mode::Split { 23. } else { 35. };
     let width = (area.width() - pad * 2.).min(780. * z.max(1.)).max(80.);
-    if m.layout.size != vec2(width, z) && m.jump.is_none() && m.top > 0 {
+    let gutter = (area.width() - width) * 0.5;
+    let anchor = if m.layout.size != vec2(width, z) && m.jump.is_none() && !m.layout.y.is_empty() {
+        let pointer = ui
+            .input(|i| i.pointer.interact_pos())
+            .filter(|p| area.contains(*p) && z != m.layout.size.y)
+            .unwrap_or_else(|| area.center_top() + vec2(0., 22.));
+        m.layout.anchor(pointer - area.min)
+    } else {
+        None
+    };
+    if m.layout.y.is_empty() && m.jump.is_none() && m.top > 0 {
         m.jump = Some(m.top);
     }
     m.layout.prepare(width, z, &m.blocks);
+    m.layout.gutter = gutter;
     let mut surface = Surface {
         zoom: z,
         images: &mut m.images,
@@ -491,11 +540,18 @@ pub(super) fn show(ui: &mut Pane, m: &mut State, v: &mut View, cmd: &mut Command
     if let Some(i) = m.jump.take() {
         let y = m.layout.y[i.min(m.blocks.len() - 1)];
         scroll = scroll.vertical_scroll_offset((y - 20.).max(0.));
+    } else if let Some(a) = anchor {
+        let horizontal = if m.layout.overflow > 0. && !m.blocks[a.block].cells.is_empty() {
+            (a.table_x * z + gutter - a.screen.x).clamp(0., m.layout.overflow)
+        } else {
+            m.layout.offset.x.min(m.layout.overflow)
+        };
+        scroll = scroll.scroll_offset(vec2(horizontal, a.y(&m.layout.y)));
     }
     let mut changed = false;
     let mut offset = None;
-    scroll.show_viewport(ui, |u, viewport| {
-        let origin = u.max_rect().min + vec2((area.width() - width) * 0.5, 0.);
+    let result = scroll.show_viewport(ui, |u, viewport| {
+        let origin = u.max_rect().min + vec2(gutter, 0.);
         if m.layout.overflow > 0. {
             u.set_min_width(area.width() + m.layout.overflow);
         }
@@ -554,11 +610,25 @@ pub(super) fn show(ui: &mut Pane, m: &mut State, v: &mut View, cmd: &mut Command
         u.set_min_height(y[m.blocks.len()] + 56.);
         if let Some(y) = offset {
             u.scroll_to_rect(
-                Rect::from_min_size(origin + vec2(0., y.max(0.) - 18.), vec2(1., 1.)),
+                Rect::from_min_size(
+                    u.max_rect().min + vec2(viewport.left(), y.max(0.) - 18.),
+                    vec2(1., 1.),
+                ),
+                Some(Align::Min),
+            );
+        } else if let Some(a) = anchor
+            && (a.y(y) - viewport.top()).abs() > 0.5
+        {
+            u.scroll_to_rect(
+                Rect::from_min_size(
+                    u.max_rect().min + vec2(viewport.left(), a.y(y)),
+                    vec2(1., 1.),
+                ),
                 Some(Align::Min),
             );
         }
     });
+    m.layout.offset = result.state.offset;
     if changed {
         ui.ctx().request_repaint();
     }

@@ -2,15 +2,22 @@
 //! device-independent pixels, so a zoom change cannot move an empty line.
 use super::*;
 use qingban::office::word::{
-    Exclusions, NoteArea, PageContent, PageItem, PageLayout, PlacedImage, TableRow,
+    Exclusions, NoteArea, PageContent, PageItem, PageLayout, Pagination, ParagraphMeasure,
+    PlacedImage, TableRow,
 };
 use std::{collections::VecDeque, ops::Range, sync::Arc};
+use unicode_segmentation::UnicodeSegmentation;
+
+// The scroller anchors pinch gestures to the paper. Scale the seams too,
+// otherwise their error accumulates above the pointer on every later page.
+const PAGE_GAP: f32 = 20. / 1.28;
 
 pub(crate) struct Paper {
     pub(super) geometry: [f32; 3],
+    pub(super) outline: Option<outline::Index>,
     pub(super) rows: Vec<Row>,
     pub(super) pages: Vec<Page>,
-    pub(super) characters: usize,
+    pub(super) words: usize,
     pub(super) width: f32,
 }
 #[derive(Default)]
@@ -18,6 +25,8 @@ pub(super) struct Row {
     pub page: usize,
     pub index: usize,
     pub rect: Rect,
+    pub cell_rect: Option<Rect>,
+    pub table_area: f32,
     pub marker: String,
     pub covered: bool,
     pub cuts: Exclusions,
@@ -136,7 +145,7 @@ impl Paper {
                     let dx =
                         edit::align(p.style.align).offset((rect.width() - block.size().x).max(0.));
                     let origin = rect.min + vec2(dx, 0.);
-                    paint_inline(ui, i, v, p, &block, origin);
+                    let _ = paint_inline(ui, i, v, p, &block, origin, false);
                     ui.painter().paragraph(origin, block);
                 }
             }
@@ -151,6 +160,7 @@ impl Paper {
 }
 
 struct Cursor {
+    pagination: Pagination,
     paper: Paper,
     scale: f32,
     left: f32,
@@ -184,7 +194,7 @@ fn units(
 ) -> Vec<Unit> {
     let p = &doc.lines[index];
     let (before, after) = Paragraph::spacing_at(&doc.lines, index);
-    let width = (width - p.inset() - p.right_indent()).max(1.);
+    let width = (width - frame_inset(p) - p.right_indent()).max(1.);
     let mut format = Format::new(p);
     format.cuts = cuts;
     let layout = rich_layout(ui, &p.text, &p.runs, format, width * s, s, &[]);
@@ -280,7 +290,9 @@ impl Cursor {
         }
         self.column = 0;
         let prev = self.paper.pages.last().unwrap();
-        let rect = prev.rect.translate(vec2(0., prev.rect.height() + 20.));
+        let rect = prev
+            .rect
+            .translate(vec2(0., prev.rect.height() + PAGE_GAP * self.scale));
         self.paper.pages.push(Page {
             rect,
             bands: prev.bands.clone(),
@@ -297,9 +309,9 @@ impl Cursor {
             + vec2(self.left + self.stride * self.column as f32, self.top) * self.scale
     }
     fn place(&mut self, p: &Paragraph, u: &Unit, x: f32, y: f32, w: f32) {
-        let start = self.origin() + vec2(x + p.inset(), y + u.before) * self.scale;
+        let start = self.origin() + vec2(x + frame_inset(p), y + u.before) * self.scale;
         let height = (u.height - u.before - u.after) * self.scale;
-        let width = (w - p.inset() - p.right_indent()).max(1.) * self.scale;
+        let width = (w - frame_inset(p) - p.right_indent()).max(1.) * self.scale;
         let page = self.paper.pages.len() - 1;
         let indices = &mut self.paper.pages[page].indices;
         if indices.last() != Some(&u.index) {
@@ -324,7 +336,7 @@ impl Cursor {
         }
         row.last = start + vec2(0., height);
     }
-    fn paragraph(&mut self, ui: &Pane, doc: &Word, i: usize) {
+    fn paragraph(&mut self, ui: &Pane, doc: &Word, i: usize, end: usize) {
         let p = &doc.lines[i];
         if p.page_break && (self.y > 0. || self.column > 0) {
             self.next(true);
@@ -342,22 +354,23 @@ impl Cursor {
             (images, cuts, parts)
         };
         let (mut images, mut cuts, mut parts) = prepare(self);
-        let next = Paragraph::following_height(&doc.lines, i);
-        let keep = if p.keep_lines() || next > 0. {
-            parts.len()
-        } else {
-            1 + usize::from(p.widow_control())
-        };
         let notes = NoteArea::collect(std::slice::from_ref(p), self.width, false);
-        let start = next
-            + notes.height().min(self.height * 0.6)
-            + parts
-                .iter()
-                .take(keep)
-                .take_while(|u| !u.page_break)
-                .map(|u| u.height - u.after)
-                .sum::<f32>();
-        if self.y > 0. && start <= self.height && self.y + start > self.height + 0.01 {
+        let note_height = notes.height().min(self.height * 0.6);
+        let measured = |parts: &[Unit]| {
+            ParagraphMeasure::read(
+                parts
+                    .iter()
+                    .map(|u| (u.height - u.before - u.after, u.page_break)),
+            )
+        };
+        let start = self.pagination.required(
+            &doc.lines[..end],
+            i,
+            [self.width, self.height - note_height],
+            measured(&parts),
+            |j, w| Some(measured(&units(ui, doc, j, w, self.scale, None))),
+        );
+        if self.y > 0. && start > 0. && self.y + start + note_height > self.height + 0.01 {
             self.next(false);
             if !images.is_empty()
                 || !cuts.is_empty()
@@ -373,9 +386,12 @@ impl Cursor {
             let orphan = p.widow_control()
                 && n + 2 == parts.len()
                 && !parts[n + 1].page_break
-                && self.y + u.height + parts[n + 1].height - parts[n + 1].after
-                    > self.height + 0.01
-                && u.height + parts[n + 1].height - parts[n + 1].after <= self.height;
+                && Pagination::move_pair(
+                    self.height - self.y,
+                    self.height,
+                    u.height,
+                    parts[n + 1].height - parts[n + 1].after,
+                );
             if self.y > 0.
                 && (u.page_break || self.y + u.height - u.after > self.height + 0.01 || orphan)
             {
@@ -445,6 +461,12 @@ impl Cursor {
                 }
                 for u in items {
                     self.paper.rows[u.index].covered = col.covered;
+                    self.paper.rows[u.index].table_area = self.width;
+                    self.paper.rows[u.index].cell_rect = Some(scaled(
+                        origin,
+                        [col.x, 0., col.width, part.height + col.extra],
+                        self.scale,
+                    ));
                     self.place(
                         &doc.lines[u.index],
                         &u,
@@ -485,34 +507,42 @@ pub(super) fn layout_paper(ui: &Pane, d: &Word, geometry: [f32; 3]) -> Paper {
     let scale = geometry[1];
     let mut paper = Paper {
         geometry,
+        outline: None,
         rows: (0..d.lines.len()).map(|_| Row::default()).collect(),
         pages: vec![],
         width: 0.,
-        characters: d
-            .lines
-            .iter()
-            .map(|p| p.text.chars().filter(|c| !c.is_whitespace()).count())
-            .sum(),
+        words: d.lines.iter().map(|p| p.text.unicode_words().count()).sum(),
     };
     let mut numbering = qingban::office::word::ListState::default();
     for (row, p) in paper.rows.iter_mut().zip(&d.lines) {
         row.marker = numbering.advance(p);
     }
-    for (range, section) in d.final_section.ranges(&d.lines) {
-        let (size, margins) = if range.start == 0 {
+    let sections = d.final_section.ranges(&d.lines);
+    let dimensions_at = |start, section: &qingban::office::word::Section| {
+        if start == 0 {
             dimensions(d)
         } else {
             page_dimensions(section.page_size, section.margins)
-        };
+        }
+    };
+    // Mixed portrait and landscape sections share one horizontal centre.
+    // This keeps the transform affine when the widest page exceeds the viewport.
+    let width = sections
+        .iter()
+        .map(|(range, section)| dimensions_at(range.start, section).0[0] * scale)
+        .fold(0., f32::max);
+    paper.width = width;
+    let centre = (width + 40.).max(geometry[0]) * 0.5;
+    for (range, section) in sections {
+        let (size, margins) = dimensions_at(range.start, section);
         let [w, h] = size;
         let bands = Arc::new(section.layout(size, margins));
         let [top, right, bottom, left] = bands.margins;
-        let y = paper.pages.last().map_or(21., |p| p.rect.bottom() + 20.);
-        let rect = Rect::from_min_size(
-            pos2(((geometry[0] - w * scale) * 0.5).max(20.), y),
-            vec2(w, h) * scale,
-        );
-        paper.width = paper.width.max(w * scale);
+        let y = paper
+            .pages
+            .last()
+            .map_or(21., |p| p.rect.bottom() + PAGE_GAP * scale);
+        let rect = Rect::from_min_size(pos2(centre - w * scale * 0.5, y), vec2(w, h) * scale);
         paper.pages.push(Page {
             first: paper.pages.len(),
             annotations: vec![],
@@ -525,6 +555,7 @@ pub(super) fn layout_paper(ui: &Pane, d: &Word, geometry: [f32; 3]) -> Paper {
         });
         let (columns, width, stride) = section.columns(w - left - right);
         let mut cursor = Cursor {
+            pagination: Pagination::default(),
             paper,
             scale,
             left,
@@ -562,7 +593,7 @@ pub(super) fn layout_paper(ui: &Pane, d: &Word, geometry: [f32; 3]) -> Paper {
                     cursor.table_row(ui, d, r, row);
                 }
             } else {
-                cursor.paragraph(ui, d, i);
+                cursor.paragraph(ui, d, i, range.end);
                 i += 1;
             }
         }

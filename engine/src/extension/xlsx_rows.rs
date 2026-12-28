@@ -14,7 +14,37 @@ fn running(stop: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+pub(crate) struct FillChecks(validation::Batch);
+
 impl Sheet {
+    /// Reuse the original validation sources, even if a fill also targets one
+    /// of those cells. Never turn data copied from a cell into a new formula.
+    pub(crate) fn fill_value(
+        &mut self,
+        original: &Sheet,
+        at: Coord,
+        value: &str,
+        literal: bool,
+        checks: &mut FillChecks,
+    ) -> Result<()> {
+        if self.is_csv() {
+            self.set_split_csv(at, value.to_owned());
+            return Ok(());
+        }
+        let escaped = value.starts_with(['=', '\'']) || (literal && numeric(value));
+        let raw = if escaped {
+            format!("'{value}")
+        } else {
+            value.to_owned()
+        };
+        original
+            .validate_batch(at, &raw, &mut checks.0)
+            .with_context(|| address(at))?;
+        ensure!(self.set_checked(at, raw), "{} 未能写入", address(at));
+        Ok(())
+    }
+
     /// Bypass input type inference for new text, even when an edited cell had
     /// an original value identical to the escaped input (e.g. "'=SUM(...)").
     pub(crate) fn set_split_text(&mut self, at: Coord, value: String) {
@@ -28,7 +58,7 @@ impl Sheet {
         } else {
             value
         };
-        self.edits.insert(at, stored);
+        Arc::make_mut(&mut self.edits).insert(at, stored);
     }
 
     pub(crate) fn check_split_ranges(
@@ -36,6 +66,44 @@ impl Sheet {
         start: usize,
         changes: &[(usize, Vec<String>)],
         stop: &AtomicBool,
+    ) -> Result<()> {
+        let mut ranges = BTreeMap::new();
+        self.check_write_ranges(start, stop, |a, b, label, span| {
+            if ranges.is_empty() {
+                for (row, fields) in changes {
+                    ranges.insert(*row, start + fields.len() - 1);
+                }
+            }
+            if ranges.range(a.0..=b.0).any(|(_, last)| *last >= a.1) {
+                bail!("分列结果会覆盖{label} {span}，请改为追加到末列");
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn check_fill_ranges(
+        &self,
+        original: &Sheet,
+        start: usize,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        self.check_write_ranges(start, stop, |a, b, label, span| {
+            for (at, value) in self.edits.range(a..=b) {
+                running(stop)?;
+                ensure!(
+                    !(a.1..=b.1).contains(&at.1) || original.edits.get(at) == Some(value),
+                    "填充结果会覆盖{label} {span}，请调整选区"
+                );
+            }
+            Ok(())
+        })
+    }
+
+    fn check_write_ranges(
+        &self,
+        start: usize,
+        stop: &AtomicBool,
+        mut check: impl FnMut(Coord, Coord, &str, &str) -> Result<()>,
     ) -> Result<()> {
         let Some(source) = self.base.pending.as_ref() else {
             return Ok(());
@@ -52,7 +120,6 @@ impl Sheet {
         let mut zip = source.pkg.archive();
         let mut xml = Reader::from_reader(std::io::BufReader::new(zip.by_name(&self.base.path)?));
         let mut buf = Vec::new();
-        let mut ranges = BTreeMap::new();
         loop {
             buf.clear();
             match xml.read_event_into(&mut buf)? {
@@ -75,14 +142,7 @@ impl Sheet {
                     if b.1 < start {
                         continue;
                     }
-                    if ranges.is_empty() {
-                        for (row, fields) in changes {
-                            ranges.insert(*row, start + fields.len() - 1);
-                        }
-                    }
-                    if ranges.range(a.0..=b.0).any(|(_, last)| *last >= a.1) {
-                        bail!("分列结果会覆盖{label} {span}，请改为追加到末列");
-                    }
+                    check(a, b, label, span)?;
                 }
                 Event::Eof => return Ok(()),
                 _ => (),

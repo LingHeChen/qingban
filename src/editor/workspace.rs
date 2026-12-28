@@ -67,6 +67,8 @@ pub struct Dialog {
     pub media: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update: Option<updates::Details>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_swipes: Option<PageSwipes>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -85,6 +87,7 @@ pub struct Status {
     pub zoom: u32,
     pub fit: bool,
     pub areas: Vec<SelectionLabel>,
+    pub metrics: Vec<(&'static str, &'static str, String)>,
 }
 
 impl Status {
@@ -103,18 +106,25 @@ impl Status {
             }
         }
         Self {
-            compatibility: tab.compatible().then(|| {
-                let kind = tab.body.kind();
-                let mut tip = format!(
-                    "另存为 {}，原文件保持不变。",
-                    kind.ext().to_ascii_uppercase()
-                );
-                if !tab.import_warning.is_empty() {
-                    tip.push('\n');
-                    tip.push_str(&tab.import_warning);
-                }
-                tip
-            }),
+            compatibility: if tab.assembling_pdf() {
+                Some(
+                    "增删、复制或合并页面后，书签和附件可能变化。将另存为 PDF 副本，保留原文件。"
+                        .into(),
+                )
+            } else {
+                tab.compatible().then(|| {
+                    let kind = tab.body.kind();
+                    let mut tip = format!(
+                        "另存为 {}，原文件保持不变。",
+                        kind.ext().to_ascii_uppercase()
+                    );
+                    if !tab.import_warning.is_empty() {
+                        tip.push('\n');
+                        tip.push_str(&tab.import_warning);
+                    }
+                    tip
+                })
+            },
             state: if tab.dirty() {
                 "未保存"
             } else if tab.compatible() {
@@ -126,8 +136,9 @@ impl Status {
             },
             info: v.status.clone(),
             zoom: (v.zoom * 100.).round() as u32,
-            fit: v.fit,
+            fit: v.fit && !v.pdf.width_mode,
             areas,
+            metrics: v.grid.metrics(),
         }
     }
 }
@@ -145,6 +156,7 @@ pub struct Model {
     pub mcp: &'static str,
     pub version: &'static str,
     pub update_badge: String,
+    pub recoverable: usize,
     pub section: usize,
     pub filter: String,
     pub files: Vec<FileInfo>,
@@ -193,13 +205,16 @@ impl App {
             Prompt::New => ("new", String::new()),
             Prompt::Help => ("help", String::new()),
             Prompt::Updates => ("updates", String::new()),
+            Prompt::Recovery | Prompt::Palette => return None,
             Prompt::Close(i, _) => ("close", self.tabs[i].name.clone()),
             #[cfg(feature = "mcp")]
             Prompt::Agent | Prompt::Access => return None,
         };
         Some(Dialog {
             save_as: match self.prompt? {
-                Prompt::Close(i, _) if self.tabs[i].compatible() => {
+                Prompt::Close(i, _)
+                    if self.tabs[i].compatible() || self.tabs[i].assembling_pdf() =>
+                {
                     Some(self.tabs[i].body.kind().ext())
                 }
                 _ => None,
@@ -209,6 +224,7 @@ impl App {
             version: crate::update::CURRENT,
             update: (self.prompt == Some(Prompt::Updates)).then(|| self.update_details()),
             media: qingban::media::available(),
+            page_swipes: (self.prompt == Some(Prompt::Help)).then_some(self.home.files.page_swipes),
         })
     }
     fn answer(&mut self, ctx: &CanvasContext, cmd: &str, arg: &str) {
@@ -223,6 +239,21 @@ impl App {
         let next = match (self.prompt, cmd) {
             (Some(Prompt::New | Prompt::Help | Prompt::Close(..)), "dialog_cancel") => {
                 Command::None
+            }
+            (Some(Prompt::Help), "page_swipes") => {
+                let mode = match arg {
+                    "both" => PageSwipes::Both,
+                    "horizontal" => PageSwipes::Horizontal,
+                    "off" => PageSwipes::Off,
+                    _ => return,
+                };
+                if self.home.files.page_swipes != mode {
+                    self.home.files.page_swipes = mode;
+                    if self.home.persist().is_err() {
+                        self.say("无法保存翻页设置，本次使用仍会生效", true);
+                    }
+                }
+                return;
             }
             (Some(Prompt::New), "dialog_new") => {
                 let Some(k) = Kind::ALL.into_iter().find(|k| k.ext() == arg) else {
@@ -259,9 +290,11 @@ impl App {
             || self.panel.is_some()
             || self.prompt.is_some()
             || self.io.saving()
-            || self
-                .current
-                .is_some_and(|i| self.tabs[i].view.grid.preparing())
+            || self.current.is_some_and(|i| {
+                self.tabs[i].view.grid.preparing()
+                    || self.tabs[i].view.word_review.is_some()
+                    || self.tabs[i].view.merging()
+            })
     }
     pub fn presenting(&self) -> bool {
         self.current
@@ -287,6 +320,23 @@ impl App {
     pub fn editing(&self) -> bool {
         self.current.is_some() || self.blocked() || self.immersive()
     }
+    pub(crate) fn can_open_paste_options(&self) -> bool {
+        !self.immersive()
+            && !self.blocked()
+            && self.current.is_some_and(|i| {
+                let tab = &self.tabs[i];
+                matches!(tab.body, Body::Sheet(_)) && !tab.view.grid.editing_cell()
+            })
+    }
+    pub(crate) fn has_special_paste(&self) -> bool {
+        !self.immersive()
+            && self.current.is_some_and(|i| {
+                matches!(
+                    self.tabs[i].body,
+                    Body::Sheet(_) | Body::Slides(_) | Body::Word(_)
+                )
+            })
+    }
     // Values used by the toolbar and thumbnail rail, which are laid out
     // before the document. No document clone, allocations or cell reads.
     pub(crate) fn layout_key(&self) -> impl Eq + use<> {
@@ -300,12 +350,18 @@ impl App {
                     v.selection,
                     v.editing,
                     v.sidebar,
+                    v.word_ruler,
                     v.inspector.layout(),
                     v.graphic.target,
                     v.presentation.as_ref().map(|p| (p.black, p.revision)),
                     v.media.key,
                 ),
-                (v.find.open, v.md.mode, v.word_range.clone()),
+                (
+                    v.find.open,
+                    v.md.mode,
+                    v.word_range.clone(),
+                    v.word_selection,
+                ),
                 v.grid.layout_key(),
             )
         })
@@ -364,7 +420,9 @@ impl App {
                     path: t.path.is_some(),
                 })
                 .collect(),
-            undo: current.is_some_and(|t| t.at > 0 || t.view.pdf.can_undo_pending(false)),
+            undo: current.is_some_and(|t| {
+                t.at > 0 || t.view.pdf.can_undo_pending(false) || t.view.grid.has_validation_draft()
+            }),
             redo: current
                 .is_some_and(|t| t.at + 1 < t.states.len() || t.view.pdf.can_undo_pending(true)),
             finding: current.is_some_and(|t| t.view.find.open),
@@ -372,6 +430,7 @@ impl App {
             mcp,
             version: crate::update::CURRENT,
             update_badge: self.updates.badge(),
+            recoverable: self.recovery.count(),
             section: self.home.section,
             filter: self.home.filter.clone(),
             files: if current.is_none() {
@@ -380,10 +439,36 @@ impl App {
                 vec![]
             },
             modal: self.blocked(),
-            status: current.filter(|_| !self.immersive()).map(Status::new),
+            status: current.filter(|_| !self.immersive()).map(|tab| {
+                let mut info = Status::new(tab);
+                if tab.dirty()
+                    && info.areas.is_empty()
+                    && let Some(state) = self.recovery.status(tab)
+                {
+                    info.state = state;
+                }
+                info
+            }),
             dialog: self.dialog(),
             immersive: self.immersive(),
         }
+    }
+    pub(crate) fn tab_slot(&self, id: usize) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+    // Use the original IDs on drop. A pending open can finish while a
+    // document is in the air. Never redirect an edit to the new occupant.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from == to || self.closing {
+            return;
+        }
+        let current = self.current.map(|i| self.tabs[i].id);
+        if from < to {
+            self.tabs[from..=to].rotate_left(1);
+        } else {
+            self.tabs[to..=from].rotate_right(1);
+        }
+        self.current = current.and_then(|id| self.tab_slot(id));
     }
     pub fn action(&mut self, ctx: &CanvasContext, cmd: &str, arg: &str) {
         if self.has_dialog() {
@@ -394,8 +479,22 @@ impl App {
         if self.blocked() || self.immersive() {
             return;
         }
+        if matches!(cmd, "tab_move" | "tab_first" | "tab_last") {
+            let (source, target) = arg.split_once(',').unwrap_or((arg, ""));
+            let slot = |s: &str| s.parse().ok().and_then(|id| self.tab_slot(id));
+            let to = match cmd {
+                "tab_first" => Some(0),
+                "tab_last" => self.tabs.len().checked_sub(1),
+                _ => slot(target),
+            };
+            if let (Some(from), Some(to)) = (slot(source), to) {
+                self.move_tab(from, to);
+                ctx.request_repaint();
+            }
+            return;
+        }
         let key = arg.parse::<usize>().ok();
-        let tab = key.and_then(|id| self.tabs.iter().position(|t| t.id == id));
+        let tab = key.and_then(|id| self.tab_slot(id));
         let kind = Kind::ALL.into_iter().find(|k| k.ext() == arg);
         let file = key
             .and_then(|i| {
@@ -409,9 +508,20 @@ impl App {
             "home" => Command::Home,
             "open" => Command::Open,
             "menu" => Command::NewMenu,
+            "palette" if self.current.is_some() => Command::Palette,
             "help" => Command::Help,
             "updates" => {
                 self.open_updates(ctx);
+                Command::None
+            }
+            "paste_options" if self.can_open_paste_options() => {
+                if let Some(i) = self.current {
+                    grid::paste_special(ctx, &mut self.tabs[i].view);
+                }
+                Command::None
+            }
+            "recovery" => {
+                self.open_recovery(ctx);
                 Command::None
             }
             "images" => Command::Images,
@@ -425,6 +535,17 @@ impl App {
                 .map(|i| Command::SaveTab(i, cmd == "save_as"))
                 .unwrap_or_default(),
             "undo" | "redo" => Command::Undo(cmd == "redo"),
+            "metric" => {
+                if let Some(i) = self.current {
+                    let t = &mut self.tabs[i];
+                    if let Body::Sheet(b) = &t.body
+                        && let Some(msg) = t.view.grid.metric_action(ctx, b, t.view.index, arg)
+                    {
+                        self.say(msg, false);
+                    }
+                }
+                Command::None
+            }
             "zoom" => {
                 let Some(i) = self.current else { return };
                 let t = &mut self.tabs[i];
@@ -436,6 +557,7 @@ impl App {
                         t.view.zoom = 1.;
                     }
                     "fit" if matches!(t.body.kind(), Kind::Word | Kind::Slides | Kind::Pdf) => {
+                        t.view.pdf.width_mode = false;
                         t.view.fit = true;
                     }
                     _ => return,

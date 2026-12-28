@@ -351,6 +351,7 @@ impl Preview {
                 });
             }
             check(ui, &mut g.wrap, "自动换行");
+            check(ui, &mut g.include_hidden, "包含原表隐藏的行和列");
             if g.scale != Scale::OnePage && g.scope != Scope::Workbook {
                 field(ui, "分页行", |u| input(u, &mut g.breaks, "例如 20, 50"));
                 note(
@@ -460,7 +461,7 @@ impl Preview {
     }
 }
 
-fn flat_button(
+pub(super) fn flat_button(
     ui: &mut Pane,
     r: Rect,
     icon: Option<Icon>,

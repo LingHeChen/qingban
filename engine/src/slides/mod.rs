@@ -1,6 +1,8 @@
 //! Presentation model. Slide-owned objects are the only editable shapes. The
 //! inherited display list stays out of object indices, undo deltas and saves.
 use super::*;
+mod background;
+pub use background::SlideBackground;
 mod builds;
 mod charts;
 pub use charts::{
@@ -8,28 +10,49 @@ pub use charts::{
     ChartView3D, Legend, PieDetail, PieSplit,
 };
 pub(super) use charts::{chart_area, chart_range};
+mod clipboard;
+mod custom;
+pub use custom::CustomShow;
 mod diagrams;
+pub use clipboard::ObjectBlock;
 mod drawing;
 mod effects;
+mod fonts;
+pub use fonts::FontUsage;
+mod footer;
+pub use footer::{FooterReport, SlideFooter};
 mod frame;
 mod graphics;
+mod grouping;
 pub use super::smartart::{SmartArt, SmartLayout, SmartNode};
 mod tables;
 pub use frame::Graphic;
 pub use tables::{SlideTable, TableCell, TableSpan};
 mod handout;
 mod keyframes;
+mod layout;
+mod links;
+mod locks;
+pub use layout::SlideLayout;
 mod loader;
 mod model;
 mod paths;
 mod pattern;
+mod picture;
 pub use pattern::Pattern;
+pub use picture::PictureFit;
 mod program;
 mod raster;
+mod reuse;
+mod sections;
 pub use raster::{TextPiece, raster_text, raster_text_scaled};
+pub use reuse::ReuseSource;
+pub use sections::Section;
 mod revise;
 mod splice;
 mod text;
+mod text_layout;
+pub use text_layout::{TextBoxStyle, TextList};
 mod theme;
 mod timing;
 mod wmf;
@@ -68,7 +91,25 @@ pub struct Shape {
     pub editable: bool,
     pub inset: [f32; 2],
     pub design: Arc<Design>,
+    grouping: grouping::Grouping,
+    picture_locks: picture::Locks,
+    // AlternateContent has multiple native/fallback branches. Refuse to
+    // change only one branch's name or visibility.
+    metadata_read_only: bool,
+    selection_lock: locks::SelectionLock,
+    footer: Option<footer::Stamp>,
+    link: links::State,
+    // None preserves the full original bullet hierarchy, including master
+    // inheritance. Some(TextList::None) explicitly clears that hierarchy.
+    list_override: Option<TextList>,
+    // Only explicit document-wide substitutions override a resolved script
+    // family without changing the formatting of the surrounding text box.
+    font_edit: bool,
+    // Preorder within the original native shape tree. This stays valid when
+    // a child is ungrouped and then grouped with objects from a different tree.
     origin: Option<usize>,
+    // Selected native fragments can outlive their source deck on the clipboard.
+    detached: Option<Arc<clipboard::Detached>>,
     // Copies refer to the same source XML and relationships. Only their
     // non-visual IDs and internal connectors are remapped when saved.
     replica: Option<Arc<HashMap<u32, u32>>>,
@@ -92,7 +133,16 @@ impl Shape {
             media: None,
             inset: [0., 0.],
             design: Arc::default(),
+            grouping: Default::default(),
+            picture_locks: Default::default(),
+            metadata_read_only: false,
+            selection_lock: Default::default(),
+            footer: None,
+            link: links::State::default(),
+            list_override: None,
+            font_edit: false,
             origin: None,
+            detached: None,
             replica: None,
         }
     }
@@ -124,29 +174,34 @@ struct Source {
 }
 #[derive(Clone)]
 pub struct Slide {
+    identity: u64,
     original: Option<Arc<Source>>,
     // A new page inherits its layout before it has a part in the package.
     template: Option<Arc<Scene>>,
     copy: bool,
     pub scene: Arc<Scene>,
     builds: Arc<Vec<Build>>,
+    background_edit: background::Edit,
     pub background: u32,
     pub shapes: Vec<Shape>,
 }
 impl Slide {
     pub fn blank() -> Self {
         Self {
+            identity: links::identity(),
             original: None,
             template: None,
             copy: true,
             scene: Arc::default(),
             builds: Arc::default(),
+            background_edit: background::Edit::Original,
             background: 0xffffff,
             shapes: vec![],
         }
     }
     pub fn duplicate(&self) -> Self {
         Self {
+            identity: links::identity(),
             copy: true,
             ..self.clone()
         }
@@ -155,6 +210,9 @@ impl Slide {
 #[derive(Clone)]
 pub struct Deck {
     pkg: Package,
+    shows: Arc<custom::Shows>,
+    sections: Arc<sections::Sections>,
+    picture_parts: Arc<HashMap<u64, String>>,
     first_number: usize,
     pub slides: Vec<Slide>,
     pub width: f32,

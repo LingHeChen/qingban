@@ -10,13 +10,19 @@ use std::{
 #[cfg(feature = "dev-ui")]
 mod development;
 mod frame;
+#[cfg(target_os = "macos")]
+mod gestures;
 pub(crate) mod input;
 #[cfg(target_os = "macos")]
 pub(crate) mod menu;
+#[cfg(windows)]
+mod precision;
 mod presenter;
 mod render;
 
 pub struct View {
+    #[cfg(target_os = "macos")]
+    _gestures: Option<gestures::Monitor>,
     presenter: presenter::Session,
     editor: editor::App,
     layout: crate::controls::CanvasContext,
@@ -43,6 +49,8 @@ impl View {
         cx: &mut Context<Self>,
         incoming: async_channel::Receiver<PathBuf>,
     ) -> Self {
+        #[cfg(windows)]
+        precision::attach(w);
         cx.observe_window_activation(w, |view, w, cx| {
             if w.is_window_active() {
                 view.editor.refresh_files();
@@ -108,6 +116,8 @@ impl View {
         #[cfg(feature = "dev-ui")]
         development::watch(cx);
         Self {
+            #[cfg(target_os = "macos")]
+            _gestures: gestures::Monitor::attach(w, cx),
             presenter: Default::default(),
             editor,
             layout,

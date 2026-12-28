@@ -41,7 +41,7 @@ fn tools() -> Value {
             "selections":selection_list("仅 selection。省略时申请所有当前选区"),
             "reason":{"type":"string","maxLength":240,"description":"向用户说明要分析的内容及用途"}
         }),&[],false),
-        schema("read_selection","按当前视图顺序读取单个授权选区，返回原始行号和字符串值。只使用已有公式缓存。选区有多块时必须给 selection。",json!({
+        schema("read_selection","按视图顺序读取单个授权选区的可见行列，返回原始行号、visible_columns 列字母和字符串值。offset 按可见行计算。编辑后或缺少缓存时仅在选区内重算，检查 missing_formula_values。多选区必须给 selection。",json!({
             "grant_id":grant,"selection":area,"offset":{"type":"integer","minimum":0,"default":0},
             "limit":{"type":"integer","minimum":1,"maximum":100,"default":20}
         }),&["grant_id"],true),
@@ -93,7 +93,7 @@ fn help() -> Value {
             "return qb.read('data',{sheet='明细',header=1}):filter(col('金额'):gt(0)):select('日期','金额'):limit(20)"
         ],
         "operators":["filter(col('列'):eq(value)) 支持 eq ne lt le gt ge contains starts_with is_null not_null different，值可以是另一列 col('列')","select('列',...)","distinct('列',...)","group_by('列',...):agg({n=count(),s=sum('列'),a=avg('列'),lo=min('列'),hi=max('列')})","calculate('新列','左列','-','右列')","sort('列','asc' 或 'desc')","limit(行数)","union_all(另一个查询)","join(另一个查询,{'键'},'left' 或 'inner')"],
-        "limits":"只读查询，不提供文件、网络、导出或脚本逐行回调。公式使用工作簿中的缓存，缺失值为空。选区按可见顺序，整本按原始表。预览默认 10 行，最多 100 行。大表请先聚合。"
+        "limits":"只读查询，不提供文件、网络、导出或脚本逐行回调。未改动的公式可使用文件缓存，编辑后或缺缓存时只在授权范围内重算，无法计算的值为空并计入 missing_formula_values。选区按视图顺序，整本包含隐藏行列。预览默认 10 行，最多 100 行。大表请先聚合。"
     })
 }
 fn output(msg: Value) -> io::Result<()> {

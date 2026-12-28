@@ -63,6 +63,16 @@ impl Preview {
         }
         let bounds = (space.size() - Delta::splat(32.)).max(Delta::splat(1.));
         let fit = (bounds.x / size.x).min(bounds.y / size.y).min(3.);
+        if let Some((zoom, restore_fit)) = ui.gesture_view(
+            space,
+            self.zoom.unwrap_or(fit),
+            self.zoom.is_none(),
+            0.12,
+            4.,
+        ) {
+            self.zoom = (!restore_fit).then_some(zoom);
+            ui.ctx().request_repaint();
+        }
         let scale = self.zoom.unwrap_or(fit);
         self.navigation(ui, bottom, scale);
         if self.pdf_page().is_some() && self.error.is_none() {
@@ -73,6 +83,7 @@ impl Preview {
                     let content = (sz + Delta::splat(30.)).max(space.size());
                     Scroller::both()
                         .id_salt(("preview-scroll", self.page))
+                        .zoom_anchor(scale, (content - sz) * 0.5)
                         .auto_shrink([false, false])
                         .show(&mut area, |u| {
                             let (full, _) = u.allocate_exact_size(content, Interaction::hover());
@@ -87,6 +98,11 @@ impl Preview {
                             p.rect_filled(paper, 0, WHITE);
                             p.image(&tex, paper);
                         });
+                    let step = ui.page_turn("print-preview", space, content.x <= space.width());
+                    if step != 0 {
+                        self.go(self.page.saturating_add_signed(step as isize));
+                        ui.ctx().request_repaint();
+                    }
                     return;
                 }
                 Err(e) => self.error = Some(e.to_string()),

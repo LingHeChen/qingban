@@ -16,6 +16,7 @@ pub(super) struct Viewport {
     pub error: Option<String>,
     sheet: Option<usize>,
     pub edge: Option<(Key, bool)>,
+    pinned: usize,
 }
 struct Job {
     stop: Arc<AtomicBool>,
@@ -77,6 +78,7 @@ impl Viewport {
             range.start.saturating_sub(16)..(range.end + 44).min(ROWS)
         };
         let mut slice = range.clone();
+        let pinned = self.pinned;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let sheet = sh.reader();
@@ -93,7 +95,10 @@ impl Viewport {
                         let bottom = sheet.view_extent().0;
                         slice = bottom.saturating_sub(32)..(bottom + 1);
                     }
-                    sheet.prepare(slice.clone(), &flag)?;
+                    sheet.prepare_visible(slice.clone(), &flag)?;
+                    if !flag.load(Relaxed) && pinned > 0 {
+                        sheet.prepare_visible(0..pinned, &flag)?;
+                    }
                     if !flag.load(Relaxed) && !sheet.ready(0) {
                         sheet.prepare(0..1, &flag)?;
                     }
@@ -129,7 +134,7 @@ impl Viewport {
         rows: &[usize],
         visible: Range<usize>,
         focus: usize,
-        frozen: bool,
+        pinned: usize,
     ) {
         if !sh.paged() || self.error.is_some() {
             return;
@@ -140,9 +145,7 @@ impl Viewport {
             }
             return;
         }
-        let mut need: Vec<_> = frozen
-            .then_some(0)
-            .into_iter()
+        let mut need: Vec<_> = (0..pinned)
             .chain([focus])
             .chain(visible.clone())
             .filter_map(|idx| rows.get(idx).copied())
@@ -187,20 +190,21 @@ impl Viewport {
         visible: Range<usize>,
         at: usize,
         move_to_selection: bool,
-        frozen: bool,
+        pinned: usize,
     ) {
         if !sh.paged() {
             return;
         }
-        let changed = move_to_selection && !visible.contains(&at);
+        self.pinned = pinned;
+        let changed = move_to_selection && at >= pinned && !visible.contains(&at);
         let wanted = if changed {
             at.saturating_sub(23)..(at + 1)
         } else {
             visible
         };
         let missing = self.edge.is_some()
-            || wanted.clone().any(|row| !sh.ready(row))
-            || frozen && !sh.ready(0)
+            || sh.visible_rows(wanted.clone()).any(|row| !sh.ready(row))
+            || sh.visible_rows(0..pinned).any(|row| !sh.ready(row))
             || !sh.ready(at) && at < sh.indexed_through()
             || !sh.complete() && wanted.end.saturating_add(12) > sh.indexed_through();
         if missing {

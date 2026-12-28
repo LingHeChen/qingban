@@ -92,10 +92,10 @@ def download_release(run, destination):
     pkg.check(not release["draft"] and not release["prerelease"] and release["tag_name"] == tag,
               "需要对应标签的正式发布")
     filename = pkg.filename()
-    names = (filename, *windows.names())
+    names = (filename, *windows.names(), pkg.SOURCE)
     files = [name + suffix for name in names for suffix in ("", ".sha256")]
     published = {asset["name"]: asset["digest"] for asset in release["assets"]}
-    pkg.check(set(published) == set(files), "正式发布应包含三个安装包及三个校验文件")
+    pkg.check(set(published) == set(files), "正式发布应包含三个安装包、独立 FFmpeg 源码和四个校验文件")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         work = Path(tmp) / "public"
@@ -115,6 +115,7 @@ def download_release(run, destination):
                       and published[name] == "sha256:" + pkg.checksum(public),
                       f"公开文件与发布任务产物不同 {name}")
         windows.verify(work)
+        pkg.check_source(work)
         image = work / filename
         digest = pkg.checksum(image)
         pkg.check((work / files[1]).read_text() == f"{digest}  {filename}\n", "DMG 校验值不符")

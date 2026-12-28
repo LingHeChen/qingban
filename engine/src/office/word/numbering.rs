@@ -3,8 +3,19 @@
 use super::*;
 
 const DEPTH: usize = 9;
+mod editing;
+pub(super) use editing::{default_xml, portable_lists};
 
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Instance {
+    Native(u32),
+    // Allocate actual package IDs during save. In-memory IDs must not clash
+    // with unused numbering definitions or IDs in a copied selection.
+    Draft(u64),
+    Restart(u64, u32),
+}
+
+#[derive(Clone, Default)]
 pub(super) struct Definition {
     levels: [Option<Arc<Level>>; DEPTH],
     starts: [Option<u32>; DEPTH],
@@ -124,7 +135,7 @@ pub(super) fn read(pkg: &Package) -> HashMap<u32, Arc<Definition>> {
 
 #[derive(Clone)]
 pub(super) struct Reference {
-    pub id: u32,
+    pub id: Instance,
     pub index: usize,
     definition: Arc<Definition>,
     hanging: f32,
@@ -165,7 +176,7 @@ impl Paragraph {
         self.metrics.first_chars = None;
         self.list = Some(lvl.kind);
         self.numbering = Some(Reference {
-            id,
+            id: Instance::Native(id),
             index,
             definition: definition.clone(),
             hanging: hanging.min(text_start),
@@ -232,7 +243,7 @@ pub(super) fn digits(n: u32, fmt: &str) -> String {
 
 #[derive(Default)]
 pub struct ListState {
-    counts: HashMap<u32, [Option<u32>; DEPTH]>,
+    counts: HashMap<Instance, [Option<u32>; DEPTH]>,
     plain: usize,
 }
 impl ListState {

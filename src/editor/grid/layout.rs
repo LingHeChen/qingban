@@ -152,7 +152,17 @@ impl CellText<'_> {
             job.append(
                 text,
                 TextFormat {
-                    font_id: if f.bold { heavy(px) } else { font(px) },
+                    font_id: Typeface {
+                        family: f.font,
+                        bold: f.bold,
+                        ..font(px)
+                    },
+                    italics: f.italic,
+                    underline: if f.underline {
+                        Stroke::new((px / 15.).max(1.), self.color)
+                    } else {
+                        Stroke::NONE
+                    },
                     color: self.color,
                     line_height: Some(1.23 * px),
                     ..Default::default()

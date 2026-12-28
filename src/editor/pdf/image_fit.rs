@@ -13,6 +13,16 @@ pub(super) enum ImageFit {
 }
 
 pub(super) fn prepare(pic: Picture, fill: Option<[f32; 2]>) -> Result<Picture> {
+    mapped(pic, fill, (0, false))
+}
+
+/// EXIF, visual crop, and the inverse PDF transform are applied in one
+/// decode/encode cycle, avoiding multiple lossy recompressions for photos.
+pub(super) fn mapped(
+    pic: Picture,
+    fill: Option<[f32; 2]>,
+    (turns, flipped): (u8, bool),
+) -> Result<Picture> {
     let reader = ImageReader::new(Cursor::new(pic.bytes.clone())).with_guessed_format()?;
     let jpeg = reader.format() == Some(ImageFormat::Jpeg);
     let mut decoder = reader.into_decoder()?;
@@ -37,13 +47,22 @@ pub(super) fn prepare(pic: Picture, fill: Option<[f32; 2]>) -> Result<Picture> {
     } else {
         (w, h)
     };
-    if orientation == Orientation::NoTransforms && (cw, ch) == (w, h) {
+    if orientation == Orientation::NoTransforms && (cw, ch) == (w, h) && turns == 0 && !flipped {
         return Ok(pic);
     }
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
     if (cw, ch) != (w, h) {
         image = image.crop_imm((w - cw) / 2, (h - ch) / 2, cw, ch);
+    }
+    image = match turns {
+        1 => image.rotate270(),
+        2 => image.rotate180(),
+        3 => image.rotate90(),
+        _ => image,
+    };
+    if flipped {
+        image = image.flipv();
     }
     let mut bytes = Cursor::new(Vec::new());
     if jpeg {

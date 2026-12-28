@@ -6,6 +6,15 @@ use std::{env, path::PathBuf};
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         windows_resources();
+    } else if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let gestures = "src/app/gestures.m";
+        println!("cargo:rerun-if-changed={gestures}");
+        cc::Build::new()
+            .file(gestures)
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("qingban_gestures");
+        println!("cargo:rustc-link-lib=framework=AppKit");
     }
     for source in [
         "ui/runtime/reactivity.luau",

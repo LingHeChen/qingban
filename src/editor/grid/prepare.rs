@@ -24,15 +24,35 @@ pub(super) struct Pending {
     change: Change,
     _stop: Cancel,
 }
-struct Cancel(Arc<AtomicBool>);
+enum Cancel {
+    Flag(Arc<AtomicBool>),
+    Pivot(Arc<qingban::office::sheet::query::Progress>),
+}
 impl Drop for Cancel {
     fn drop(&mut self) {
-        self.0.store(true, Relaxed);
+        match self {
+            Self::Flag(flag) => flag.store(true, Relaxed),
+            Self::Pivot(progress) => progress.stop.store(true, Relaxed),
+        }
     }
 }
 impl GridState {
     pub(in crate::editor) fn preparing(&self) -> bool {
-        self.pending.is_some() || self.structure.is_some() || self.cleanup.is_some()
+        self.pending.is_some()
+            || self.filter.choosing()
+            || self.structure.is_some()
+            || self.overwrite.is_some()
+            || self.cleanup.is_some()
+            || self.paste_special.is_some()
+            || self.pivot.is_some()
+            || self.details.is_some()
+            || self.reconcile.is_some()
+            || self.combine.is_some()
+            || self.snapshot.is_some()
+            || self.validation.is_open()
+            || self.sheet_dialog.is_some()
+            || self.functions.is_some()
+            || self.replacing.is_some()
     }
 }
 pub(super) fn change(
@@ -48,7 +68,9 @@ pub(super) fn change(
 }
 pub(super) fn text(v: &mut View, sh: &mut Sheet, value: String) {
     if sh.complete() {
-        if sh.set(v.grid.physical(v.grid.at), value) {
+        if let Some(value) = validation::stage(v, sh, value)
+            && sh.set(v.grid.physical(v.grid.at), value)
+        {
             v.typing(group(v.grid.physical(v.grid.at)))
         }
     } else {
@@ -78,7 +100,7 @@ fn start(v: &mut View, sh: &Sheet, change: Change) {
         Ok(job) => {
             v.grid.pending = Some(Pending {
                 job,
-                _stop: Cancel(stop),
+                _stop: Cancel::Flag(stop),
                 change,
                 index: v.index,
             })
@@ -87,6 +109,27 @@ fn start(v: &mut View, sh: &Sheet, change: Change) {
     }
 }
 pub(in crate::editor) fn poll(ctx: &CanvasContext, tab: &mut Tab) {
+    if tab.view.grid.paste_special.is_some() {
+        return super::clipboard::poll(ctx, tab);
+    }
+    if tab.view.grid.filter.choosing() {
+        return super::filter::poll_values(ctx, tab);
+    }
+    if tab.view.grid.overwrite.is_some() {
+        return super::relocate::poll(ctx, tab);
+    }
+    if tab.view.grid.validation.is_open() {
+        return super::validation::poll(ctx, tab);
+    }
+    if tab.view.grid.replacing.is_some() {
+        return super::fill::poll(ctx, tab);
+    }
+    if tab.view.grid.functions.is_some() {
+        return super::functions::picker::poll(ctx, tab);
+    }
+    if tab.view.grid.sheet_dialog.is_some() {
+        return super::tabs::poll(ctx, tab);
+    }
     if tab.view.grid.cleanup.is_some() {
         return super::clean::poll(ctx, tab);
     }
@@ -179,8 +222,12 @@ pub(in crate::editor) fn poll(ctx: &CanvasContext, tab: &mut Tab) {
                         }
                         text(v, sh, value);
                         if enter {
-                            v.grid.move_by(sh, 0, 1, false);
-                            v.jump = true;
+                            if validation::finish(v, sh) {
+                                v.grid.move_by(sh, 0, 1, false);
+                                v.jump = true;
+                            } else {
+                                v.grid.reset();
+                            }
                         } else {
                             v.grid.inline = true;
                             v.grid.focus = true;
@@ -200,41 +247,264 @@ pub(in crate::editor) fn poll(ctx: &CanvasContext, tab: &mut Tab) {
 
 pub(super) struct Structure {
     at: Coord,
-    job: JoinHandle<Result<Book>>,
+    job: JoinHandle<Result<Prepared>>,
+    _cancel: Option<Cancel>,
+    op: Operation,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Refresh,
+    Layout,
+    Directory,
+    Cut,
+    Drag,
+}
+enum Prepared {
+    Refresh(Book, usize),
+    Shift(Book),
+    Sheets(Book),
+    Merge(Option<Box<Sheet>>, Coord, qingban::office::sheet::Merge),
+    Move(Vec<Sheet>, bool, Coord),
+    Drag(relocate::Candidate),
+}
+pub(super) fn refresh_summaries(v: &mut View, book: &Book) -> Result<()> {
+    ensure!(
+        !v.grid.preparing() && !v.grid.editing_cell(),
+        "请先完成当前编辑"
+    );
+    let mut snapshot = book.clone();
+    snapshot.active = v.index;
+    let progress = Arc::new(qingban::office::sheet::query::Progress::default());
+    let worker = progress.clone();
+    let job = thread::Builder::new()
+        .name("refresh-summaries".into())
+        .spawn(move || {
+            snapshot
+                .refresh_all_pivots(&worker)
+                .map(|(b, n)| Prepared::Refresh(b, n))
+        })?;
+    v.find.pause();
+    v.grid.structure = Some(Structure {
+        at: v.grid.physical(v.grid.at),
+        job,
+        _cancel: Some(Cancel::Pivot(progress)),
+        op: Operation::Refresh,
+    });
+    Ok(())
+}
+pub(super) fn sheet_action(
+    v: &mut View,
+    book: &Book,
+    index: usize,
+    action: qingban::office::sheet::SheetAction,
+) -> Result<()> {
+    ensure!(!v.grid.preparing(), "请先完成当前编辑");
+    let mut book = book.clone();
+    book.active = v.index;
+    let flag = Arc::new(AtomicBool::new(false));
+    let cancel = Some(Cancel::Flag(flag.clone()));
+    let job = thread::Builder::new()
+        .name("workbook-sheets".into())
+        .spawn(move || {
+            book.change_sheet(index, action, &flag)
+                .map(Prepared::Sheets)
+        })?;
+    v.grid.structure = Some(Structure {
+        at: v.grid.physical(v.grid.at),
+        job,
+        _cancel: cancel,
+        op: Operation::Directory,
+    });
+    Ok(())
+}
+pub(super) fn merge(
+    v: &mut View,
+    sh: &Sheet,
+    at: Coord,
+    hi: Coord,
+    mode: qingban::office::sheet::Merge,
+) -> Result<()> {
+    ensure!(!v.grid.preparing(), "请先完成当前编辑");
+    let mut next = Box::new(sh.clone());
+    let job = thread::Builder::new()
+        .name("sheet-merge".into())
+        .spawn(move || {
+            let changed = next.merge_cells(at, hi, mode)?;
+            Ok(Prepared::Merge(changed.then_some(next), hi, mode))
+        })?;
+    v.grid.structure = Some(Structure {
+        at,
+        job,
+        _cancel: None,
+        op: Operation::Layout,
+    });
+    Ok(())
+}
+pub(super) fn move_cells(
+    v: &mut View,
+    sheets: Vec<Sheet>,
+    block: Arc<qingban::office::sheet::CellBlock>,
+) -> Result<()> {
+    ensure!(!v.grid.preparing(), "请先完成当前编辑");
+    let (index, at, rows) = (v.index, v.grid.at, v.grid.rows());
+    let flag = Arc::new(AtomicBool::new(false));
+    let cancel = Some(Cancel::Flag(flag.clone()));
+    let job = thread::Builder::new()
+        .name("sheet-move".into())
+        .spawn(move || {
+            let (sheets, changed, end) =
+                block.moved(sheets, index, at, rows.as_deref().map(Vec::as_slice), &flag)?;
+            Ok(Prepared::Move(sheets, changed, end))
+        })?;
+    v.grid.structure = Some(Structure {
+        at,
+        job,
+        _cancel: cancel,
+        op: Operation::Cut,
+    });
+    Ok(())
+}
+pub(super) fn drag_cells(v: &mut View, sheets: Vec<Sheet>, intent: relocate::Drop) -> Result<()> {
+    ensure!(
+        filter::can_shift(v) && !v.grid.multiple(),
+        "请在原表中选择一个连续区域"
+    );
+    let index = v.index;
+    let at = intent.to.lo;
+    let flag = Arc::new(AtomicBool::new(false));
+    let cancel = Cancel::Flag(flag.clone());
+    let job = thread::Builder::new()
+        .name("sheet-drag".into())
+        .spawn(move || {
+            let (sheets, changed, end, occupied) = qingban::office::sheet::CellBlock::dragged(
+                sheets,
+                index,
+                (intent.source.lo, intent.source.hi),
+                at,
+                intent.copy,
+                &flag,
+            )?;
+            ensure!(end == intent.to.hi, "目标区域已变化，原内容已保留");
+            Ok(Prepared::Drag(relocate::Candidate {
+                intent,
+                sheets,
+                changed,
+                occupied,
+            }))
+        })?;
+    v.grid.structure = Some(Structure {
+        at,
+        job,
+        _cancel: Some(cancel),
+        op: Operation::Drag,
+    });
+    Ok(())
 }
 pub(super) fn structure(
     v: &mut View,
     book: &Book,
     action: qingban::office::sheet::Shift,
+    range: (Coord, Coord),
 ) -> Result<()> {
     ensure!(
         !v.grid.preparing() && !v.grid.projected(),
         "请先恢复原表后再调整行列"
     );
-    let (i, at) = (v.index, v.grid.at);
-    let source = book.clone();
+    let (i, at) = (v.index, range.0);
+    let mut source = book.clone();
+    source.active = i;
+    let flag = Arc::new(AtomicBool::new(false));
+    let cancel = Some(Cancel::Flag(flag.clone()));
     let job = thread::Builder::new()
         .name("sheet-structure".into())
-        .spawn(move || source.shifted(i, at, action))?;
-    v.grid.structure = Some(Structure { at, job });
+        .spawn(move || {
+            source
+                .shifted_range(i, range, action, &flag)
+                .map(Prepared::Shift)
+        })?;
+    v.grid.structure = Some(Structure {
+        at,
+        job,
+        _cancel: cancel,
+        op: Operation::Directory,
+    });
     Ok(())
 }
 fn finish_structure(ctx: &CanvasContext, tab: &mut Tab, task: Structure) {
     if task.job.is_finished() {
         match task.job.join() {
-            Ok(Ok(next)) => {
+            Ok(Ok(Prepared::Refresh(next, count))) => {
+                let v = &mut tab.view;
+                v.find.stale = true;
+                v.grid.mark_changed();
+                v.grid.old_ext = None;
+                v.revision += 1;
+                v.edit();
+                v.message(format!("已刷新 {count} 张汇总表，可一次撤销"));
+                tab.body = Body::Sheet(next);
+                tab.record();
+            }
+            Ok(Ok(Prepared::Sheets(next))) => {
+                ctx.clear_local_copy();
+                let v = &mut tab.view;
+                let keep = matches!(&tab.body,Body::Sheet(old) if old.sheets[v.index].name==next.sheets[next.active].name);
+                v.goto(next.active);
+                v.find.pause();
+                v.find.stale = true;
+                v.grid = Default::default();
+                if keep {
+                    v.grid.select(task.at)
+                }
+                v.sheet_places.clear();
+                v.revision += 1;
+                v.edit();
+                v.message("已更新工作表 · 可撤销");
+                tab.body = Body::Sheet(next);
+                tab.record();
+            }
+            Ok(Ok(Prepared::Shift(next))) => {
+                ctx.clear_local_copy();
                 tab.body = Body::Sheet(next);
                 let v = &mut tab.view;
                 v.find.pause();
+                v.find.stale = true;
                 v.grid = Default::default();
                 v.grid.select(task.at);
                 v.jump = true;
                 v.revision += 1;
                 v.edit();
+                v.message("已调整行列 · 可撤销");
                 tab.record();
             }
+            Ok(Ok(Prepared::Merge(next, hi, mode))) => {
+                let v = &mut tab.view;
+                if let (Body::Sheet(book), Some(sheet)) = (&mut tab.body, next) {
+                    book.sheets[v.index] = *sheet;
+                    super::merge::finish(v, task.at, hi, mode);
+                    tab.record();
+                } else {
+                    v.message("选区中没有已合并的单元格");
+                }
+            }
+            Ok(Ok(Prepared::Drag(result))) => result.ready(tab),
+            Ok(Ok(Prepared::Move(sheets, changed, end))) => {
+                if let Body::Sheet(book) = &mut tab.body {
+                    ctx.clear_local_copy();
+                    let v = &mut tab.view;
+                    v.grid.pick(task.at, end, false, false);
+                    if changed {
+                        book.sheets = sheets;
+                        v.grid.old_ext = None;
+                        v.message("已移动单元格 · 可撤销");
+                        v.edit();
+                        tab.record();
+                    } else {
+                        v.message("目标内容相同，未修改");
+                    }
+                }
+            }
             Ok(Err(e)) => tab.view.message(format!("{e:#}")),
-            Err(_) => tab.view.message("行列未能更改，原表已保留"),
+            Err(_) => tab.view.message("操作未完成，原表已保留"),
         }
         ctx.request_repaint();
         return;
@@ -245,12 +515,24 @@ fn finish_structure(ctx: &CanvasContext, tab: &mut Tab, task: Structure) {
         .frame(Frame::new().fill(WHITE).corner_radius(10).inner_margin(18))
         .show(ctx, |u| {
             u.horizontal(|u| {
-                u.label(Caption::new("正在检查并调整行列…").font(heavy(15.)));
+                let title = match task.op {
+                    Operation::Refresh => "正在刷新汇总表…",
+                    Operation::Directory => "正在更新工作表和关联公式…",
+                    Operation::Cut => "正在核对移动后的公式引用…",
+                    Operation::Layout => "正在检查工作表布局…",
+                    Operation::Drag => "正在核对目标区域与公式引用…",
+                };
+                u.label(Caption::new(title).font(heavy(15.)));
                 cancel = action(u, None, "取消", false);
             });
         });
     if cancel || dialog.should_close() {
-        tab.view.message("已取消行列更改");
+        if task.op == Operation::Cut {
+            ctx.clear_local_copy();
+            tab.view.message("已取消移动，原内容保留");
+        } else {
+            tab.view.message("已取消工作表更改");
+        }
         ctx.request_repaint();
     } else {
         tab.view.grid.structure = Some(task);

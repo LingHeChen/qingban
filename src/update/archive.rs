@@ -239,12 +239,12 @@ pub(super) fn unpack(
             "文件大小或摘要不正确"
         );
         remaining -= e.size;
-        // The separate DMG license and FFmpeg sources do not exist in Applications.
-        // They are authenticated by the signature, never read or installed next to the app.
+        // Keep the v2 manifest prefix even when the DMG ships without the source folder.
+        // These signed update entries are never read or installed next to the app.
         if target == MAC && i < SOURCE.len() {
             ensure!(
                 e.name == SOURCE[i] && e.mode == 0o100644,
-                "映像附带文件异常"
+                "更新包附带文件异常"
             );
             continue;
         }

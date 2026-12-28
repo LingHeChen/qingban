@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Create a DMG or verify the exact product that will be released."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -13,9 +14,9 @@ ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "dist"
 APP = "轻办.app"
 APP_ID = "local.qingban.gpui"
-SOURCE_DIR = "许可与源码"
 SOURCE = "FFmpeg-source.tar.xz"
-LOCATIONS = {APP: (134, 156), "Applications": (426, 156), SOURCE_DIR: (280, 288)}
+WINDOW_SIZE = (560, 306)
+LOCATIONS = {APP: (134, 156), "Applications": (426, 156)}
 TEAM = os.environ.get("MACOS_TEAM_ID", "GB42NVZ3UA")
 
 
@@ -92,9 +93,22 @@ def checksum(file):
 
 
 def check_source(folder):
+    for name in (SOURCE, SOURCE + ".sha256"):
+        path = folder / name
+        check(path.is_file() and not path.is_symlink(), f"缺少独立的发布文件 {name}")
     check(checksum(folder / SOURCE) == source_hash(), "FFmpeg 源码与构建版本不同")
     check((folder / (SOURCE + ".sha256")).read_text().strip() == f"{source_hash()}  {SOURCE}",
           "FFmpeg 校验文件与源码不一致")
+
+
+def media_notice():
+    return f"""轻办的媒体播放使用动态链接的 FFmpeg（LGPLv2.1+）。
+正式版配套源码与 DMG 在同一版本的 GitHub Release 分开提供，完整 ZIP 也附带源码。
+https://github.com/LingHeChen/qingban/releases/download/v{version()}/{SOURCE}
+此目录保留许可证、源码校验值和构建脚本。请用 {SOURCE}.sha256 核对下载文件。
+解压源码后，可在 Apple Silicon 上以源码目录和新的输出目录为参数运行 build_ffmpeg_minimal.sh。
+应用从 Contents/Frameworks 加载动态库。替换兼容动态库后，请重新签名本地应用副本。
+"""
 
 
 def verify_shape(app):
@@ -109,6 +123,7 @@ def verify_shape(app):
     exe = content / "MacOS" / "Qingban"
     frameworks = content / "Frameworks"
     for entry in app.rglob("*"):
+        check(not entry.name.lower().endswith(".tar.xz"), f"应用内不应嵌入源码归档 {entry}")
         if entry.is_symlink():
             check(entry.parent == frameworks and entry.resolve(strict=True).parent == frameworks.resolve()
                   and not os.path.isabs(os.readlink(entry)), f"不可重定位的符号链接 {entry}")
@@ -131,8 +146,14 @@ def verify_shape(app):
     resources = content / "Resources"
     check((resources / "Notices/Qingban-LICENSE.txt").read_bytes() == (ROOT / "LICENSE").read_bytes(),
           "应用许可证不匹配")
-    check((resources / "FFmpeg" / (SOURCE + ".sha256")).read_text().split()[0] == source_hash(),
+    media = resources / "FFmpeg"
+    check((media / (SOURCE + ".sha256")).read_text().strip() == f"{source_hash()}  {SOURCE}",
           "应用嵌入的 FFmpeg 版本不匹配")
+    check((media / "README.txt").read_text() == media_notice(), "应用内的 FFmpeg 源码链接不匹配")
+    for name in ("COPYING.LGPLv2.1", "LICENSE.md"):
+        check((media / name).is_file() and (media / name).stat().st_size > 0, f"缺少 FFmpeg 许可 {name}")
+    check((media / "build_ffmpeg_minimal.sh").read_bytes() ==
+          (ROOT / "scripts/build_ffmpeg_minimal.sh").read_bytes(), "FFmpeg 构建脚本不匹配")
     return libs
 
 
@@ -148,57 +169,40 @@ def verify_app(app, stapled=False):
 
 
 def make_dmg():
-    import dmgbuild
-
     app, image = bundle_path(), DIST / filename()
     verify_app(app, stapled=True)
     check_source(DIST)
+    build_image(app, image)
+
+
+def build_image(app, image):
+    import dmgbuild
+
     check(not image.exists(), "同名 DMG 已存在，请先移走旧文件")
-    with tempfile.TemporaryDirectory(dir=DIST, suffix=".noindex") as tmp:
+    with tempfile.TemporaryDirectory(dir=image.parent, suffix=".noindex") as tmp:
         work = Path(tmp)
-        notices = work / SOURCE_DIR
-        notices.mkdir()
-        for src in [DIST / SOURCE, DIST / (SOURCE + ".sha256"), ROOT / "LICENSE",
-                    ROOT / "scripts/build_ffmpeg_minimal.sh",
-                    *sorted((app / "Contents/Resources/FFmpeg").glob("*.txt")),
-                    app / "Contents/Resources/FFmpeg/LICENSE.md",
-                    app / "Contents/Resources/FFmpeg/COPYING.LGPLv2.1"]:
-            (notices / src.name).write_bytes(src.read_bytes())
-        run("swift", ROOT / "scripts/release/background.swift", work, "13")
+        run("swift", ROOT / "scripts/release/background.swift", work, "13", *map(str, WINDOW_SIZE))
         dmgbuild.build_dmg(str(work / image.name), f"轻办 {version()}", settings={
             "format": "UDZO", "filesystem": "HFS+",
-            "files": [str(app), str(notices)],
+            "files": [str(app)],
             "symlinks": {"Applications": "/Applications"},
             "icon": str(app / "Contents/Resources/Qingban.icns"),
             "background": str(work / "Install.png"),
-            "window_rect": ((188, 148), (560, 424)),
+            "window_rect": ((188, 148), WINDOW_SIZE),
             "icon_size": 92, "text_size": 13, "icon_locations": LOCATIONS,
         })
         (work / image.name).rename(image)
 
 
-def verify_dmg(image, final=False):
-    signature(image, APP_ID + ".dmg", runtime=False)
-    run("hdiutil", "verify", image)
-    if final:
-        from ds_store import DSStore
-        run("xcrun", "stapler", "validate", image)
-        run("spctl", "--assess", "--type", "open", "--context", "context:primary-signature", "-vv", image)
+@contextmanager
+def mounted_image(image):
     with tempfile.TemporaryDirectory(suffix=".noindex") as tmp:
         mount = Path(tmp) / "volume"
         mount.mkdir()
         run("diskutil", "image", "attach", "--readOnly", "--nobrowse", "--mountPoint", mount, image)
         try:
             check(os.path.ismount(mount) and os.statvfs(mount).f_flag & os.ST_RDONLY, "不是只读挂载")
-            check(os.readlink(mount / "Applications") == "/Applications", "安装目标错误")
-            check_source(mount / SOURCE_DIR)
-            verify_app(mount / APP, stapled=True)
-            if final:
-                with DSStore.open(str(mount / ".DS_Store"), "r") as store:
-                    check(store["."]["icvp"]["backgroundType"] == 2, "缺少安装背景")
-                    for entry, pos in LOCATIONS.items():
-                        check(store[entry]["Iloc"] == pos, f"图标位置异常 {entry}")
-                run("diff", "-qr", bundle_path(), mount / APP)
+            yield mount
         finally:
             try:
                 unregister_test_app(mount / APP)
@@ -206,9 +210,37 @@ def verify_dmg(image, final=False):
                 run("diskutil", "eject", mount)
 
 
+def verify_layout(mount, final=False):
+    visible = {p.name for p in mount.iterdir() if not p.name.startswith(".")}
+    check(visible == set(LOCATIONS), "DMG 只能显示轻办和应用程序文件夹")
+    check(os.readlink(mount / "Applications") == "/Applications", "安装目标错误")
+    check(not any(p.name.lower().endswith(".tar.xz") for p in mount.rglob("*")),
+          "源码归档应作为单独的发布文件，不能放入 DMG")
+    if final:
+        from ds_store import DSStore
+        with DSStore.open(str(mount / ".DS_Store"), "r") as store:
+            check(store["."]["icvp"]["backgroundType"] == 2, "缺少安装背景")
+            for entry, pos in LOCATIONS.items():
+                check(store[entry]["Iloc"] == pos, f"图标位置异常 {entry}")
+
+
+def verify_dmg(image, final=False):
+    signature(image, APP_ID + ".dmg", runtime=False)
+    run("hdiutil", "verify", image)
+    if final:
+        run("xcrun", "stapler", "validate", image)
+        run("spctl", "--assess", "--type", "open", "--context", "context:primary-signature", "-vv", image)
+    with mounted_image(image) as mount:
+        verify_layout(mount, final)
+        verify_app(mount / APP, stapled=True)
+        if final:
+            run("diff", "-qr", bundle_path(), mount / APP)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["version", "filename", "app-path", "preflight", "verify-app", "dmg", "verify-dmg"])
+    parser.add_argument("action", choices=["version", "filename", "app-path", "media-notice",
+                                          "preflight", "verify-app", "dmg", "verify-dmg"])
     args = parser.parse_args()
     if args.action == "version":
         print(version())
@@ -216,6 +248,8 @@ if __name__ == "__main__":
         print(filename())
     elif args.action == "app-path":
         print(bundle_path())
+    elif args.action == "media-notice":
+        print(media_notice(), end="")
     elif args.action == "preflight":
         check_source(DIST)
         verify_shape(bundle_path())
@@ -225,6 +259,7 @@ if __name__ == "__main__":
         make_dmg()
     elif args.action == "verify-dmg":
         image = DIST / filename()
+        check_source(DIST)
         verify_dmg(image, final=True)
         digest = checksum(image)
         (DIST / (image.name + ".sha256")).write_text(f"{digest}  {image.name}\n")

@@ -1,5 +1,5 @@
 //! Only paths from the installed GPUI layout may be reconstructed or moved.
-//! The uninstaller, unrelated portable files, and the DMG-only source folder
+//! The uninstaller, unrelated portable files, and the macOS update source folder
 //! are never installation destinations. Changes to this set require a full install.
 pub(super) const WIN_FILES: &[&str] = &[
     "FFmpeg/COPYING.LGPLv2.1",

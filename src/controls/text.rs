@@ -61,6 +61,9 @@ pub struct TextFormat {
     pub strikethrough: Stroke,
     pub background: Ink,
     pub line_height: Option<f32>,
+    /// Offset of the ink relative to the surrounding baseline in logical
+    /// pixels, positive down. Keep the paragraph's line spacing unchanged.
+    pub baseline_shift: f32,
 }
 impl Default for TextFormat {
     fn default() -> Self {
@@ -72,6 +75,7 @@ impl Default for TextFormat {
             strikethrough: Stroke::NONE,
             background: Ink::TRANSPARENT,
             line_height: None,
+            baseline_shift: 0.,
         }
     }
 }
@@ -272,7 +276,7 @@ impl ParagraphLayout {
             {
                 for part in &mut row.parts {
                     // GPUI centres the font ascent + descent in the line box.
-                    part.dy = b
+                    part.dy = b + part.format.baseline_shift
                         - (row.height + f32::from(part.line.ascent) - f32::from(part.line.descent))
                             * 0.5;
                 }
@@ -380,16 +384,33 @@ fn wrap_end(text: &str, clusters: &[Cluster], start: usize, preferred: usize) ->
 
 impl Typesetter {
     /// Only retain names provided by the OS. Never intern document strings.
-    pub fn family(&self, requested: &str) -> Option<&'static str> {
+    fn families(&self) -> Option<&'static std::collections::HashMap<String, String>> {
         use std::{collections::HashMap, sync::OnceLock};
         static FAMILIES: OnceLock<HashMap<String, String>> = OnceLock::new();
         let ts = self.0.as_ref()?;
-        let families = FAMILIES.get_or_init(|| {
+        Some(FAMILIES.get_or_init(|| {
             ts.all_font_names()
                 .into_iter()
                 .map(|n| (n.to_lowercase(), n))
                 .collect()
-        });
+        }))
+    }
+
+    /// Ask for an exact installed family, without the display substitutions below.
+    pub fn installed_family(&self, requested: &str) -> Option<&'static str> {
+        self.families()?
+            .get(&requested.trim().to_lowercase())
+            .map(String::as_str)
+    }
+
+    pub fn installed_families(&self) -> impl Iterator<Item = &'static str> {
+        self.families()
+            .into_iter()
+            .flat_map(|names| names.values().map(String::as_str))
+    }
+
+    pub fn family(&self, requested: &str) -> Option<&'static str> {
+        let families = self.families()?;
         let key = requested.trim().to_lowercase();
         if let Some(f) = families.get(&key) {
             return Some(f.as_str());
@@ -470,7 +491,7 @@ impl Typesetter {
             });
         Fragment {
             x,
-            dy: 0.,
+            dy: format.baseline_shift,
             line,
             format,
             synthetic_bold,

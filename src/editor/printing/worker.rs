@@ -7,9 +7,11 @@ use std::thread::{self, JoinHandle};
 pub(super) enum Target {
     Dialog,
     File(PathBuf, Option<SystemTime>),
+    Images(Vec<usize>),
 }
 pub(super) enum Ready {
-    Page(Arc<Plan>, usize, Vec<u8>),
+    Page(Arc<Plan>, usize, Vec<u8>, FormulaReport),
+    Review(Target, Vec<u8>, FormulaReport),
     Output(Target, Vec<u8>),
 }
 
@@ -59,14 +61,18 @@ impl Job {
             let page = start
                 .map_or(page, |i| plan.start_page(i))
                 .min(plan.pages() - 1);
-            let data = plan.render(&[page], stop, |_| {})?;
-            Ok(Ready::Page(plan, page, data))
+            let (data, report) = plan.render_report(&[page], stop, |_| {})?;
+            Ok(Ready::Page(plan, page, data, report))
         })
     }
     pub fn output(plan: Arc<Plan>, pages: Vec<usize>, target: Target) -> Result<Self> {
         Self::spawn(pages.len(), move |stop, done| {
-            let data = plan.render(&pages, stop, |n| done.store(n, Relaxed))?;
-            Ok(Ready::Output(target, data))
+            let (data, report) = plan.render_report(&pages, stop, |n| done.store(n, Relaxed))?;
+            Ok(if report.needs_review() {
+                Ready::Review(target, data, report)
+            } else {
+                Ready::Output(target, data)
+            })
         })
     }
     pub fn cancel(&self) {

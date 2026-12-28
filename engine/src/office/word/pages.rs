@@ -1,6 +1,8 @@
 //! Header and footer parts own their relationships. Resolve only package-local
 //! targets, and keep these stories separate from editable body paragraphs.
 use super::*;
+mod setup;
+pub use setup::{PageBand, PageSetup};
 
 pub(super) fn pictures(
     p: Node,

@@ -1,6 +1,5 @@
 //! Read-only presenter projection. Never clone the deck, the undo stack or any
 //! player. A separate cache keeps thumbnails out of the audience image atlas.
-use super::show::neighbor;
 use super::*;
 use animation::{Clock, Sample};
 
@@ -27,7 +26,7 @@ impl SpeakerPage<'_> {
         if !self.automatic || self.step < self.clicks || self.transitioning {
             return None;
         }
-        let t = &self.deck.slides[self.index].scene;
+        let t = &self.deck.slides.get(self.show.physical(self.index)?)?.scene;
         let elapsed = self.show.clock.elapsed(self.show.time(raw));
         let wait = t.transition.after? + t.animation.duration(self.step) - elapsed;
         Some(wait.ceil().max(0.) as u64)
@@ -81,11 +80,14 @@ impl SlidePreviews {
                     .into_iter()
                     .zip(slots)
                 {
-                    let index = match target {
+                    let slot = match target {
                         PreviewTarget::End => continue,
                         PreviewTarget::Build(_) => s.index,
-                        PreviewTarget::Page(n) if n < d.slides.len() => n,
+                        PreviewTarget::Page(n) if n < s.total => n,
                         _ => continue,
+                    };
+                    let Some(index) = s.show.physical(slot).filter(|i| *i < d.slides.len()) else {
+                        continue;
                     };
                     let page = s.preview_rect(r);
                     let slide = &d.slides[index];
@@ -109,6 +111,9 @@ impl SlidePreviews {
                         false,
                         sample.as_ref(),
                     );
+                    if matches!(target,PreviewTarget::Build(step) if step==s.step) {
+                        s.show.pen.paint(ui.painter(), index, page);
+                    }
                 }
             })
             .shapes
@@ -133,7 +138,11 @@ impl App {
         else {
             return false;
         };
-        if show.black || show.outgoing.is_some() || show.private_target.is_some() {
+        if show.black
+            || show.in_overview()
+            || show.outgoing.is_some()
+            || show.private_target.is_some()
+        {
             return false;
         }
         show.laser = Some(show::Laser {
@@ -166,7 +175,8 @@ impl App {
     pub(crate) fn speaker_key(&self) -> Option<(usize, usize, u64)> {
         let t = self.tabs.get(self.current?)?;
         let p = t.view.presentation.as_ref()?;
-        p.speaker.then_some((t.id, t.view.index, p.revision))
+        p.speaker
+            .then_some((t.id, p.position(t.view.index), p.revision))
     }
     pub(crate) fn dismiss_speaker(&mut self) {
         if let Some(i) = self.current
@@ -185,15 +195,18 @@ impl App {
         let index = tab.view.index;
         let slide = deck.slides.get(index)?;
         Some(SpeakerPage {
-            index,
-            total: deck.slides.len(),
-            next: neighbor(deck, index, true),
+            index: show.position(index),
+            total: show.count(deck),
+            next: show.neighbor(deck, index, true),
             step: show.clock.step,
             clicks: slide.scene.animation.clicks(),
             black: show.black,
             notes: slide.notes(),
             began: show.began,
-            automatic: !tab.view.manual_slides && slide.scene.transition.after.is_some(),
+            automatic: !tab.view.manual_slides
+                && !show.in_overview()
+                && !show.pen.active
+                && slide.scene.transition.after.is_some(),
             transitioning: show.outgoing.is_some(),
             deck,
             show,

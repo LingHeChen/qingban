@@ -27,7 +27,7 @@ pub(super) fn family(fonts: Node) -> Option<&'static str> {
     known(name)
 }
 
-fn known(name: &str) -> Option<&'static str> {
+pub(crate) fn known(name: &str) -> Option<&'static str> {
     let name = name.split(';').next()?.trim().to_ascii_lowercase();
     Some(match name.as_str() {
         "宋体" | "simsun" | "新宋体" | "nsimsun" | "华文宋体" | "stsong" | "songti sc" => {
@@ -38,14 +38,11 @@ fn known(name: &str) -> Option<&'static str> {
             }
         }
         "仿宋" | "仿宋_gb2312" | "华文仿宋" | "fangsong" | "stfangsong" => fangsong(),
-        "楷体" | "楷体_gb2312" | "华文楷体" | "kaiti" | "stkaiti" => {
-            if cfg!(windows) {
-                "KaiTi"
-            } else {
-                "Kaiti SC"
-            }
+        "楷体" | "楷体_gb2312" | "华文楷体" | "kaiti" | "stkaiti" | "kaiti sc" => {
+            if cfg!(windows) { "KaiTi" } else { "Kaiti SC" }
         }
-        "微软雅黑" | "microsoft yahei" | "黑体" | "simhei" | "等线" | "dengxian" => {
+        "微软雅黑" | "microsoft yahei" | "黑体" | "simhei" | "等线" | "dengxian"
+        | "pingfang sc" => {
             if cfg!(windows) {
                 "Microsoft YaHei"
             } else {
@@ -198,4 +195,52 @@ impl Fonts {
         };
         chosen.or(fallback).or(self.east).or(latin).or(self.complex)
     }
+}
+
+/// Display only the common local families. Resolve the same names for editing,
+/// reading and printing, so a missing optional font never requires a download.
+pub fn editor_fonts() -> &'static [(&'static str, &'static str)] {
+    static FONTS: std::sync::OnceLock<Vec<(&str, &str)>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut out = Vec::new();
+        for label in [
+            "微软雅黑",
+            "宋体",
+            "楷体",
+            "仿宋",
+            "Arial",
+            "Times New Roman",
+            "Courier New",
+            "Georgia",
+            "Verdana",
+            "Calibri",
+            "Cambria",
+        ] {
+            if let Some(face) = known(label)
+                && !out.iter().any(|&(_, f)| f == face)
+            {
+                out.push((label, face));
+            }
+        }
+        out
+    })
+}
+
+/// For an explicit font change use a portable Office name in all script slots.
+/// Unmodified runs still keep their original per-script names and theme IDs.
+pub(crate) fn portable(face: &str) -> &str {
+    match face {
+        "PingFang SC" => "Microsoft YaHei",
+        "Songti SC" => "SimSun",
+        "Kaiti SC" => "KaiTi",
+        "STFangsong" => "FangSong",
+        "Carlito" => "Calibri",
+        "Caladea" => "Cambria",
+        other => other,
+    }
+}
+
+pub(super) fn xml(face: &'static str) -> String {
+    let face = esc(portable(face));
+    format!(r#"<w:rFonts w:ascii="{face}" w:hAnsi="{face}" w:eastAsia="{face}" w:cs="{face}"/>"#)
 }

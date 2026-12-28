@@ -9,6 +9,7 @@ pub(super) struct Layer<'a> {
     pub path: &'a str,
     pub root: Node<'a, 'a>,
     pub links: &'a Relations,
+    pub web: Option<&'a Relations>,
 }
 type Xml<'a> = Node<'a, 'a>;
 pub(super) struct Canvas<'a, 's> {
@@ -22,7 +23,7 @@ pub(super) struct Canvas<'a, 's> {
     pub remaining: &'s mut usize,
     pub unsupported: &'s mut Vec<String>,
 }
-fn nv<'a>(n: Xml<'a>) -> Option<Xml<'a>> {
+pub(super) fn nv<'a>(n: Xml<'a>) -> Option<Xml<'a>> {
     n.children()
         .find(|v| v.is_element() && v.tag_name().name().starts_with("nv"))
 }
@@ -365,6 +366,7 @@ impl<'a> Canvas<'a, '_> {
             ]);
         let mut shape = Shape::textbox(x, y, w, h, "");
         let meta = nv(n).and_then(|v| child(v, "cNvPr"));
+        shape.metadata_read_only = meta.is_none() || tag(outer, "AlternateContent");
         let mut d = Design {
             id: meta.map_or(0, id),
             jump: meta.and_then(|n| Jump::read(n, src.links)),
@@ -389,6 +391,7 @@ impl<'a> Canvas<'a, '_> {
             ..Default::default()
         };
         shape.editable = tag(n, "sp") && !d.locked;
+        shape.grouping = grouping::Grouping::read(outer, nv(n));
         if tag(n, "grpSp") {
             let space = trans
                 .first()
@@ -447,6 +450,8 @@ impl<'a> Canvas<'a, '_> {
                     let mut preview = self.object(src, fallback, depth + 1)?;
                     Arc::make_mut(&mut preview.design).locked = true;
                     preview.editable = false;
+                    preview.selection_lock = locks::SelectionLock::Fixed;
+                    preview.metadata_read_only = true;
                     return Ok(preview);
                 }
             }
@@ -504,6 +509,7 @@ impl<'a> Canvas<'a, '_> {
             }
             if let Some(pic) = child(n, "blipFill") {
                 self.picture(&mut shape, &mut d, pic, None);
+                shape.picture_locks = picture::Locks::read(n, pic);
             }
             d.text = self.text.parse(&mut shape, &chain, &kind);
             if tag(n, "pic") || desc(n, "media").is_some() {
@@ -514,6 +520,11 @@ impl<'a> Canvas<'a, '_> {
             }
         }
         shape.design = Arc::new(d);
+        shape.read_link(n, meta, src.web);
+        shape.read_footer(n);
+        if tag(src.root, "sld") {
+            shape.read_selection_lock(n);
+        }
         Ok(shape)
     }
 }

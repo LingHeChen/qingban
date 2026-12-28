@@ -46,6 +46,8 @@ pub enum Key {
     ArrowLeft,
     ArrowDown,
     F2,
+    F3,
+    F4,
     F5,
     #[cfg(test)]
     F16,
@@ -111,6 +113,8 @@ impl Key {
             "8" => Num8,
             "9" => Num9,
             "F2" => F2,
+            "F3" => F3,
+            "F4" => F4,
             "F5" => F5,
             "-" | "MINUS" => Minus,
             "+" | "PLUS" => Plus,
@@ -174,7 +178,42 @@ pub enum PointerButton {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MouseWheelUnit {
     Point,
+    #[cfg(target_os = "macos")]
+    PixelWheel,
+    #[cfg(target_os = "macos")]
+    Momentum,
     Line,
+    // GPUI delivers both wheel detents and precision gestures as lines
+    // without a begin/end phase on Windows.
+    #[cfg(any(windows, test))]
+    Windows {
+        sent: u32,
+        fine: bool,
+    },
+}
+impl MouseWheelUnit {
+    pub(super) fn points(self, delta: Delta, screen: Option<Rect>) -> Delta {
+        #[cfg(target_os = "macos")]
+        if matches!(self, Self::Momentum | Self::PixelWheel) {
+            return delta;
+        }
+        if self == Self::Point {
+            return delta;
+        }
+        // GPUI multiplies by the native scrolling preference before dispatch.
+        // "One screen at a time" is UINT_MAX, not four billion lines. Keep
+        // fractional wheel ticks, and leave some overlap for reading.
+        let screen = screen.map_or(vec2(960., 720.), |r| r.size());
+        let axis = |lines: f32, size: f32| {
+            const PAGE: f32 = u32::MAX as f32;
+            if lines.abs() >= PAGE / 121. {
+                (lines / PAGE).clamp(-8., 8.) * size * 0.7
+            } else {
+                lines * 28.
+            }
+        };
+        vec2(axis(delta.x, screen.x), axis(delta.y, screen.y))
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -184,6 +223,9 @@ pub enum Event {
         modifiers: Modifiers,
     },
     PointerMoved(Location),
+    /// Native sequence number for the primary press that precedes it.
+    /// Synthetic pointer events may omit it and use the timed fallback.
+    ClickCount(u8),
     PointerButton {
         pos: Location,
         button: PointerButton,
@@ -191,6 +233,13 @@ pub enum Event {
         modifiers: Modifiers,
     },
     PointerGone,
+    ScrollBegan,
+    ScrollEnded,
+    #[cfg(any(target_os = "macos", windows))]
+    Magnify {
+        delta: f32,
+        smart: bool,
+    },
     MouseWheel {
         unit: MouseWheelUnit,
         delta: Delta,
@@ -199,6 +248,12 @@ pub enum Event {
     Copy,
     Cut,
     Paste(String),
+    PasteImage(std::sync::Arc<Vec<u8>>),
+    PasteWithOptions {
+        text: String,
+        marker: Option<String>,
+        values_only: bool,
+    },
     Text(String),
 }
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,8 +278,11 @@ pub enum HostCommand {
     Maximized(bool),
     Fullscreen(bool),
     RequestPaste,
+    RequestPasteValues,
     RequestCut,
     CopyText(String),
+    CopyPng(Vec<u8>),
+    CopyLocal(String, String),
     OpenLink(String),
     #[cfg(feature = "mcp")]
     Focus,
@@ -263,11 +321,28 @@ impl FrameInput {
     }
 }
 
+/// Only precision-device page turns use this preference. Panning and
+/// continuous reading remain available in every mode.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PageSwipes {
+    #[default]
+    Both,
+    Horizontal,
+    Off,
+}
+
 #[derive(Default)]
 pub struct InputState {
     pub pointer: Pointer,
+    pub paste_marker: Option<String>,
+    pub paste_values_only: bool,
     pub frame: FrameInput,
     pub scroll: Delta,
+    pub page_swipes: PageSwipes,
+    pub(super) wheel: super::scroll::Wheel,
+    pub(super) magnification: f32,
+    pub(super) smart_zoom: bool,
     held: HashSet<Key>,
 }
 impl std::ops::Deref for InputState {
@@ -296,6 +371,22 @@ impl InputState {
         old != self.events.len()
     }
     pub(super) fn begin(&mut self, mut frame: FrameInput) {
+        self.paste_marker = None;
+        self.paste_values_only = false;
+        // Native input batches isolate paste events. Other text editors keep
+        // receiving an ordinary paste even for a tagged spreadsheet copy.
+        for event in &mut frame.events {
+            if let Event::PasteWithOptions {
+                text,
+                marker,
+                values_only,
+            } = event
+            {
+                self.paste_marker = marker.take();
+                self.paste_values_only = *values_only;
+                *event = Event::Paste(std::mem::take(text));
+            }
+        }
         // Candidate navigation must never move the underlying selection or
         // delete a cell. Keep commits and key releases from the same frame.
         if frame.preedit.is_some() {
@@ -326,18 +417,22 @@ impl InputState {
         let p = &mut self.pointer;
         if self.frame.focused && !frame.focused {
             self.held.clear();
+            self.wheel = Default::default();
             p.button = None;
+            p.last_click = None;
             p.pos = None;
         }
         p.down = None;
         p.up = None;
         p.delta = Delta::ZERO;
-        p.double = false;
         p.start_drag = false;
         if p.button.is_none() {
-            p.dragging = false
+            p.dragging = false;
+            p.clicks = 0;
         }
         self.scroll = Delta::ZERO;
+        self.magnification = 1.;
+        self.smart_zoom = false;
         for e in &frame.events {
             match *e {
                 Event::Key { key, pressed, .. } => {
@@ -350,25 +445,41 @@ impl InputState {
                 Event::PointerGone => {
                     p.pos = None;
                     p.button = None;
+                    p.last_click = None;
                     p.dragging = false
+                }
+                Event::ScrollBegan => self.wheel.begin(),
+                Event::ScrollEnded => self.wheel.end(),
+                #[cfg(any(target_os = "macos", windows))]
+                Event::Magnify { delta, smart } => {
+                    self.smart_zoom |= smart;
+                    if delta.is_finite() {
+                        self.magnification *= (1. + delta).clamp(0.4, 2.5);
+                    }
                 }
                 Event::MouseWheel {
                     delta,
                     unit,
                     modifiers,
                 } => {
-                    let d = delta
-                        * match unit {
-                            MouseWheelUnit::Point => 1.,
-                            MouseWheelUnit::Line => 28.,
-                        };
-                    self.scroll += if modifiers.shift && d.x == 0. {
-                        vec2(d.y, 0.)
-                    } else {
-                        d
-                    };
+                    let d = unit.points(delta, frame.screen_rect);
+                    if !d.x.is_finite() || !d.y.is_finite() {
+                        continue;
+                    }
+                    if d == Delta::ZERO || !self.wheel.receive(frame.time, d, unit) {
+                        continue;
+                    }
+                    let (zoom, shift) = self.wheel.mode(modifiers);
+                    if zoom {
+                        self.magnification *= (d.y * 0.0025).clamp(-0.65, 0.65).exp();
+                        continue;
+                    }
+                    self.scroll += if shift && d.x == 0. { vec2(d.y, 0.) } else { d };
                 }
                 Event::PointerMoved(pos) => p.move_to(pos),
+                Event::ClickCount(n) if p.down == Some(PointerButton::Primary) && n != 0 => {
+                    p.clicks = n;
+                }
                 Event::PointerButton {
                     pos,
                     button,
@@ -377,6 +488,18 @@ impl InputState {
                 } => {
                     p.move_to(pos);
                     if pressed {
+                        p.clicks = 1;
+                        if button == PointerButton::Primary
+                            && let Some((prev, pt, n)) = p.last_click
+                            && frame
+                                .time
+                                .is_some_and(|t| (0.0..0.45).contains(&(t - prev)))
+                            && (pt.x - pos.x).abs() < 4.
+                            && (pt.y - pos.y).abs() < 4.
+                        {
+                            p.clicks = n % 3 + 1;
+                        }
+                        p.last_click = None;
                         p.down = Some(button);
                         p.button = Some(button);
                         p.origin = pos;
@@ -389,17 +512,15 @@ impl InputState {
                             && button == PointerButton::Primary
                             && let Some(t) = frame.time
                         {
-                            p.double = p.last_click.is_some_and(|(prev, pt)| {
-                                t - prev < 0.45
-                                    && (pt.x - pos.x).abs() < 4.
-                                    && (pt.y - pos.y).abs() < 4.
-                            });
-                            p.last_click = if p.double { None } else { Some((t, pos)) };
+                            p.last_click = Some((t, pos, p.clicks));
                         }
                     }
                 }
                 _ => {}
             }
+        }
+        if self.scroll != Delta::ZERO && (p.primary_down() || p.any_released()) {
+            self.wheel.during_drag();
         }
         self.frame = frame;
     }
@@ -414,10 +535,18 @@ pub struct Pointer {
     pub(super) delta: Delta,
     pub(super) dragging: bool,
     pub(super) start_drag: bool,
-    last_click: Option<(f64, Location)>,
-    pub(super) double: bool,
+    last_click: Option<(f64, Location, u8)>,
+    clicks: u8,
 }
 impl Pointer {
+    pub fn primary_click_count(&self) -> u8 {
+        if self.primary_down() || self.up == Some(PointerButton::Primary) {
+            self.clicks
+        } else {
+            0
+        }
+    }
+
     fn move_to(&mut self, pos: Location) {
         if let Some(prev) = self.pos {
             self.delta += pos - prev;

@@ -8,7 +8,7 @@ impl Sheet {
         // An explicit trailing empty field is part of the record. Sheet::set
         // treats missing cells and "" as equal, which would omit the separator.
         if value.is_empty() && self.csv.as_ref().is_some_and(|c| at.1 >= c.columns(at.0)) {
-            self.edits.insert(at, value);
+            Arc::make_mut(&mut self.edits).insert(at, value);
         } else {
             self.set(at, value);
         }
@@ -17,27 +17,16 @@ impl Sheet {
 
 impl Book {
     pub(crate) fn compact_csv(mut self, stop: &AtomicBool) -> Result<Self> {
-        let (_, text) = Encoding::read(self.bytes()?)?;
-        ensure!(!stop.load(Relaxed), "操作已取消");
         let sh = &mut self.sheets[0];
-        let sep = sh.csv.as_ref().context("找不到 CSV 格式")?.sep;
-        sh.csv = Some(Arc::new(Csv::index(text, sep, &LoadProgress::default())?));
-        sh.edits.clear();
+        sh.csv = Some(Csv::staged(sh, stop)?);
+        ensure!(!stop.load(Relaxed), "操作已取消");
+        sh.edits = Default::default();
         Ok(self)
     }
 
     pub(crate) fn remove_csv_rows(&self, deleted: &[usize], stop: &AtomicBool) -> Result<Self> {
         let sheet = &self.sheets[0];
-        let base = sheet.csv.as_ref().context("CSV 数据不可用")?;
-        let progress = LoadProgress::default();
-        let pending;
-        let source = if sheet.edits.is_empty() {
-            base.as_ref()
-        } else {
-            let (_, text) = Encoding::read(self.bytes()?)?;
-            pending = Csv::index(text, base.sep, &progress)?;
-            &pending
-        };
+        let source = Csv::staged(sheet, stop)?;
         ensure!(
             deleted.last().is_none_or(|&r| r < source.rows.len()),
             "CSV 选区已失效"
@@ -62,6 +51,10 @@ impl Book {
                 .unwrap_or(raw);
             last_empty = content.is_empty();
             last_terminator = raw.len() - content.len();
+            if last_empty && result.ends_with('\r') && raw == "\n" {
+                result.push_str("\"\"");
+                last_empty = false;
+            }
             result.push_str(raw);
         }
         ensure!(skip.next().is_none(), "CSV 行号不连续");
@@ -71,14 +64,17 @@ impl Book {
                 result.push_str("\"\"");
             }
         }
-        let next = Csv::index(result, source.sep, &progress)?;
+        let records = source.rows.len();
+        let sep = source.sep;
+        drop(source);
+        let next = Csv::finish_shift(result, sep, sheet.csv_encoding, stop)?;
         ensure!(
-            next.rows.len() + deleted.len() == source.rows.len(),
+            next.rows.len() + deleted.len() == records,
             "无法完整保留 CSV 记录"
         );
         let mut sheet = sheet.clone();
         sheet.csv = Some(Arc::new(next));
-        sheet.edits.clear();
+        sheet.edits = Default::default();
         Ok(Self {
             pkg: None,
             sheets: vec![sheet],

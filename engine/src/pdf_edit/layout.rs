@@ -2,6 +2,38 @@
 //! intentionally overlap; only compare the occupied lines of text.
 use super::*;
 
+/// Locations in visible page points, suitable for drawing transient UI
+/// warnings without touching the PDF or storing a replacement string.
+#[derive(Debug, Clone, Copy)]
+pub struct LayoutIssue {
+    pub source: Id,
+    pub rect: [f32; 4],
+    pub conflict: Option<[f32; 4]>,
+    overflow: f32,
+    horizontal: bool,
+}
+
+impl std::fmt::Display for LayoutIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.conflict.is_some() {
+            write!(f, "文字会与相邻内容重叠，请缩短文字、调整位置或减小字号")
+        } else if self.horizontal {
+            write!(
+                f,
+                "文字超出文本框 {:.1} pt，请加宽文本框或缩小字号",
+                self.overflow
+            )
+        } else {
+            write!(
+                f,
+                "文字超出页面底部 {:.1} pt，请加宽文本框或缩小字号",
+                self.overflow
+            )
+        }
+    }
+}
+impl std::error::Error for LayoutIssue {}
+
 fn overlap(a: [f32; 4], b: [f32; 4]) -> [f32; 2] {
     [0, 1].map(|k| ((a[k] + a[k + 2]).min(b[k] + b[k + 2]) - a[k].max(b[k])).max(0.))
 }
@@ -124,10 +156,20 @@ pub(super) fn fit(
         }
     }
     let [width, height] = text_size_with_style(text, new.size, w, new.style)?;
-    ensure!(
-        width <= w + 0.05 && y + height <= ph + 0.02,
-        "替换文字超出页面或文本框，请加宽文本框、缩小字号或缩短文字"
-    );
+    if width > w + 0.05 || y + height > ph + 0.02 {
+        let horizontal = width > w + 0.05;
+        bail!(LayoutIssue {
+            source: old.id,
+            rect: [x, y, w, h.max(height).min(ph - y)],
+            conflict: None,
+            overflow: if horizontal {
+                width - w
+            } else {
+                y + height - ph
+            },
+            horizontal,
+        })
+    }
     new.rect = [x, y, w, h.max(height).min(ph - y)];
     new.check(space)
 }
@@ -190,10 +232,15 @@ pub(super) fn guard(before: &[Item], after: &[Item], changes: &[Change]) -> Resu
                             ox >= dx - 0.5 && oy >= dy - 0.5
                         })
                     });
-                    ensure!(
-                        already,
-                        "文字会与相邻内容重叠，请缩短文字、调整位置或减小字号"
-                    );
+                    if !already {
+                        bail!(LayoutIssue {
+                            source: previous.id,
+                            rect: previous.rect,
+                            conflict: Some(near),
+                            overflow: 0.,
+                            horizontal: false
+                        })
+                    }
                 }
             }
         }

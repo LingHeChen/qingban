@@ -10,15 +10,23 @@ use std::{
 const LIMIT: usize = 320 * 1024 * 1024;
 const MAX_COLUMNS: usize = 512;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct RangeKey {
     sheet: usize,
     begin: usize,
     end: usize,
-    selection: bool,
+    // Even the same projected column may have different formula dependencies
+    // when the client requests a smaller subset of a multi-area grant.
+    selection: Option<SelectionKey>,
+}
+#[derive(Clone, PartialEq, Eq)]
+struct SelectionKey {
+    lo: Coord,
+    hi: Coord,
+    columns: Option<Arc<[usize]>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Key {
     rows: RangeKey,
     column: usize,
@@ -44,14 +52,29 @@ struct Pool {
 }
 
 impl Pool {
-    fn find(&self, owner: &Arc<AtomicBool>, key: Key) -> Option<usize> {
-        self.items
-            .iter()
-            .rposition(|item| Arc::ptr_eq(owner, &item.owner) && item.key == key)
+    fn find(&self, owner: &Arc<AtomicBool>, key: &Key) -> Option<usize> {
+        self.items.iter().rposition(|item| {
+            if !Arc::ptr_eq(owner, &item.owner) {
+                return false;
+            }
+            let old = &item.key;
+            // The validated projection already grants this physical
+            // column. Plain values cannot depend on other selected cells.
+            old.column == key.column
+                && old.requested == key.requested
+                && old.rows.sheet == key.rows.sheet
+                && old.rows.begin == key.rows.begin
+                && old.rows.end == key.rows.end
+                && if item.formulas.count == 0 {
+                    old.rows.selection.is_some() == key.rows.selection.is_some()
+                } else {
+                    old.rows.selection == key.rows.selection
+                }
+        })
     }
 
     fn insert(&mut self, item: Stored, cap: usize) -> bool {
-        if item.cost > cap || self.find(&item.owner, item.key).is_some() {
+        if item.cost > cap || self.find(&item.owner, &item.key).is_some() {
             return false;
         }
         while self.bytes + item.cost > cap || self.items.len() >= MAX_COLUMNS {
@@ -149,7 +172,7 @@ impl CachedQuery<'_> {
         bytes_left: &mut usize,
     ) -> Result<Vec<(Table, Load)>> {
         let stop = self.owner;
-        read_impl(inputs, None, stop, bytes_left, Some(self))
+        read_impl(inputs, None, stop, bytes_left, self.sheets, Some(self))
     }
 
     pub(super) fn range(&self, input: ViewInput<'_>, begin: usize, end: usize) -> Result<RangeKey> {
@@ -164,35 +187,39 @@ impl CachedQuery<'_> {
             sheet,
             begin,
             end,
-            selection: input.window.is_some(),
+            selection: input.window.map(|w| SelectionKey {
+                lo: w.lo,
+                hi: w.hi,
+                columns: w.columns.map(Arc::from),
+            }),
         })
     }
 
     /// A count-only import may use the known physical end without reading
     /// any cell values. It neither creates nor charges a projected column.
-    pub(super) fn row_count(&self, rows: RangeKey) -> Option<usize> {
+    pub(super) fn row_count(&self, rows: &RangeKey) -> Option<usize> {
         self.cache
             .lock()
             .items
             .iter()
             .rev()
-            .find(|item| Arc::ptr_eq(self.owner, &item.owner) && item.key.rows == rows)
+            .find(|item| Arc::ptr_eq(self.owner, &item.owner) && &item.key.rows == rows)
             .map(|item| item.data.len())
     }
 
     pub(super) fn restore(
         &mut self,
-        rows: RangeKey,
+        rows: &RangeKey,
         field: &mut Field,
         budget: &mut usize,
     ) -> Result<Option<usize>> {
         let key = Key {
-            rows,
+            rows: rows.clone(),
             column: field.index,
             requested: field.requested,
         };
         let mut pool = self.cache.lock();
-        let Some(index) = pool.find(self.owner, key) else {
+        let Some(index) = pool.find(self.owner, &key) else {
             self.misses += 1;
             return Ok(None);
         };
@@ -209,7 +236,7 @@ impl CachedQuery<'_> {
         Ok(Some(count))
     }
 
-    pub(super) fn stage(&mut self, rows: RangeKey, pending: Pending, data: &Arc<Data>) {
+    pub(super) fn stage(&mut self, rows: &RangeKey, pending: Pending, data: &Arc<Data>) {
         let cost = data.allocated_bytes()
             + size_of::<Data>()
             + size_of::<Stored>()
@@ -220,7 +247,7 @@ impl CachedQuery<'_> {
         self.staged.push(Stored {
             owner: self.owner.clone(),
             key: Key {
-                rows,
+                rows: rows.clone(),
                 column: pending.index,
                 requested: pending.requested,
             },

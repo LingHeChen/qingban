@@ -231,6 +231,37 @@ fn walk(doc: &Document, page: ObjectId, space: Space, before: Option<&Item>) -> 
     Ok(scene)
 }
 
+pub(super) fn crop_source<'a>(
+    doc: &'a Document,
+    page: ObjectId,
+    space: Space,
+    item: &Item,
+) -> Result<(&'a lopdf::Stream, [[f32; 2]; 3])> {
+    let target = walk(doc, page, space, Some(item))?
+        .selected
+        .context("找不到要裁切的原图")?;
+    let resources = Resources::read(doc, page)?;
+    let xobjects = resources
+        .dict
+        .context("缺少原图资源")?
+        .get_deref(b"XObject", doc)?
+        .as_dict()?;
+    let stream = xobjects.get_deref(&target.key, doc)?.as_stream()?;
+    let source = if let Some(child) = target.child {
+        stream
+            .dict
+            .get_deref(b"Resources", doc)?
+            .as_dict()?
+            .get_deref(b"XObject", doc)?
+            .as_dict()?
+            .get_deref(&child, doc)?
+            .as_stream()?
+    } else {
+        stream
+    };
+    Ok((source, target.placement.source_axes(space)))
+}
+
 fn operation(name: &str, key: &[u8]) -> Operation {
     Operation::new(name, vec![Object::Name(key.into())])
 }

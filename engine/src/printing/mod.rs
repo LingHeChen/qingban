@@ -8,13 +8,14 @@ pub(crate) mod placement;
 #[path = "../slides/print.rs"]
 pub(crate) mod slides;
 
-pub use grid::{GridOptions, Scale, Scope, SheetView};
+pub use grid::{GridOptions, Scale, Scope, SheetSnapshot, SheetView, sheet_snapshot};
 pub use pages::{PageChoice, page_numbers};
 
 use crate::{
     Align, Body, Style,
     native::Writer,
     office::{
+        formula::FormulaReport,
         sheet::Book,
         slides::Deck,
         word::{PageContent, PageLayout, Paragraph, Section},
@@ -517,10 +518,19 @@ impl Plan {
         &self,
         pages: &[usize],
         stop: &AtomicBool,
-        mut progress: impl FnMut(usize),
+        progress: impl FnMut(usize),
     ) -> Result<Vec<u8>> {
+        Ok(self.render_report(pages, stop, progress)?.0)
+    }
+    pub fn render_report(
+        &self,
+        pages: &[usize],
+        stop: &AtomicBool,
+        mut progress: impl FnMut(usize),
+    ) -> Result<(Vec<u8>, FormulaReport)> {
         self.validate_output(pages)?;
         check(stop)?;
+        let mut report = FormulaReport::default();
         let mut out = Writer::new()?;
         for (completed, &page) in pages.iter().enumerate() {
             check(stop)?;
@@ -545,7 +555,7 @@ impl Plan {
                 (Layout::Grid(tables), Source::Grid(book, _)) => {
                     let (table, n) = grid::lookup(tables, page);
                     title = table.name(book);
-                    table.draw(book, n, &mut out, f, &self.settings.grid, stop)?;
+                    report.append(table.draw(book, n, &mut out, f, &self.settings.grid, stop)?);
                 }
                 (Layout::Text(doc), _) => doc.draw(page, &mut out, stop)?,
                 (Layout::Slides, Source::Slides(deck)) => {
@@ -582,6 +592,6 @@ impl Plan {
             progress(completed + 1);
         }
         check(stop)?;
-        out.finish()
+        Ok((out.finish()?, report))
     }
 }

@@ -36,6 +36,7 @@ impl LoadProgress {
 pub(super) struct Backing {
     pub path: String,
     pub formats: Arc<Vec<Format>>,
+    pub differentials: Arc<conditional::Differentials>,
     pub pending: Option<Deferred>,
     pub loaded: OnceLock<Result<Data, String>>,
 }
@@ -51,9 +52,10 @@ pub(super) struct Data {
     pub cells: BTreeMap<Coord, Cell>,
     pub extent: Coord,
     pub layout: Layout,
-    pub frozen_header: bool,
+    pub frozen_panes: Coord,
     pub hide_grid: bool,
     pub widths: BTreeMap<usize, f32>,
+    pub hidden_columns: BTreeSet<usize>,
     pub default_width: Option<f32>,
     pub default_height: Option<f32>,
     pub heights: dimensions::RowHeights,
@@ -62,14 +64,32 @@ pub(super) struct Data {
 pub(super) struct Layout {
     pub print: printing::PrintLayout,
     pub readonly: bool,
+    filter_range: Option<(usize, usize)>,
     pub merges: dimensions::Merges,
-    pub extent: Coord,
+    pub tables: bool,
+    pub auto_filter: Option<(Coord, Coord)>,
+    pub invalid_merges: bool,
+    pub validations: validation::Rules,
+    pub conditional: conditional::Rules,
 }
 impl Layout {
     pub fn read(root: Node) -> Self {
         let mut layout = Self {
             print: printing::PrintLayout::read(root),
+            validations: validation::Rules::read(root),
+            conditional: conditional::Rules::read(root),
             readonly: child(root, "sheetProtection").is_some(),
+            tables: child(root, "tableParts").is_some(),
+            auto_filter: child(root, "autoFilter")
+                .and_then(|n| attr(n, "ref"))
+                .and_then(|s| s.split_once(':'))
+                .and_then(|(a, b)| Some((parse_address(a)?, parse_address(b)?))),
+            filter_range: child(root, "autoFilter")
+                .filter(|&n| child(n, "filterColumn").is_some())
+                .and_then(|f| {
+                    let (start, end) = attr(f, "ref")?.split_once(':')?;
+                    Some((parse_address(start)?.0 + 1, parse_address(end)?.0))
+                }),
             ..Default::default()
         };
         if let Some(group) = child(root, "mergeCells") {
@@ -81,8 +101,8 @@ impl Layout {
                     && start != end
                 {
                     layout.merges.add(start, end);
-                    layout.extent.0 = layout.extent.0.max(end.0);
-                    layout.extent.1 = layout.extent.1.max(end.1);
+                } else {
+                    layout.invalid_merges = true;
                 }
             }
         }
@@ -128,15 +148,22 @@ impl Deferred {
             .filter(|&h| dimensions::valid_height(h))
             .map(|h| h.clamp(0.75, 409.5));
         let mut widths = BTreeMap::new();
+        let mut hidden_columns = BTreeSet::new();
         if let Some(cols) = child(root, "cols") {
             for col in cols.children().filter(|&n| tag(n, "col")) {
-                let Some(width) = number(col, "width").filter(|w| w.is_finite() && *w > 0.) else {
-                    continue;
-                };
+                let width = number(col, "width").filter(|w| w.is_finite() && *w > 0.);
+                let hidden = matches!(attr(col, "hidden"), Some("1" | "true"));
                 let left = number(col, "min").unwrap_or(1.) as usize;
                 let right = number(col, "max").unwrap_or(1.) as usize;
                 for c in left.max(1)..=right.min(COLS) {
-                    widths.insert(c - 1, dimensions::pixels(width, self.digit));
+                    if hidden {
+                        hidden_columns.insert(c - 1);
+                    } else {
+                        hidden_columns.remove(&(c - 1));
+                    }
+                    if let Some(width) = width {
+                        widths.insert(c - 1, dimensions::pixels(width, self.digit));
+                    }
                 }
             }
         }
@@ -151,8 +178,10 @@ impl Deferred {
                 .unwrap_or(row_index);
             ensure!(r < ROWS, "工作表行号超出范围");
             row_index = r + 1;
-            if let Some(h) = number(row, "ht").filter(|&h| dimensions::valid_height(h)) {
-                overrides.insert(r, h);
+            let hidden = matches!(attr(row, "hidden"), Some("1" | "true"));
+            let height = number(row, "ht").filter(|&h| dimensions::valid_height(h));
+            if hidden || height.is_some() {
+                overrides.insert(r, (height, hidden));
             }
             let mut col = 0;
             for node in row.children().filter(|&n| tag(n, "c")) {
@@ -163,18 +192,13 @@ impl Deferred {
                 extent = (extent.0.max(at.0), extent.1.max(at.1));
             }
         }
-        let frozen_header = child(root, "sheetViews")
-            .and_then(|v| desc(v, "pane"))
-            .is_some_and(|pane| {
-                matches!(attr(pane, "state"), Some("frozen" | "frozenSplit"))
-                    && number(pane, "ySplit") == Some(1.)
-            });
+        let frozen_panes = view::panes(root);
         let hide_grid = child(root, "sheetViews")
             .and_then(|n| child(n, "sheetView"))
             .is_some_and(|n| matches!(attr(n, "showGridLines"), Some("0" | "false")));
         let mut heights = dimensions::RowHeights::default();
-        for (row, h) in overrides {
-            heights.push(row, h);
+        for (row, (height, hidden)) in overrides {
+            heights.push(row, height, hidden);
         }
         Ok(Data {
             paged,
@@ -186,7 +210,8 @@ impl Deferred {
             extent,
             layout: Layout::read(root),
             widths,
-            frozen_header,
+            hidden_columns,
+            frozen_panes,
         })
     }
 }
@@ -233,6 +258,11 @@ impl Sheet {
             base: self.base.clone(),
             csv: self.csv.clone(),
             csv_encoding: self.csv_encoding,
+            view: self.view,
+            sizing: self.sizing.clone(),
+            merged: self.merged.clone(),
+            validations: self.validations.clone(),
+            conditional: self.conditional.clone(),
             date1904: self.date1904,
             ..Default::default()
         }
@@ -280,7 +310,7 @@ impl Sheet {
         }
         let data = self.load()?;
         if let Some(p) = &data.paged {
-            if data.frozen_header && range.start > 0 {
+            if self.frozen_header() && range.start > 0 {
                 p.prepare(0..1, stop)?;
             }
             p.prepare(range, stop)?;
@@ -298,14 +328,19 @@ impl Sheet {
     pub fn readonly(&self) -> bool {
         self.finish_index(&AtomicBool::new(false)).is_err() || self.layout().readonly
     }
+    pub(crate) fn filtered_row(&self, r: usize) -> bool {
+        self.layout()
+            .filter_range
+            .is_some_and(|(lo, hi)| (lo..=hi).contains(&r))
+    }
     pub fn view_extent(&self) -> Coord {
         let data = self.data();
         let (rows, cols) = self.csv.as_ref().map_or_else(
             || data.paged.as_ref().map_or(data.extent, Paged::extent),
             |c| c.extent(),
         );
-        let layout = self.layout();
-        let mut extent = (rows.max(layout.extent.0), cols.max(layout.extent.1));
+        let merged = self.merges().extent;
+        let mut extent = (rows.max(merged.0), cols.max(merged.1));
         for &(r, c) in self.edits.keys().chain(self.formats.keys()) {
             extent = (extent.0.max(r), extent.1.max(c));
         }

@@ -18,6 +18,101 @@ fn count_text(frame: &DocumentFrame, label: &str) -> usize {
 }
 
 #[test]
+fn trackpad_help_and_shortcuts_share_the_dialog_without_mutating_the_document() {
+    let mut h = Harness::new();
+    h.size = vec2(830., 555.);
+    h.run(Command::New(Kind::Sheet));
+    h.key(Key::Comma, Modifiers::COMMAND);
+    let (mut shell, root) = h.shell();
+    assert!(root.find("dialog.keys.touch").is_some());
+    for (section, term) in [
+        ("touch", "双指"),
+        ("sheet", "插入函数"),
+        ("word", "审阅"),
+        ("slides", "总览"),
+        ("pdf", "调整页序"),
+        ("general", "Markdown"),
+    ] {
+        let cmd = shell.click(&format!("dialog.keys.{section}"), "").unwrap();
+        assert!(cmd.0.is_empty());
+        let root = shell.present(h.app.model(830, 555)).unwrap();
+        assert!(
+            root.find("dialog.overlay").unwrap().label().contains(term),
+            "{section}"
+        );
+        assert!(root.find("dialog.updates").is_some());
+        assert_eq!(root.find("dialog.swipes.off").is_some(), section == "touch");
+    }
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.shell().1.find("dialog.overlay").is_none());
+    assert!(!h.tab().dirty());
+}
+
+#[test]
+fn trackpad_page_swipes_update_in_place_and_keep_existing_library_entries() {
+    let mut h = Harness::new();
+    h.size = vec2(830., 555.);
+    h.app.home.files =
+        serde_json::from_str(r#"{"recent":["notes.docx"],"stars":["slides.pptx"]}"#).unwrap();
+    h.run(Command::New(Kind::Sheet));
+    h.app.action(&h.ctx, "page_swipes", "off");
+    assert_eq!(h.app.home.files.page_swipes, PageSwipes::Both);
+    h.key(Key::Comma, Modifiers::COMMAND);
+    let mut shell = crate::shell::Shell::new().unwrap();
+    let model = |h: &Harness| {
+        let mut m = h.app.model(830, 555);
+        m.mac = false;
+        m.dialog.as_mut().unwrap().media = true;
+        m
+    };
+    shell.present(model(&h)).unwrap();
+    shell.click("dialog.keys.touch", "").unwrap();
+    let root = shell.present(model(&h)).unwrap();
+    let card = root.find("dialog.card").unwrap();
+    assert!(card.label().contains("Ctrl 滚动"));
+    let height = 2. * card.style.padding
+        + card
+            .children
+            .iter()
+            .map(|n| {
+                n.style
+                    .height
+                    .unwrap_or_else(|| (n.style.font_size.unwrap() * 1.42).round())
+            })
+            .sum::<f32>();
+    assert!(height <= h.size.y, "help dialog height {height}");
+    let selected = card
+        .find("dialog.swipes.both")
+        .unwrap()
+        .style
+        .background
+        .clone();
+    assert!(selected.is_some());
+    let generation = h.app.home.generation;
+    for (key, mode) in [
+        ("horizontal", PageSwipes::Horizontal),
+        ("both", PageSwipes::Both),
+        ("off", PageSwipes::Off),
+    ] {
+        let id = format!("dialog.swipes.{key}");
+        let (cmd, arg) = shell.click(&id, "").unwrap();
+        h.app.action(&h.ctx, &cmd, &arg);
+        h.idle();
+        let root = shell.present(model(&h)).unwrap();
+        assert_eq!(root.find(&id).unwrap().style.background, selected);
+        assert_eq!(h.ctx.input(|i| i.page_swipes), mode);
+    }
+    let bytes = serde_json::to_vec(&h.app.home.files).unwrap();
+    let saved: home::Library = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(saved.page_swipes, PageSwipes::Off);
+    assert_eq!(h.app.home.generation, generation);
+    assert_eq!(saved.recent, [PathBuf::from("notes.docx")]);
+    assert_eq!(saved.stars, [PathBuf::from("slides.pptx")]);
+    assert_eq!(h.tab().states.len(), 1);
+    assert!(!h.tab().dirty());
+}
+
+#[test]
 fn every_kind_can_be_created_by_luau_saved_and_read_by_the_engine() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::new();

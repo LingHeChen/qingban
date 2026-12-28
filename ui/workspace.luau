@@ -5,14 +5,17 @@
 type Tab = {id: number, name: string, ext: string, dirty: boolean, selected: boolean, path: boolean}
 type FileInfo = {id: number, name: string, ext: string, kind: string, size: string, star: boolean, available: boolean}
 type Selection = {caption: string, color: string, english: string}
-type Footer = {compatibility: string?, state: string, info: string, zoom: number, fit: boolean, areas: {Selection}}
+type Footer = {compatibility: string?, state: string, info: string, zoom: number, fit: boolean, areas: {Selection}, metrics: {{string}}}
 type Update = {
   state: string, title: string, notes: string, package: string, hint: string,
   automatic: boolean, save_failed: boolean, blocked: boolean, percent: number,
 }
-type Dialog = {update: Update?, save_as: string?, kind: "new" | "help" | "close" | "updates", name: string, version: string, media: boolean}
+type Dialog = {
+  update: Update?, save_as: string?, kind: "new" | "help" | "close" | "updates",
+  name: string, version: string, media: boolean, page_swipes: ("both" | "horizontal" | "off")?,
+}
 type Model = {
-  version: string, update_badge: string, mac: boolean, width: number, height: number, tabs: {Tab}, ext: string,
+  version: string, update_badge: string, recoverable: number, mac: boolean, width: number, height: number, tabs: {Tab}, ext: string,
   undo: boolean, redo: boolean, finding: boolean, mcp: string, section: number,
   filter: string, files: {FileInfo}, modal: boolean, status: Footer?, dialog: Dialog?, immersive: boolean,
 }
@@ -83,6 +86,7 @@ end
 
 local popup = ui.state(nil :: Popup?)
 local chrome = ui.state(nil :: Model?)
+local tab_lead = ui.state(0)
 local body = ui.state(nil :: Model?)
 local tools = ui.state(nil :: Model?)
 local footer = ui.state(nil :: Model?)
@@ -102,18 +106,26 @@ local function update_notice(m: Model): Node
     {icon("refresh",14,green),text(m.update_badge,12.5,green,600,{width=111})},"查看更新和下载选项")
 end
 
+local function tab_layout(m: Model)
+  local count=#m.tabs
+  local selected=1
+  for i,v in ipairs(m.tabs) do if v.selected then selected=i end end
+  local notifying=m.ext~="" and m.update_badge~=""
+  local room=m.width-(m.mac and 386 or 310)-(notifying and 156 or 0)-(m.ext~="" and 86 or 0)
+  local slots=math.max(1,math.floor(room/143))
+  local lead=tab_lead:get()
+  if lead==0 then lead=selected-math.floor((slots-1)/2) end
+  local first=math.clamp(lead,1,math.max(1,count-slots+1))
+  return first,slots,room,notifying
+end
+
 local function header(m: Model)
   if m.immersive or #m.tabs==0 then return ui.Div{} end
   local strip: Node = {button("home","home",nil,{padding_x=12,gap=7,height=34,
     background=m.ext=="" and white or nil},{icon("home",17,green),text("首页",13,green,600)},shortcut("首页  ⌘0"))}
   local count=#m.tabs
-  local selected=1
-  for i,v in ipairs(m.tabs) do if v.selected then selected=i end end
   if m.mac then table.insert(strip,1,ui.Div{style={width=76,height=33,drag=true}}) end
-  local notifying = m.ext~="" and m.update_badge~=""
-  local room=m.width-(m.mac and 386 or 310)-(notifying and 156 or 0)
-  local slots=math.max(1,math.floor(room/143))
-  local first=math.max(1,math.min(selected-math.floor((slots-1)/2),count-slots+1))
+  local first,slots,room,notifying=tab_layout(m)
   local last=math.min(count,first+slots-1)
   local w=math.min(207,math.floor((room-(count>slots and 54 or 0))/(last-first+1))-3)
   if first>1 then
@@ -138,6 +150,10 @@ local function header(m: Model)
   end
   table.insert(strip,spacer(true))
   if notifying then table.insert(strip,update_notice(m)) end
+  if m.ext~="" then
+    table.insert(strip,button("palette","palette",nil,{width=83,height=30,gap=5,justify_content="center"},
+      {icon("search",15,sub),text("找功能",12.5,sub,500)},shortcut("搜索功能  ⇧⌘P")))
+  end
   if m.ext~="" then table.insert(strip,agent(m.mcp,true)) end
   table.insert(strip,tool("menu","menu","plus","新建文件  ⌘N"))
   table.insert(strip,tool("open.tab","open","folder","打开文件  ⌘O"))
@@ -146,7 +162,7 @@ end
 
 local function actions(m: Model)
   if m.ext=="" or m.immersive then return ui.Div{} end
-  local save_tip = if m.status and m.status.compatibility then "另存为 "..m.ext:upper().."  ⌘S" else "保存  ⌘S"
+  local save_tip = if m.status and m.status.compatibility then (if m.ext=="pdf" then "保存 PDF 副本  ⌘S" else "另存为 "..m.ext:upper().."  ⌘S") else "保存  ⌘S"
   local left: Node = {tool("save","save","save",save_tip),tool("save_as","save_as","save-as","另存为  ⇧⌘S")}
   if m.ext~="pdf" then table.insert(left,tool("export","export","export","导出 PDF  ⌘E")) end
   table.insert(left,vertical())
@@ -157,6 +173,25 @@ local function actions(m: Model)
     tool("print","print","print","打印预览  ⌘P"),
     tool("find","find","search","查找  ⌘F",false,m.finding)
   })
+end
+
+-- Keep the original value in the tooltip and on the clipboard.
+local function metric_text(key: string, raw: string): string
+  local n=tonumber(raw)
+  if not n then return raw end
+  local shown=raw
+  if key=="average" and math.abs(n)<1e11 then
+    local short=string.format(if math.abs(n)<1 then "%.4g" else "%.2f",n)
+    if tonumber(short)~=n then shown=short end
+  end
+  if #shown>15 then shown=string.format("%.9g",n) end
+  local prefix=if tonumber(shown)~=n then "≈" else ""
+  local sign,whole,tail=shown:match("^(%-?)(%d+)(.*)$")
+  if sign and whole and tail and #whole>=4 then
+    local grouped=whole:reverse():gsub("(%d%d%d)","%1,"):reverse():gsub("^,","")
+    shown=sign..grouped..tail
+  end
+  return prefix..shown
 end
 
 local function status(m: Model)
@@ -173,11 +208,11 @@ local function status(m: Model)
       {text(s.zoom.."%",12.5,ink,500)},"重置为 100%"),
     scale("in","plus","放大  ⌘+")
   }
-  if fit then table.insert(zoom,scale("fit","fit","适应窗口",s.fit)) end
+  if fit then table.insert(zoom,scale("fit","fit",if m.ext=="pdf" then "适应整页" else "适应窗口",s.fit)) end
   local available=m.width-(fit and 203 or 172)
   local elements: Node = {}
   if s.compatibility then
-    local label=m.ext:sub(1,-2):upper().." · 兼容模式"
+    local label=if m.ext=="pdf" then "另存 PDF 副本" else m.ext:sub(1,-2):upper().." · 兼容模式"
     table.insert(elements,button("compat.save","save_as",nil,
       {width=113,height=24,justify_content="center",hover_background=mint},
       {text(label,12.5,green,500)},s.compatibility))
@@ -186,16 +221,35 @@ local function status(m: Model)
   end
   local items: Node = {}
   local tip: string? = nil
+  local metrics: Node = {}
+  for _,metric in ipairs(s.metrics) do
+    local key,name,value=metric[1],metric[2],metric[3]
+    local control=key=="measure" or key=="cancel" or key=="retry"
+    local shown=if control then "" else metric_text(key,value)
+    local width=if control then 117 else math.min(208,56+(utf8.len(shown) or #shown)*8)
+    if available-width < (if #s.areas>0 then 286 else 204) then break end
+    local detail=if key=="measure" then "在后台统计可见数值，重叠部分只算一次"
+      elseif key=="cancel" then "停止统计"
+      elseif key=="retry" then value.."\n点击重新统计可见数值"
+      else "点击复制"..name.."  "..value.."\n只统计可见数值，重叠部分只算一次"
+    local label=if control then name else name.."  "..shown
+    table.insert(metrics,button("metric."..key,"metric",key,
+      {width=width,height=24,hover_background=mint,justify_content="center"},
+      {text(label,12.5,if key=="retry" then "#a54126" elseif key=="sum" or control then green else sub,500)},detail))
+    available=available-width
+  end
   if #s.areas==0 then
     local prefix=if s.compatibility then "" else m.ext:upper().."    ·    "
     local description=prefix..s.state.."      "..s.info
-    table.insert(items,text(description,12.5,sub,400,{width=available}))
+    table.insert(items,button("recovery.status","recovery",nil,{width=available,height=24,padding_x=0,hover_background=hover},
+      {text(description,12.5,sub,400,{width=available})},"备份与恢复"))
     if (utf8.len(description) or #description)*13>available then tip=description end
   else
     local lines={}
     for _,a in ipairs(s.areas) do
       table.insert(lines,a.caption.."    "..a.english.."  "..a.color)
     end
+    if s.info~="" then table.insert(lines,s.info) end
     table.insert(lines,shortcut("按住 ⌘ 点击可取消单个选区，Esc 退出多选"))
     tip=table.concat(lines,"\n")
     table.insert(items,text(s.state.."   ·   "..#s.areas.." 个选区",12.5,sub,400,{width=138}))
@@ -217,6 +271,7 @@ local function status(m: Model)
   local details=row({width=available,height=30},items)
   details.id,details.tip="status.details",tip
   table.insert(elements,details)
+  for _,metric in ipairs(metrics) do table.insert(elements,metric) end
   table.insert(elements,spacer())
   table.insert(elements,row({gap=3},zoom))
   return row({height=32,padding_x=16,background=white},elements)
@@ -292,12 +347,15 @@ local function library(m: Model)
     spacer(true),
     if m.update_badge~="" then update_notice(m) else ui.Div{},
     agent(m.mcp,false),
-    tool("help","help","keyboard","快捷键  ⌘,"),
+    tool("help","help","keyboard","快捷键与触控板  ⌘,"),
     button("open","open",nil,{height=36,padding_x=16,gap=8,border_radius=7,background=green,hover_background="#056452"},
         {icon("folder",17,white),text("打开文件",14,white,600)},shortcut("打开文件  ⌘O"))})
   return col({grow=true,padding_x=margin,background=white},{
     heading,rule(),
     row({height=dense and 46 or 64,gap=8},{text("新建文件",16,ink,600),spacer(),
+       button("recovery","recovery",nil,{height=29,gap=6,padding_x=7,background=if m.recoverable>0 then mint else nil},
+         {icon("clock",15,if m.recoverable>0 then green else sub),
+          text(if m.recoverable>0 then "待恢复  "..m.recoverable else "备份与恢复",12.5,if m.recoverable>0 then green else sub,500)}),
        button("images","images",nil,{height=29,gap=6,padding_x=7},{icon("image",15,sub),text("图片转 PDF",12.5,sub,500)})}),
     row({gap=gap},tiles),
     ui.Div{style={height=dense and 16 or 35}},
@@ -321,12 +379,14 @@ local function menu()
       {icon(glyph,15),text(label,13)}))
   end
   if p.which=="tab" then
-    for _,t in ipairs(m.tabs) do
+    for i,t in ipairs(m.tabs) do
       if t.id==p.id then
         if not t.selected then add("切换到此标签","switch",t.id,"tabs") end
         add("保存","save",t.id,"save")
         add("另存为…","save_as",t.id,"save-as")
         if t.path then add("复制文件路径","copy_tab",t.id,"copy") end
+        if i>1 then add("将标签移到最前","tab_first",t.id,"left") end
+        if i<#m.tabs then add("将标签移到最后","tab_last",t.id,"right") end
         add("关闭标签","close",t.id,"close")
       end
     end
@@ -424,11 +484,131 @@ local function update_panel(u: Update, version: string, add: (Node)->())
 end
 
 -- Keep transient workspace state separate from permissions and document data.
+local help_section=ui.state("general")
+local function swipe_options(current: string): Node
+  local function option(mode: string, title: string, width: number, tip: string): Node
+    local selected=mode==current
+    return button("dialog.swipes."..mode,"page_swipes",mode,
+      {width=width,height=24,border_radius=5,justify_content="center",
+        background=if selected then green else nil,hover_background=if selected then green else line},
+      {text(title,12.5,if selected then white else sub,if selected then 600 else 500)},tip)
+  end
+  return row({height=30,gap=8},{
+    text("边缘滑动翻页",13,ink),text("单页预览和演示",12,sub),spacer(),
+    row({height=28,padding=2,gap=2,border_radius=7,background=hover},{
+      option("both","横纵滑动",82,"滑到页面边缘后，继续横滑或竖滑可翻页"),
+      option("horizontal","仅横滑",72,"仅在页面左右边缘继续横滑时翻页"),
+      option("off","关闭",58,"关闭触控板翻页，仍可平移页面和使用鼠标滚轮")
+    })
+  })
+end
+local function shortcuts(m: Model, add: (Node) -> ())
+  local selected=help_section:get()
+  local tabs: Node = {}
+  for _,tab in ipairs({
+    {"general","常用"}, {"touch","触控板"}, {"sheet","表格"},
+    {"word","文档"}, {"slides","演示"}, {"pdf","PDF"},
+  }) do
+    local key=tab[1]
+    local active=key==selected
+    table.insert(tabs,ui.Button{id="dialog.keys."..key,
+      style={width=if key=="touch" then 85 else 74,height=30,border_radius=6,
+        align_items="center",justify_content="center",background=if active then mint else nil,
+        hover_background=if active then mint else hover},
+      onClick=function() help_section:set(key) end,
+      text(tab[2],13,if active then green else sub,if active then 650 else 500)})
+  end
+  add(row({gap=5,height=32},tabs))
+  add(ui.Div{style={height=9}})
+  local groups: {[string]: {{string}}} = {
+    general={
+      {"搜索当前文件可用的功能","⇧ ⌘ P"},
+      {"新建 / 打开","⌘ N   /   ⌘ O"},
+      {"保存 / 另存为","⌘ S   /   ⇧ ⌘ S"},
+      {"导出 PDF / 打印预览","⌘ E   /   ⌘ P"},
+      {"撤销 / 重做","⌘ Z   /   ⇧ ⌘ Z"},
+      {"查找 / 匹配下一项","⌘ F   /   Enter"},
+      {"放大 / 缩小","⌘ +   /   ⌘ −"},
+      {"首页 / 切换标签","⌘ 0   /   ⌘ 1 – 9"},
+      {"关闭标签 / 退出","⌘ W   /   ⌘ Q"},
+      {"加粗 / 斜体 / 下划线","⌘ B   /   ⌘ I   /   ⌘ U"},
+      {"Markdown 切换预览","⇧ ⌘ V"},
+    },
+    touch={
+      {"平移表格或页面","双指上下、左右滑动"},
+      {"以指针位置缩放",if m.mac then "双指捏合或 ⌘ 滚动" else "Ctrl 滚动"},
+      if m.mac then {"智能缩放 / 恢复原比例","双指轻点两下"} else {"恢复 100%","点按右下角缩放比例"},
+      {"打开右键菜单",if m.mac then "双指点按或 Control 点按" else "双指点按"},
+      {"选词 / 选段（PDF 选行）","双击 / 连点三次，按住可拖选"},
+      {"浏览更多工具或标签","在工具栏或标签栏双指横滑"},
+      {"选择整行或整列","沿行号或列标按住拖动"},
+      {"延伸表格选区","按住拖到视口边缘"},
+      {"统一调整行高或列宽","选中行列，拖动表头分隔线"},
+      {"横向滚动","⇧ 滚动"},
+    },
+    sheet={
+      {"定位单元格或多个区域","⌘ G   ·   A2:A9,C2:C9"},
+      {"跳到数据边缘","⌘ 方向键"},
+      {"追加 / 扩展 / 取消多选","⌘ 点按   /   ⇧ 点按   /   Esc"},
+      {"移动 / 复制单元格","拖动选区边框   /   ⌘ 拖动边框"},
+      {"插入函数 / 切换绝对引用","⇧ F3   /   F4"},
+      {"仅粘贴值 / 选择性粘贴","⇧ ⌘ V   /   ⌥ ⌘ V"},
+      {"向下 / 向右填充","⌘ D   /   ⌘ R"},
+      {"填到相邻数据末尾","双击选区右下角"},
+      {"批量插入或删除行列","选中行号或列标后右键"},
+      {"切换工作表","⌘ Page Up   /   ⌘ Page Down"},
+    },
+    word={
+      {"选取连续文字","按住拖动，可跨页"},
+      {"复制单元格为表格文本","跨单元格拖动后 ⌘ C"},
+      {"粘贴为纯文本","⇧ ⌘ V"},
+      {"加粗 / 斜体 / 下划线","⌘ B   /   ⌘ I   /   ⌘ U"},
+      {"插入超链接","⌘ K"},
+      {"查看批注和修订","工具栏 → 审阅"},
+      {"调整列表层级","Tab   /   ⇧ Tab"},
+      {"合并或拆分单元格","工具栏 → 表格"},
+      {"段落间距与分页","工具栏 → 段落"},
+      {"拖动调整段落缩进","页面 → 显示标尺"},
+    },
+    slides={
+      {"复制所选页 / 设置超链接","⌘ D   /   ⌘ K"},
+      {"粘贴为纯文本","⇧ ⌘ V"},
+      {"全屏放映 / 窗口放映","F5   /   ⇧ F5"},
+      {"上一步 / 下一步 / 跳过本页","←   /   →   /   Page Down"},
+      {"总览 / 跳到指定页","G   /   页码 + Enter"},
+      {"画笔 / 清除本页笔迹","I   /   E"},
+      {"讲者窗口 / 隐藏讲者内容","P   /   H"},
+      {"控制条 / 播放或暂停 / 静音","C   /   K   /   M"},
+      {"黑屏或恢复 / 退出放映","B   /   Esc"},
+      {"复制对象 / 限定移动方向","⌘ 拖动   /   ⇧ 拖动"},
+    },
+    pdf={
+      {"查找文字 / 跳转页码","⌘ F   /   ⌘ G"},
+      {"选择本页文字 / 复制","⌘ A   /   ⌘ C"},
+      {"为所选文字添加书签","⌘ D"},
+      {"高亮 / 下划线","⇧ ⌘ H   /   ⌘ U"},
+      {"多选 / 连续选页","⌘ 点按缩略图   /   ⇧ 点按缩略图"},
+      {"适应宽度或整页","页面菜单或正文右键"},
+      {"调整页序","在阅读模式拖动缩略图"},
+      {"修改原文或换图","编辑 PDF → 选择"},
+      {"应用当前编辑 / 取消","⌘ Enter   /   Esc"},
+      {"另存副本","⇧ ⌘ S"},
+    }
+  }
+  local keys=groups[selected] or groups.general
+  local reserved=if selected=="touch" then 30 else 0
+  local h=math.clamp(math.floor((m.height-255-reserved)/#keys),19,30)
+  for _,pair in ipairs(keys) do
+    add(row({height=h},{text(pair[1],13,ink),spacer(),text(shortcut(pair[2]),13,sub,500)}))
+  end
+  if selected=="touch" then add(swipe_options(assert(m.dialog).page_swipes or "both")) end
+end
+
 local function dialog()
   local m=assert(body:get())
   local info=m.dialog
   if not info then return ui.Div{} end
-  local title=({new="新建文件",help="快捷键",close="保存更改？",updates="软件更新"})[info.kind]
+  local title=({new="新建文件",help="快捷键与触控板",close="保存更改？",updates="软件更新"})[info.kind]
   local width=info.kind=="help" and 530 or (info.kind=="updates" and 512 or (info.kind=="close" and 448 or 458))
   local contents: Node = {row({height=32,gap=10},{
     text(title,19,ink,650), spacer(),
@@ -449,22 +629,7 @@ local function dialog()
     add(button("dialog.images","dialog_images",nil,{height=41,padding_x=13,gap=16},
       {icon("image",20,green),text("图片转 PDF",14,green,500),spacer(),icon("right",14,hint)}))
   elseif info.kind=="help" then
-    local keys={
-      {"打开文件 / 新建","⌘ O   /   ⌘ N"},{"保存 / 另存为","⌘ S   /   ⇧ ⌘ S"},
-      {"导出 PDF / 打印预览","⌘ E   /   ⌘ P"},{"撤销 / 重做","⌘ Z   /   ⇧ ⌘ Z"},
-      {"查找 / 匹配下一项","⌘ F   /   Enter"},{"表格定位 / 跳至数据边缘","⌘ G   /   ⌘ 方向键"},
-      {"放大 / 缩小","⌘ +   /   ⌘ −"},{"首页 / 切换标签","⌘ 0   /   ⌘ 1 – 9"},
-      {"关闭标签 / 退出","⌘ W   /   ⌘ Q"},{"加粗 / 斜体 / 下划线","⌘ B   /   ⌘ I   /   ⌘ U"},
-      {"Markdown 预览 / 编辑","⇧ ⌘ V"},{"全屏放映 / 窗口放映 / 退出","F5   /   ⇧ F5   /   Esc"},
-      {"上一步 / 下一步 / 跳过本页","←   /   →   /   Page Down"},
-      {"讲者窗口 / 隐藏讲者内容","P   /   H"},
-      {"控制条 / 播放或暂停 / 静音","C   /   K   /   M"},
-      {"放映时黑屏或恢复 / 跳到指定页","B   /   页码 + Enter"}
-    }
-    local line_height=math.max(18,math.min(25,math.floor((m.height-216)/#keys)))
-    for _,pair in ipairs(keys) do
-      add(row({height=line_height},{text(pair[1],13,ink),spacer(),text(shortcut(pair[2]),13,sub,500)}))
-    end
+    shortcuts(m,add)
     add(ui.Div{style={height=11}})
     add(rule())
     add(ui.Div{style={height=11}})
@@ -473,12 +638,14 @@ local function dialog()
       {icon("refresh",14,green),text("检查更新",12.5,green,500)})}))
     add(ui.Div{style={height=6}})
     add(text("Office 使用简化排版，复杂样式、图表和动画可能无法完整预览。",12,sub))
-    add(text("重要文件建议另存副本。PDF 支持页面整理和便签。",12,sub))
-    if info.media then add(text("媒体播放使用 FFmpeg（LGPLv2.1+），完整包附带源码与许可。",12,sub)) end
+    add(text("重要文件建议另存副本。PDF 可编辑原文、批注和整理页面。",12,sub))
+    if info.media then add(text("媒体播放使用 FFmpeg（LGPLv2.1+），许可随应用提供，源码见对应版本的发布页。",12,sub)) end
   else
     add(text(info.name,15,ink,600,{width=width-48}))
     add(ui.Div{style={height=6}})
-    local note=if info.save_as then "修改将另存为 "..info.save_as:upper().."，原文件保持不变。" else "此文件有未保存的修改。放弃更改后将无法恢复。"
+    local note=if info.save_as=="pdf" then "组页可能改变书签和附件。将另存为 PDF 副本，保留原文件。"
+      elseif info.save_as then "修改将另存为 "..info.save_as:upper().."，原文件保持不变。"
+      else "此文件有未保存的修改。放弃更改后将无法恢复。"
     add(text(note,13,sub))
     add(ui.Div{style={height=26}})
     add(row({gap=9,height=34},{
@@ -511,11 +678,33 @@ local app = {
   finish=runtime.finish, rollback=runtime.rollback, dispose=runtime.dispose,
 }
 function app.present(m: Model, update_tabs: boolean, update_tools: boolean, update_status: boolean, update_body: boolean)
-  if update_tabs then chrome:set(m) end
+  if update_tabs then
+    local old=chrome:get()
+    if not old or old.width~=m.width or #old.tabs~=#m.tabs then
+      tab_lead:set(0)
+    else
+      for i,v in ipairs(m.tabs) do
+        if old.tabs[i].selected~=v.selected or old.tabs[i].id~=v.id then
+          tab_lead:set(0)
+          break
+        end
+      end
+    end
+    chrome:set(m)
+  end
   if update_tools then tools:set(m) end
   if update_status then footer:set(m) end
-  if update_body then body:set(m) end
+  if update_body then
+    if not m.dialog or m.dialog.kind~="help" then help_section:set("general") end
+    body:set(m)
+  end
   if m.modal or m.immersive then popup:set(nil) end
+end
+function app.pan_tabs(step: number)
+  local m=chrome:get()
+  if not m or popup:get() or m.immersive or m.modal then return end
+  local first,slots=tab_layout(m)
+  if #m.tabs>slots then tab_lead:set(math.clamp(first+step,1,#m.tabs-slots+1)) end
 end
 function app.context(which: string, id: number, x: number, y: number)
   popup:set({which=which,id=id,x=x,y=y})

@@ -178,6 +178,15 @@ pub(super) struct Placement {
 }
 
 impl Placement {
+    pub(super) fn source_axes(&self, space: Space) -> [[f32; 2]; 3] {
+        let matrix = self.ctm.concat(self.inner.0);
+        // PDF image coordinates run bottom-up, encoded samples top-down.
+        [
+            matrix.point(space, 0., 1.),
+            matrix.point(space, 1., 1.),
+            matrix.point(space, 0., 0.),
+        ]
+    }
     /// Apply the viewport change outside a possible transparency group.
     /// Its own clipping rectangle and local coordinate system travel with it.
     pub fn transform(&self, space: Space, dest: Rect) -> Result<[f64; 6]> {

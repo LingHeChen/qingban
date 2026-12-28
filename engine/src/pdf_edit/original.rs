@@ -20,11 +20,44 @@ use stream::Patch;
 pub(super) const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) fn scan(doc: &Document, page: ObjectId, space: Space) -> Result<Vec<Item>> {
+    scan_with_fonts(doc, page, space, None)
+}
+
+pub(super) fn scan_with_fonts(
+    doc: &Document,
+    page: ObjectId,
+    space: Space,
+    cache: Option<&super::Cache>,
+) -> Result<Vec<Item>> {
+    let resources = cache.and_then(|_| Resources::read(doc, page).ok());
+    let mut fonts = HashMap::new();
     let mut items = Vec::new();
     lines::each(doc, page, space, false, |line| {
+        if let Some(resources) = resources.as_ref()
+            && let Id::Original(index) = line.item.id
+            && let Some(font) = resources.lookup(b"Font", &line.font)
+            && let Ok(base) = font.get(b"BaseFont").and_then(Object::as_name)
+            && base.len() <= 256
+        {
+            let base = if base.len() > 7
+                && base[6] == b'+'
+                && base[..6].iter().all(u8::is_ascii_uppercase)
+            {
+                &base[7..]
+            } else {
+                base
+            };
+            let name = String::from_utf8_lossy(base);
+            if !name.trim().is_empty() && !name.chars().any(char::is_control) {
+                fonts.insert(index, name.into_owned());
+            }
+        }
         items.push(line.item);
         Ok(true)
     })?;
+    if let Some(cache) = cache {
+        let _ = cache.fonts.set(fonts);
+    }
     Ok(items)
 }
 

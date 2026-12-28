@@ -120,6 +120,10 @@ impl Split {
         let sheet = &book.sheets[request.sheet];
         let mut calc = Calc::workbook(&book, request.sheet).cancellable(stop);
         let src = request.from.1;
+        ensure!(
+            request.include_hidden || !sheet.column_hidden(src),
+            "分列来源已隐藏，请选择可见列"
+        );
         let start = if self.append {
             sheet.view_extent().1 + 1
         } else {
@@ -166,6 +170,11 @@ impl Split {
             preview.target.1 = preview.target.1.max(start + fields.len() - 1);
             for (n, field) in fields.iter().enumerate() {
                 let at = (row, start + n);
+                ensure!(
+                    request.include_hidden || !sheet.column_hidden(at.1),
+                    "分列会写入隐藏列 {}，请改为追加到右侧",
+                    column(at.1)
+                );
                 ensure!(
                     !sheet.locked(at) && sheet.visible_span(at) == (at.1, at.1),
                     "{} 受保护或属于合并单元格，无法分列",

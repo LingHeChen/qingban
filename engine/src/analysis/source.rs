@@ -56,6 +56,7 @@ pub struct Load {
     import_warning: String,
     columns: usize,
     cached_formulas: usize,
+    recalculated_formulas: usize,
     missing_formula_values: usize,
     column_bytes: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -276,6 +277,7 @@ impl Import {
         let mut columns = Vec::with_capacity(finished.len());
         for (col, entry, hit, formulas) in finished {
             info.cached_formulas += formulas.count as usize;
+            info.recalculated_formulas += formulas.calculated as usize;
             info.missing_formula_values += formulas.missing as usize;
             info.column_bytes += col.data.bytes();
             if let (Some(entry), Some(stats)) = (entry, &mut info.cache) {
@@ -477,7 +479,7 @@ fn read_excel(
 mod live;
 #[cfg(feature = "mcp")]
 pub use live::{
-    ViewInput, Window, cell_value,
+    FormulaState, LiveValues, ViewInput, Window, cell_value, inspect_views,
     memory::{CacheReport, CachedQuery, ColumnCache},
     read_views,
 };

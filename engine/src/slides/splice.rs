@@ -12,7 +12,7 @@ fn relative_edits(n: Node, edits: Edits) -> Result<String> {
             .collect(),
     )
 }
-fn movement(n: Node, original: &Shape, s: &Shape, rotated: bool, ops: &mut Edits) -> Result<()> {
+pub(super) fn movement(n: Node, original: &Shape, s: &Shape, ops: &mut Edits) -> Result<()> {
     let graphic = tag(n, "graphicFrame");
     let pr = if graphic {
         n
@@ -23,15 +23,29 @@ fn movement(n: Node, original: &Shape, s: &Shape, rotated: bool, ops: &mut Edits
     };
     let tr = child(pr, "xfrm");
     let name = if graphic { "p:xfrm" } else { "a:xfrm" };
-    let rot = ((s.design.rotation.rem_euclid(360.) * 60000.).round() as u32).to_string();
-    let opening = if rotated {
-        tr.map_or_else(
-            || format!("<{name} rot=\"{rot}\""),
-            |t| replace_attrs(t, &[("rot", rot.clone())]),
-        )
-    } else {
-        tr.map_or_else(|| format!("<{name}"), |t| opening(t).to_owned())
-    };
+    let mut fields = vec![];
+    if s.design.rotation != original.design.rotation {
+        fields.push((
+            "rot",
+            ((s.design.rotation.rem_euclid(360.) * 60000.).round() as u32).to_string(),
+        ));
+    }
+    if s.design.flip_x != original.design.flip_x {
+        fields.push(("flipH", (s.design.flip_x as u8).to_string()));
+    }
+    if s.design.flip_y != original.design.flip_y {
+        fields.push(("flipV", (s.design.flip_y as u8).to_string()));
+    }
+    let opening = tr.map_or_else(
+        || {
+            let mut value = format!("<{name}");
+            for (key, v) in &fields {
+                value.push_str(&format!(" {key}=\"{v}\""));
+            }
+            value
+        },
+        |t| replace_attrs(t, &fields),
+    );
     let name = tr.map_or(name, qname);
     // Preserve the exact source EMUs for unedited axes. A connector can
     // have zero extent even though its interactive box has a small floor.
@@ -103,7 +117,12 @@ fn fill(n: Node, s: &Shape, ops: &mut Edits) -> Result<()> {
     }
     Ok(())
 }
-fn format_props(existing: Option<Node>, old: Style, new: Style) -> String {
+fn format_props(
+    existing: Option<Node>,
+    old: Style,
+    new: Style,
+    changes: [Option<&str>; 2],
+) -> String {
     let mut attrs = vec![];
     if old.size != new.size {
         attrs.push(("sz", ((new.size * 100.).round() as u32).to_string()));
@@ -125,31 +144,62 @@ fn format_props(existing: Option<Node>, old: Style, new: Style) -> String {
         }
     }
     let mut body = String::new();
-    if old.color != new.color {
-        let fill = format!(
-            r#"<a:solidFill><a:srgbClr val="{:06X}"/></a:solidFill>"#,
-            new.color
-        );
-        for n in existing
-            .into_iter()
-            .flat_map(|pr| pr.children())
-            .filter(|c| tag(*c, "ln"))
-        {
-            body.push_str(raw(n));
-        }
-        body.push_str(&fill);
+    let uniform = new
+        .font
+        .filter(|_| old.font != new.font)
+        .map(text_layout::office_font);
+    let mut fonts = changes.map(|slot| slot.or(uniform));
+    let change_font = fonts.iter().any(Option::is_some);
+    if old.color != new.color || change_font {
+        let mut fill = (old.color != new.color).then(|| {
+            format!(
+                r#"<a:solidFill><a:srgbClr val="{:06X}"/></a:solidFill>"#,
+                new.color
+            )
+        });
         for n in existing
             .into_iter()
             .flat_map(|pr| pr.children())
             .filter(Node::is_element)
         {
-            if !matches!(
-                n.tag_name().name(),
-                "ln" | "noFill" | "solidFill" | "gradFill" | "blipFill" | "pattFill" | "grpFill"
-            ) {
-                body.push_str(raw(n));
+            let name = n.tag_name().name();
+            if name != "ln"
+                && let Some(value) = fill.take()
+            {
+                body.push_str(&value);
             }
+            if old.color != new.color
+                && matches!(
+                    name,
+                    "noFill" | "solidFill" | "gradFill" | "blipFill" | "pattFill" | "grpFill"
+                )
+            {
+                continue;
+            }
+            if name == "ea" {
+                fonts::add_slot(&mut body, "latin", &mut fonts[0]);
+            }
+            if matches!(name, "latin" | "ea")
+                && let Some(face) = fonts[usize::from(name == "ea")].take()
+            {
+                body.push_str(&replace_attrs(n, &[("typeface", face.to_owned())]));
+                body.push_str(&raw(n)[opening(n).len()..]);
+                continue;
+            }
+            if matches!(
+                name,
+                "cs" | "sym" | "hlinkClick" | "hlinkMouseOver" | "rtl" | "extLst"
+            ) {
+                fonts::add_slot(&mut body, "latin", &mut fonts[0]);
+                fonts::add_slot(&mut body, "ea", &mut fonts[1]);
+            }
+            body.push_str(raw(n));
         }
+        if let Some(value) = fill {
+            body.push_str(&value);
+        }
+        fonts::add_slot(&mut body, "latin", &mut fonts[0]);
+        fonts::add_slot(&mut body, "ea", &mut fonts[1]);
     } else if let Some(n) = existing {
         body.push_str(contents(n));
     }
@@ -166,6 +216,65 @@ fn inner_start(n: Node) -> usize {
     let end = opening(n).len();
     n.range().start + end + raw(n)[end..].find('>').unwrap_or(0) + 1
 }
+fn run_edits(
+    p: Node,
+    prior: Option<&Paragraph>,
+    paragraph: &Paragraph,
+    orig: &Shape,
+    s: &Shape,
+    ops: &mut Edits,
+) -> Option<()> {
+    let mut runs = paragraph.runs.iter().enumerate();
+    for r in p
+        .children()
+        .filter(|r| matches!(r.tag_name().name(), "r" | "fld" | "br"))
+    {
+        if tag(r, "br") {
+            runs.next()?;
+            continue;
+        }
+        let t = child(r, "t");
+        let numbered = tag(r, "fld") && attr(r, "type") == Some("slidenum");
+        if !numbered && t.and_then(|n| n.text()).is_none_or(str::is_empty) {
+            continue;
+        }
+        let (index, run) = runs.next()?;
+        if tag(r, "fld") != run.field.is_some() {
+            return None;
+        }
+        let value = s.text.get(run.range.clone())?;
+        // Only refresh managed footer caches. A live field embedded in
+        // an ordinary paragraph must retain the author's raw XML.
+        if !tag(r, "fld") || s.footer.is_some() {
+            if let Some(t) = t {
+                if t.text() != Some(value) {
+                    ops.push((t.range(), wrap(t, &esc(value))));
+                }
+            } else if numbered {
+                ops.push((
+                    r.range(),
+                    wrap(r, &format!("{}<a:t>{}</a:t>", contents(r), esc(value))),
+                ));
+                continue;
+            } else {
+                return None;
+            }
+        }
+        let fonts = s.font_edits(prior.and_then(|p| p.runs.get(index)), Some(run));
+        if orig.style != s.style || fonts.iter().any(Option::is_some) {
+            let prop = child(r, "rPr");
+            let at = inner_start(r);
+            ops.push((
+                prop.map_or(at..at, |n| n.range()),
+                format_props(prop, orig.style, s.style, fonts),
+            ));
+        }
+    }
+    if runs.next().is_some() {
+        return None;
+    }
+    Some(())
+}
 fn update_rich(body: Node, orig: &Shape, s: &Shape) -> Option<Edits> {
     let before = orig.design.text.as_ref()?;
     let revised;
@@ -176,60 +285,30 @@ fn update_rich(body: Node, orig: &Shape, s: &Shape) -> Option<Edits> {
         &revised
     };
     let mut ops = vec![];
+    let old = orig.text_box_style();
+    let layout = s.text_box_style();
+    if !old.same_body(layout) {
+        let pr = child(body, "bodyPr");
+        let at = inner_start(body);
+        ops.push((pr.map_or(at..at, |n| n.range()), layout.body_xml(old, pr)));
+    }
+    let align = (orig.style.align != s.style.align).then(|| align(s.style.align));
     let mut paragraphs = after.paragraphs.iter();
-    for p in body.children().filter(|n| tag(*n, "p")) {
+    for (paragraph_index, p) in body.children().filter(|n| tag(*n, "p")).enumerate() {
         let paragraph = paragraphs.next()?;
-        if s.style.align != orig.style.align {
-            let al = align(s.style.align);
-            if let Some(pr) = child(p, "pPr") {
-                ops.push((
-                    pr.range(),
-                    format!(
-                        "{}>{}</{}>",
-                        replace_attrs(pr, &[("algn", al.to_owned())]),
-                        contents(pr),
-                        qname(pr)
-                    ),
-                ));
-            } else if !raw(p).ends_with("/>") {
-                let at = inner_start(p);
-                ops.push((at..at, format!("<a:pPr algn=\"{al}\"/>")));
+        let prior = before.paragraphs.get(paragraph_index);
+        if align.is_some() || !old.same_spacing(layout) || s.list_override.is_some() {
+            if raw(p).ends_with("/>") {
+                return None;
             }
+            let pr = child(p, "pPr");
+            let at = inner_start(p);
+            ops.push((
+                pr.map_or(at..at, |n| n.range()),
+                layout.paragraph_xml(old, pr, align, s),
+            ));
         }
-        let mut runs = paragraph.runs.iter();
-        for r in p
-            .children()
-            .filter(|r| matches!(r.tag_name().name(), "r" | "fld" | "br"))
-        {
-            if tag(r, "br") {
-                runs.next()?;
-                continue;
-            }
-            let t = child(r, "t");
-            let numbered = tag(r, "fld") && attr(r, "type") == Some("slidenum");
-            if !numbered && t.and_then(|n| n.text()).is_none_or(str::is_empty) {
-                continue;
-            }
-            let run = runs.next()?;
-            let value = s.text.get(run.range.clone())?;
-            if !tag(r, "fld") {
-                let t = t?;
-                if t.text() != Some(value) {
-                    ops.push((t.range(), wrap(t, &esc(value))));
-                }
-            }
-            if orig.style != s.style {
-                let prop = child(r, "rPr");
-                let at = inner_start(r);
-                ops.push((
-                    prop.map_or(at..at, |n| n.range()),
-                    format_props(prop, orig.style, s.style),
-                ));
-            }
-        }
-        if runs.next().is_some() {
-            return None;
-        }
+        run_edits(p, prior, paragraph, orig, s, &mut ops)?;
     }
     if paragraphs.next().is_some() {
         return None;
@@ -241,34 +320,62 @@ fn update_rich(body: Node, orig: &Shape, s: &Shape) -> Option<Edits> {
 // adds or removes line breaks, reusing the closest run as the new default.
 pub(super) fn paragraphs(body: Node, orig: &Shape, s: &Shape) -> String {
     let mut inner = String::new();
-    for n in body
-        .children()
-        .filter(|n| matches!(n.tag_name().name(), "bodyPr" | "lstStyle"))
-    {
+    let layout = s.text_box_style();
+    let old = orig.text_box_style();
+    let pr = child(body, "bodyPr");
+    if layout.same_body(old) {
+        if let Some(n) = pr {
+            inner.push_str(raw(n));
+        }
+    } else {
+        inner.push_str(&layout.body_xml(old, pr));
+    }
+    if let Some(n) = child(body, "lstStyle") {
         inner.push_str(raw(n));
     }
     let ps = body.children().filter(|p| tag(*p, "p")).collect::<Vec<_>>();
+    let align = (orig.style.align != s.style.align).then(|| align(s.style.align));
+    // Keep exact runs, fields and links in unchanged leading/trailing paragraphs
+    // when an edit inserts a line in the middle of rich text.
+    let map = text_layout::ParagraphMap::new(&orig.text, &s.text);
     for (i, line) in s.text.split('\n').enumerate() {
-        let p = ps.get(i).or_else(|| ps.last()).copied();
+        let matched = map.original(i);
+        if let Some(index) = matched
+            && ps.len() == map.before
+            && orig.style == s.style
+            && old.same_spacing(layout)
+            && s.list_override.is_none()
+        {
+            let mut changes = Vec::new();
+            if s.font_edit
+                && let Some(p) = s.rich_text().and_then(|t| t.paragraphs.get(i))
+                && let Some(prior) = orig.rich_text().and_then(|t| t.paragraphs.get(index))
+                && run_edits(ps[index], Some(prior), p, orig, s, &mut changes).is_some()
+                && let Ok(xml) = relative_edits(ps[index], changes)
+            {
+                inner.push_str(&xml);
+            } else {
+                inner.push_str(raw(ps[index]));
+            }
+            continue;
+        }
+        let p = ps.get(matched.unwrap_or(i)).or_else(|| ps.last()).copied();
         let pp = p.and_then(|p| child(p, "pPr"));
         let rp = p.and_then(|p| desc(p, "rPr"));
-        let para = if orig.style.align != s.style.align {
-            let a = align(s.style.align);
-            pp.map_or_else(
-                || format!("<a:pPr algn=\"{a}\"/>"),
-                |p| {
-                    format!(
-                        "{}>{}</{}>",
-                        replace_attrs(p, &[("algn", a.to_string())]),
-                        contents(p),
-                        qname(p)
-                    )
-                },
-            )
+        let para = if align.is_some() || !old.same_spacing(layout) || s.list_override.is_some() {
+            layout.paragraph_xml(old, pp, align, s)
         } else {
             pp.map(raw).unwrap_or_default().to_string()
         };
-        let run = format_props(rp, orig.style, s.style);
+        let prev = orig
+            .rich_text()
+            .and_then(|t| t.paragraphs.get(matched.unwrap_or(i)))
+            .and_then(|p| p.runs.first());
+        let next = s
+            .rich_text()
+            .and_then(|t| t.paragraphs.get(i))
+            .and_then(|p| p.runs.first());
+        let run = format_props(rp, orig.style, s.style, s.font_edits(prev, next));
         inner.push_str(&format!(
             "<a:p>{para}<a:r>{run}<a:t>{}</a:t></a:r></a:p>",
             esc(line)
@@ -280,7 +387,12 @@ pub(super) fn paragraphs(body: Node, orig: &Shape, s: &Shape) -> String {
     wrap(body, &inner)
 }
 pub(super) fn edited_body(body: Node, original: &Shape, s: &Shape) -> Result<String> {
-    if original.text == s.text && original.style == s.style {
+    if original.text == s.text
+        && !s.font_edit
+        && original.style == s.style
+        && original.text_box_style() == s.text_box_style()
+        && original.list_override == s.list_override
+    {
         return Ok(raw(body).into());
     }
     if let Some(edits) = update_rich(body, original, s) {
@@ -290,61 +402,41 @@ pub(super) fn edited_body(body: Node, original: &Shape, s: &Shape) -> Result<Str
     }
 }
 
-pub(super) fn rewrite(
-    n: Node,
-    original: &Shape,
-    s: &Shape,
-    graphic: Option<&str>,
-) -> Result<String> {
-    let root = n;
-    let n = if original.graphic().is_some() {
-        drawing::content(root)
-    } else {
-        root
-    };
-    let mut ops = vec![];
-    if let Some(xml) = graphic {
-        let data = child(n, "graphic")
-            .and_then(|g| child(g, "graphicData"))
-            .context("图形数据缺失")?;
-        ops.push((data.range(), xml.to_owned()));
-    }
-    let rotated = s.design.rotation != original.design.rotation;
-    if s.rect() != original.rect() || rotated {
-        movement(n, original, s, rotated, &mut ops)?;
-        if root != n
-            && let Some(backup) = child(root, "Fallback").and_then(|a| drawing_nodes(a).next())
-            && backup != n
-            && (tag(backup, "pic") || tag(backup, "sp"))
-            && child(backup, "spPr")
-                .and_then(|p| child(p, "xfrm"))
-                .is_some()
-        {
-            movement(backup, original, s, rotated, &mut ops)?;
+// Editing a nested text box must not regenerate the group wrapper, its local
+// transforms or the siblings' native drawing parts.
+fn text_edits(n: Node, original: &Shape, s: &Shape, ops: &mut Edits) -> Result<()> {
+    if s.is_group() {
+        if Arc::ptr_eq(&original.design, &s.design) {
+            return Ok(());
         }
-    }
-    if s.can_fill()
-        && (s.fill != original.fill || s.design.paint.is_none() && original.design.paint.is_some())
+        let old = &original
+            .design
+            .group
+            .as_ref()
+            .context("原始组合不存在")?
+            .objects;
+        let current = &s.design.group.as_ref().context("组合不存在")?.objects;
+        ensure!(old.len() == current.len(), "原始组合的对象数量不匹配");
+        let mut nodes = drawing_nodes(n);
+        for (before, child_shape) in old.iter().zip(current) {
+            let child_node = nodes.next().context("组内对象不存在")?;
+            ensure!(before.origin == child_shape.origin, "组内对象编号不匹配");
+            text_edits(child_node, before, child_shape, ops)?;
+        }
+    } else if original.text != s.text
+        || s.font_edit
+        || original.footer_field() != s.footer_field()
+        || original.style != s.style
+        || original.text_box_style() != s.text_box_style()
+        || original.list_override != s.list_override
     {
-        fill(n, s, &mut ops)?;
-    }
-    if s.design.name != original.design.name {
-        let nv = desc(n, "cNvPr").context("此对象没有可编辑名称")?;
-        let name = esc(&s.design.name);
-        if let Some(old) = nv.attribute_node("name") {
-            ops.push((old.range_value(), name));
-        } else {
-            let at = nv.range().start + opening(nv).len();
-            ops.push((at..at, format!(r#" name="{name}""#)));
-        }
-    }
-    if original.text != s.text || original.style != s.style {
         if let Some(body) = child(n, "txBody") {
-            if let Some(edits) = update_rich(body, original, s) {
-                ops.extend(edits);
+            let text = if original.footer_field() != s.footer_field() {
+                s.replace_footer_run(body)?
             } else {
-                ops.push((body.range(), paragraphs(body, original, s)))
-            }
+                edited_body(body, original, s)?
+            };
+            ops.push((body.range(), text));
         } else {
             let at = child(n, "extLst").map_or_else(
                 || n.range().start + raw(n).rfind("</").unwrap_or(0),
@@ -353,6 +445,86 @@ pub(super) fn rewrite(
             ops.push((at..at, super::write::text_xml(s)));
         }
     }
+    Ok(())
+}
+pub(super) fn rewrite(
+    n: Node,
+    original: &Shape,
+    s: &Shape,
+    graphic: Option<&str>,
+    new_image: Option<&str>,
+) -> Result<String> {
+    let root = n;
+    let n = if original.graphic().is_some() {
+        drawing::content(root)
+    } else {
+        root
+    };
+    let mut ops = vec![];
+    if new_image.is_some() || s.can_store_crop() && s.design.crop != original.design.crop {
+        ops.push(picture::edit(n, s, new_image)?);
+    }
+    if let Some(xml) = graphic {
+        let data = child(n, "graphic")
+            .and_then(|g| child(g, "graphicData"))
+            .context("图形数据缺失")?;
+        ops.push((data.range(), xml.to_owned()));
+    }
+    if s.detached.is_some() && original.design.placeholder.is_some()
+        || s.rect() != original.rect()
+        || s.design.rotation != original.design.rotation
+        || s.design.flip_x != original.design.flip_x
+        || s.design.flip_y != original.design.flip_y
+    {
+        movement(n, original, s, &mut ops)?;
+        if root != n
+            && let Some(backup) = child(root, "Fallback").and_then(|a| drawing_nodes(a).next())
+            && backup != n
+            && (tag(backup, "pic") || tag(backup, "sp"))
+            && child(backup, "spPr")
+                .and_then(|p| child(p, "xfrm"))
+                .is_some()
+        {
+            movement(backup, original, s, &mut ops)?;
+        }
+    }
+    if s.object_locked() != original.object_locked() {
+        ops.push(locks::edit(n, s.object_locked())?);
+    }
+    if s.can_store_fill()
+        && (s.fill != original.fill || s.design.paint.is_none() && original.design.paint.is_some())
+    {
+        fill(n, s, &mut ops)?;
+    }
+    if s.design.name != original.design.name || s.design.hidden != original.design.hidden {
+        let nv = drawing::nv(n)
+            .and_then(|node| child(node, "cNvPr"))
+            .context("此对象没有可编辑的名称或可见性")?;
+        let mut attribute = |key: &str, value: &str| {
+            if let Some(old) = nv.attribute_node(key) {
+                let range = old.range_value();
+                let mut escaped = esc(value);
+                if nv.document().input_text().as_bytes()[range.start - 1] == b'\'' {
+                    escaped = escaped.replace('\'', "&apos;");
+                }
+                ops.push((range, escaped));
+            } else {
+                let at = nv.range().start + opening(nv).len();
+                ops.push((at..at, format!(r#" {key}="{}""#, esc(value))));
+            }
+        };
+        if s.design.name != original.design.name {
+            attribute("name", &s.design.name);
+        }
+        if s.design.hidden != original.design.hidden {
+            ensure!(s.can_toggle_visibility(), "此对象不支持修改显示状态");
+            attribute("hidden", if s.design.hidden { "1" } else { "0" });
+        }
+    }
+    if original.footer != s.footer {
+        ops.push(s.footer_marker_edit(n)?);
+    }
+    text_edits(n, original, s, &mut ops)?;
     if let Some(ids) = &s.replica {
         for e in root.descendants().filter(Node::is_element) {
             if matches!(e.tag_name().name(), "cNvPr" | "stCxn" | "endCxn") {
@@ -360,6 +532,10 @@ pub(super) fn rewrite(
                     && let Some(value) = id.value().parse::<u32>().ok().and_then(|n| ids.get(&n))
                 {
                     ops.push((id.range_value(), value.to_string()));
+                } else if s.detached.is_some() && !tag(e, "cNvPr") {
+                    // Detach an endpoint outside the copied selection so a
+                    // same-numbered object on another page cannot capture it.
+                    ops.push((e.range(), String::new()));
                 }
             } else if tag(e, "creationId") && e.ancestors().any(|a| tag(a, "cNvPr")) {
                 ops.push((e.range(), String::new()));

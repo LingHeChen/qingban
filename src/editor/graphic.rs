@@ -574,6 +574,9 @@ pub(super) fn embedded(
             Target::Word(i, _) => {
                 v.index = i;
                 v.word_range = None;
+                v.word_selection = Default::default();
+                v.word_brush = None;
+                v.word_review = None;
             }
             Target::Sheet(..) => v.grid.reset(),
             _ => {}

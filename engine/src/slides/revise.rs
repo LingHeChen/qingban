@@ -65,55 +65,83 @@ impl Slide {
     /// Copy a selection in stacking order. Give group children independent
     /// IDs, keep internal connector references and don't inherit click effects.
     pub fn duplicate_objects(&mut self, indices: &[usize], offset: [f32; 2]) -> Result<Vec<usize>> {
+        let items = self.copyable_objects(indices.iter().copied().collect())?;
+        self.insert_copies(items, offset)
+    }
+    pub(super) fn copyable_objects(
+        &self,
+        indices: std::collections::BTreeSet<usize>,
+    ) -> Result<Vec<Shape>> {
+        let mut items = Vec::with_capacity(indices.len());
+        for i in indices {
+            let o = self.shapes.get(i).context("对象不存在")?;
+            ensure!(!o.design.locked && !o.design.hidden, "无法复制受保护的对象");
+            ensure!(o.footer.is_none(), "原生页脚不能直接复制，请使用页脚与页码");
+            items.push(o.clone());
+        }
+        Ok(items)
+    }
+    pub(super) fn insert_copies(
+        &mut self,
+        mut copies: Vec<Shape>,
+        offset: [f32; 2],
+    ) -> Result<Vec<usize>> {
         fn allocate(s: &Shape, next: &mut u32, map: &mut HashMap<u32, u32>) -> Result<()> {
             if s.shape_id() != 0 {
                 *next = next.checked_add(1).context("对象编号超出范围")?;
-                map.insert(s.shape_id(), *next);
+                ensure!(
+                    map.insert(s.shape_id(), *next).is_none(),
+                    "源对象编号重复，无法安全复制"
+                );
             }
-            if let Some(g) = &s.design.group {
+            if s.is_group()
+                && let Some(g) = &s.design.group
+            {
                 for item in &g.objects {
                     allocate(item, next, map)?;
                 }
             }
             Ok(())
         }
-        fn update(s: &mut Shape, map: &HashMap<u32, u32>) {
+        type Ids = Arc<HashMap<u32, u32>>;
+        fn update(s: &mut Shape, map: &Ids, rebased: &mut HashMap<*const HashMap<u32, u32>, Ids>) {
+            // A new group has no source XML of its own. Rebase the references
+            // of each independent source subtree, including previous copies.
+            if s.origin.is_some() || s.detached.is_some() {
+                s.replica = Some(match &s.replica {
+                    Some(prev) => rebased
+                        .entry(Arc::as_ptr(prev))
+                        .or_insert_with(|| {
+                            Arc::new(
+                                prev.iter()
+                                    .filter_map(|(&k, v)| Some((k, *map.get(v)?)))
+                                    .collect(),
+                            )
+                        })
+                        .clone(),
+                    None => map.clone(),
+                });
+            }
+            let is_group = s.is_group();
             let d = Arc::make_mut(&mut s.design);
             if let Some(id) = map.get(&d.id) {
                 d.id = *id;
             }
-            if let Some(g) = &mut d.group {
+            if is_group && let Some(g) = &mut d.group {
                 for item in &mut g.objects {
-                    update(item, map);
+                    update(item, map, rebased);
                 }
             }
         }
-        let indices = indices
-            .iter()
-            .copied()
-            .collect::<std::collections::BTreeSet<_>>();
         let mut map = HashMap::new();
         let mut max = self.max_source_id();
-        let mut copies = vec![];
-        for i in indices {
-            let o = self.shapes.get(i).context("对象不存在")?;
-            ensure!(!o.design.locked && !o.design.hidden, "无法复制受保护的对象");
+        for o in &copies {
             allocate(o, &mut max, &mut map)?;
-            copies.push(o.clone());
         }
         let map = Arc::new(map);
+        let mut rebased = HashMap::new();
         for s in &mut copies {
-            if s.origin.is_some() {
-                s.replica = Some(match &s.replica {
-                    Some(prev) => Arc::new(
-                        prev.iter()
-                            .filter_map(|(&k, v)| Some((k, *map.get(v)?)))
-                            .collect(),
-                    ),
-                    None => map.clone(),
-                });
-            }
-            update(s, &map);
+            update(s, &map, &mut rebased);
             let d = Arc::make_mut(&mut s.design);
             if !d.name.is_empty() {
                 d.name = format!("{} 副本 {}", d.name, d.id);
@@ -204,12 +232,20 @@ impl RichText {
             for p in &mut next.paragraphs {
                 if base.align != style.align {
                     p.align = style.align;
+                    p.justify = false;
                 }
                 if base.size != style.size {
                     p.font_size = style.size;
                 }
                 for run in &mut p.runs {
                     let s = &mut run.style;
+                    if base.font != style.font
+                        && let Some(face) = style.font
+                    {
+                        s.font = Some(face);
+                        run.latin = face.into();
+                        run.east_asian = face.into();
+                    }
                     if base.bold != style.bold {
                         s.bold = style.bold;
                     }
@@ -235,17 +271,146 @@ impl RichText {
     }
 }
 impl Shape {
+    /// Visit visible, slide-owned text in native groups. Display lists of
+    /// charts, tables and SmartArt have their own editing paths.
+    pub fn visit_text<'a>(&'a self, mut visitor: impl FnMut(&[usize], &'a Shape) -> bool) -> bool {
+        fn walk<'a>(
+            item: &'a Shape,
+            path: &mut Vec<usize>,
+            visitor: &mut impl FnMut(&[usize], &'a Shape) -> bool,
+        ) -> bool {
+            if item.design.hidden {
+                return true;
+            }
+            if item.is_group()
+                && let Some(group) = &item.design.group
+            {
+                for (index, child) in group.objects.iter().enumerate() {
+                    path.push(index);
+                    let more = walk(child, path, visitor);
+                    path.pop();
+                    if !more {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            item.text.is_empty() || visitor(path, item)
+        }
+        walk(self, &mut Vec::new(), &mut visitor)
+    }
+
+    /// Replace a Unicode scalar range without flattening fields, run styling
+    /// or hyperlinks. Process multiple matches in descending character order.
+    pub fn replace_text_span(&mut self, start: usize, end: usize, text: &str) -> Result<()> {
+        ensure!(
+            self.editable && !self.design.locked && !self.design.hidden && !self.is_group(),
+            "该对象不支持修改文字"
+        );
+        ensure!(
+            start <= end && !text.chars().any(|c| c.is_control() && c != '\t'),
+            "替换内容不支持换行或控制字符"
+        );
+        let mut chars = self
+            .text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(self.text.len()));
+        let left = chars.nth(start).context("替换起点超出文本范围")?;
+        let right = if end == start {
+            left
+        } else {
+            chars.nth(end - start - 1).context("替换终点超出文本范围")?
+        };
+        let before = &self.text[left..right];
+        ensure!(!before.contains(['\n', '\r']), "不支持跨段落替换");
+        if before == text {
+            return Ok(());
+        }
+        let mut revised = self
+            .design
+            .text
+            .as_ref()
+            .map(|source| {
+                source
+                    .revised(&self.text, self.style)
+                    .context("原文格式已变化，请重新选择")
+            })
+            .transpose()?;
+        if let Some(rich) = &mut revised {
+            let mut matched = false;
+            for r in rich.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+                if r.range.end <= left
+                    && (right != left || left != self.text.len() || r.range.end != left)
+                {
+                    continue;
+                }
+                if r.range.start >= right && (right != left || matched || r.range.start > left) {
+                    r.range = r.range.start - (right - left) + text.len()
+                        ..r.range.end - (right - left) + text.len();
+                } else {
+                    ensure!(r.field.is_none(), "替换范围含动态字段");
+                    let new_start = if matched {
+                        left + text.len()
+                    } else {
+                        r.range.start.min(left)
+                    };
+                    r.range = new_start..left + text.len() + r.range.end.saturating_sub(right);
+                    matched = true;
+                }
+            }
+            ensure!(matched, "此处没有可安全编辑的文字");
+            rich.original.replace_range(left..right, text);
+        }
+        self.text.replace_range(left..right, text);
+        self.protect_edited_footer();
+        if revised.is_some() {
+            Arc::make_mut(&mut self.design).text = revised;
+        }
+        Ok(())
+    }
+    pub fn replace_member_text_span(
+        &mut self,
+        path: &[usize],
+        start: usize,
+        end: usize,
+        text: &str,
+    ) -> Result<()> {
+        let mut item = self;
+        for &index in path {
+            ensure!(
+                item.is_group() && !item.design.locked && !item.design.hidden,
+                "无法编辑此组合"
+            );
+            item = Arc::make_mut(&mut item.design)
+                .group
+                .as_mut()
+                .and_then(|g| g.objects.get_mut(index))
+                .context("组内对象不存在")?;
+        }
+        item.replace_text_span(start, end, text)
+    }
+
     /// Recompute the rich-text run map once per edit, never per paint tick.
     pub fn sync_text(&mut self) {
         if self.rich_text().is_some() {
             return;
         }
-        if let Some(text) = self
+        if self
             .design
             .text
             .as_ref()
-            .and_then(|t| t.revised(&self.text, self.style))
+            .is_some_and(|src| src.original != self.text)
         {
+            self.protect_edited_footer();
+        }
+        if let Some(source) = &self.design.text {
+            let mut text = source
+                .revised(&self.text, self.style)
+                .unwrap_or_else(|| self.rebuilt_text());
+            if let Some(list) = self.list_override {
+                list.apply(&mut text);
+            }
             Arc::make_mut(&mut self.design).text = Some(text);
         }
     }
@@ -258,14 +423,31 @@ impl Deck {
         for i in range.start..range.end.min(self.slides.len()) {
             let number = (self.first_number + i).to_string();
             let page = &mut self.slides[i];
+            for item in &mut page.shapes {
+                if item.footer.is_some_and(|stamp| stamp.omit_first)
+                    && item.design.hidden != (i == 0)
+                {
+                    Arc::make_mut(&mut item.design).hidden = i == 0;
+                }
+            }
             renumber(&mut page.shapes, &number);
             if page.scene.underlay.iter().any(has_number) {
                 renumber(&mut Arc::make_mut(&mut page.scene).underlay, &number);
             }
+            if page
+                .scene
+                .suppressed_underlay
+                .iter()
+                .flatten()
+                .any(has_number)
+                && let Some(hidden) = &mut Arc::make_mut(&mut page.scene).suppressed_underlay
+            {
+                renumber(hidden, &number);
+            }
         }
     }
 }
-fn has_number(o: &Shape) -> bool {
+pub(super) fn has_number(o: &Shape) -> bool {
     o.rich_text().is_some_and(|t| {
         t.paragraphs
             .iter()

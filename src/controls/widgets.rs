@@ -95,7 +95,6 @@ impl Label {
         self.wrap = Some(true);
         self
     }
-    #[cfg(feature = "mcp")]
     pub fn truncate(mut self) -> Self {
         self.wrap = Some(false);
         self

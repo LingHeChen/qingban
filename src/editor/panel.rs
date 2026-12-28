@@ -7,20 +7,56 @@ use super::*;
 pub(super) const IMAGES: &str = "jpg,jpeg,png,webp,gif,bmp";
 type Apply = Box<dyn FnOnce(&mut App, &CanvasContext) -> Result<()>>;
 pub(crate) struct Completion(Apply);
-pub(crate) struct Panel(Box<dyn FnOnce() -> Completion>);
+pub(crate) struct Panel(Request);
+type FolderAction = Box<dyn FnOnce(&mut App, &CanvasContext, PathBuf) -> Result<()>>;
+enum Request {
+    Native(Box<dyn FnOnce() -> Completion>),
+    Folder(FolderAction),
+}
 
 impl Panel {
+    #[cfg(test)]
+    pub(super) fn select_folder(self, path: PathBuf) -> Completion {
+        let Request::Folder(apply) = self.0 else {
+            panic!("expected a directory request")
+        };
+        Completion(Box::new(move |app, ctx| apply(app, ctx, path)))
+    }
+
     fn new<T: 'static>(
         run: impl FnOnce() -> T + 'static,
         apply: impl FnOnce(&mut App, &CanvasContext, T) -> Result<()> + 'static,
     ) -> Self {
-        Self(Box::new(move || {
+        Self(Request::Native(Box::new(move || {
             let result = run();
             Completion(Box::new(move |app, ctx| apply(app, ctx, result)))
-        }))
+        })))
     }
-    pub(crate) fn show(self) -> Completion {
-        (self.0)()
+    pub(crate) async fn show_async(self, cx: &gpui::AsyncApp) -> Completion {
+        match self.0 {
+            Request::Native(run) => run(),
+            Request::Folder(apply) => {
+                let result: Result<Option<PathBuf>> = async {
+                    let answer = cx.update(|app| {
+                        app.prompt_for_paths(gpui::PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: Some("选择输出目录".into()),
+                        })
+                    })?;
+                    Ok(answer
+                        .await
+                        .context("目录选择已中断")??
+                        .and_then(|mut paths| paths.pop()))
+                }
+                .await;
+                Completion(Box::new(move |app, ctx| match result? {
+                    Some(path) => apply(app, ctx, path),
+                    None => Ok(()),
+                }))
+            }
+        }
     }
 }
 impl App {
@@ -60,6 +96,12 @@ impl App {
                 }
             },
         ));
+    }
+    pub(super) fn choose_folder(
+        &mut self,
+        apply: impl FnOnce(&mut App, &CanvasContext, PathBuf) -> Result<()> + 'static,
+    ) {
+        self.panel = Some(Panel(Request::Folder(Box::new(apply))));
     }
     pub(super) fn destination(
         &mut self,
@@ -101,17 +143,22 @@ impl App {
     }
 }
 
+type ApplyAttachment = Box<dyn FnOnce(&mut Body, &mut View, Vec<PathBuf>)>;
+
 pub(super) struct Attachment {
     ext: &'static str,
-    apply: fn(&mut Body, &mut View, Vec<PathBuf>),
+    apply: ApplyAttachment,
 }
 impl View {
     pub(super) fn pick(
         &mut self,
         ext: &'static str,
-        apply: fn(&mut Body, &mut Self, Vec<PathBuf>),
+        apply: impl FnOnce(&mut Body, &mut Self, Vec<PathBuf>) + 'static,
     ) {
-        self.attachment = Some(Attachment { ext, apply });
+        self.attachment = Some(Attachment {
+            ext,
+            apply: Box::new(apply),
+        });
     }
 }
 
@@ -137,7 +184,10 @@ mod tests {
         let queued = app.take_panel().unwrap();
         assert!(app.take_panel().is_none() && app.panel_active() && !app.can_close());
         assert_eq!(count.get(), 0);
-        let done = queued.show();
+        let Request::Native(run) = queued.0 else {
+            panic!("unexpected directory request")
+        };
+        let done = run();
         assert_eq!(count.get(), 1);
         assert!(app.tabs.is_empty());
         app.complete_panel(&ctx, done);

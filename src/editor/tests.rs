@@ -1,10 +1,15 @@
 mod clean;
 mod comparison;
+mod conditional;
 mod desktop;
 mod graphics;
+mod grid_layout;
+mod grid_paste;
+mod office_workflow;
 mod pdf_content;
 mod presentation;
 mod runtime_bench;
+mod trackpad;
 mod word_forms;
 use super::*;
 use qingban::office::{sheet::Sheet, slides::Deck, word::Word};
@@ -14,6 +19,8 @@ struct Harness {
     app: App,
     size: Delta,
     copied: Option<String>,
+    copied_png: Option<Vec<u8>>,
+    copy_marker: Option<String>,
     opened_url: Option<String>,
     paste_requested: bool,
     cut_requested: bool,
@@ -27,6 +34,8 @@ impl Harness {
             app,
             size: vec2(1160., 774.),
             copied: None,
+            copied_png: None,
+            copy_marker: None,
             opened_url: None,
             paste_requested: false,
             cut_requested: false,
@@ -56,7 +65,21 @@ impl Harness {
         let output = self.ctx.run(raw, |ctx| self.app.draw(ctx));
         for cmd in output.commands {
             match cmd {
-                HostCommand::CopyText(s) => self.copied = Some(s),
+                HostCommand::CopyPng(png) => {
+                    self.copied_png = Some(png);
+                    self.copied = None;
+                    self.copy_marker = None;
+                }
+                HostCommand::CopyText(s) => {
+                    self.copied_png = None;
+                    self.copied = Some(s);
+                    self.copy_marker = None;
+                }
+                HostCommand::CopyLocal(s, marker) => {
+                    self.copied_png = None;
+                    self.copied = Some(s);
+                    self.copy_marker = Some(marker);
+                }
                 HostCommand::OpenLink(link) => self.opened_url = Some(link),
                 HostCommand::RequestPaste => self.paste_requested = true,
                 HostCommand::RequestCut => self.cut_requested = true,
@@ -167,6 +190,85 @@ fn new_word_typing_enter_and_undo() {
     assert!(matches!(t.app.prompt, Some(Prompt::Close(0, true))));
 }
 #[test]
+fn visible_totals_deduplicate_ranges_copy_and_cancel_on_selection_change() {
+    let mut h = Harness::new();
+    h.size = vec2(830., 555.);
+    h.activate("new.xlsx");
+    h.frame(vec![Event::Paste("1\t=A1*2\n3\t4".into())]);
+    let i = h.app.current.unwrap();
+    h.app.tabs[i]
+        .view
+        .grid
+        .select_addresses("A1:B1,B1:B2")
+        .unwrap();
+    h.idle();
+    h.activate("metric.sum");
+    assert_eq!(h.copied.as_deref(), Some("7"));
+    h.activate("metric.count");
+    assert_eq!(h.copied.as_deref(), Some("3"));
+    let (_, root) = h.shell();
+    let average = root.find("metric.average").unwrap();
+    assert_eq!(average.label(), "平均  ≈2.33");
+    assert!(average.tip.contains("2.3333333333"));
+    h.activate("metric.average");
+    assert_eq!(h.copied.as_deref(), Some("2.3333333333"));
+    h.app.tabs[i]
+        .view
+        .grid
+        .select_addresses("A1:B12000")
+        .unwrap();
+    h.idle();
+    h.activate("metric.measure");
+    h.wait_for(|tab| {
+        tab.view
+            .grid
+            .metrics()
+            .iter()
+            .any(|(key, _, value)| *key == "sum" && value == "10")
+    });
+    h.activate("metric.average");
+    assert_eq!(h.copied.as_deref(), Some("2.5"));
+    h.app.tabs[i]
+        .view
+        .grid
+        .select_addresses("A1:B50000")
+        .unwrap();
+    h.idle();
+    h.activate("metric.measure");
+    h.app.tabs[i].view.grid.select_addresses("A1").unwrap();
+    h.idle();
+    assert!(h.tab().view.grid.metrics().is_empty());
+}
+#[test]
+fn number_format_toolbar_and_context_preserve_values() {
+    use qingban::office::sheet::NumberStyle;
+    let mut h = Harness::new();
+    h.activate("new.xlsx");
+    h.frame(vec![Event::Paste("12345.6789\t=A1*2".into())]);
+    let i = h.app.current.unwrap();
+    h.app.tabs[i].view.grid.select_addresses("A1:B1").unwrap();
+    h.idle();
+    let (_, root) = h.shell();
+    assert_eq!(
+        root.find("metric.sum").unwrap().label(),
+        "合计  37,037.0367"
+    );
+    h.click_label("数字格式");
+    h.click_label("金额");
+    assert_eq!(
+        h.sheet().style((0, 1)).number_style(),
+        NumberStyle::Currency
+    );
+    h.right("¥12,345.68");
+    h.click_label("数字格式");
+    h.click_label("增加小数位");
+    assert_eq!(h.sheet().style((0, 0)).decimal_places(), Some(3));
+    assert_eq!(h.sheet().input((0, 0)), "12345.6789");
+    assert_eq!(h.sheet().input((0, 1)), "=A1*2");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.sheet().style((0, 0)).decimal_places(), Some(2));
+}
+#[test]
 fn sheet_borders_toolbar_context_and_undo() {
     use qingban::office::sheet::{Border, BorderStyle, Borders};
     let mut h = Harness::new();
@@ -220,6 +322,67 @@ fn sheet_borders_toolbar_context_and_undo() {
     assert!(h.sheet().style((0, 1)).borders.left.is_none());
     assert!(h.sheet().style((1, 0)).borders.top.is_none());
     assert_eq!(h.sheet().style((1, 0)).borders.right, thin);
+}
+#[test]
+fn grid_local_copy_keeps_formulas_while_plain_paste_stays_plain() {
+    let mut h = Harness::new();
+    h.activate("new.xlsx");
+    h.frame(vec![Event::Paste("10\t=A1*2\n3\t".into())]);
+    h.app.tabs[0].view.grid.select((0, 1));
+    h.key(Key::B, Modifiers::COMMAND);
+    assert!(h.sheet().style((0, 1)).bold);
+    h.frame(vec![Event::Copy]);
+    assert_eq!(h.copied.as_deref(), Some("20"));
+    let paste = |h: &mut Harness, values_only| {
+        h.frame(vec![Event::PasteWithOptions {
+            text: h.copied.clone().unwrap(),
+            marker: h.copy_marker.clone(),
+            values_only,
+        }])
+    };
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    paste(&mut h, false);
+    assert_eq!(h.sheet().input((1, 1)), "=A2*2");
+    assert_eq!(
+        qingban::office::formula::Calc::new(h.sheet()).display((1, 1)),
+        "6"
+    );
+    assert!(h.sheet().style((1, 1)).bold);
+    h.key(Key::ArrowRight, Modifiers::NONE);
+    paste(&mut h, true);
+    assert_eq!(h.sheet().input((1, 2)), "20");
+    assert!(!h.sheet().style((1, 2)).bold);
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    h.frame(vec![Event::Paste("20".into())]);
+    assert!(!h.sheet().is_formula((2, 2)));
+    h.app.tabs[0].view.grid.select((0, 1));
+    h.frame(vec![Event::Cut]);
+    assert_eq!(h.sheet().input((0, 1)), "=A1*2");
+    h.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(h.sheet().input((0, 1)), "=A1*2");
+    h.frame(vec![Event::Cut]);
+    h.key(Key::ArrowRight, Modifiers::NONE);
+    paste(&mut h, false);
+    h.wait_for(|t| !t.view.grid.preparing());
+    assert_eq!(h.sheet().input((0, 1)), "");
+    assert_eq!(h.sheet().input((0, 2)), "=A1*2");
+    assert!(h.sheet().style((0, 2)).bold);
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.sheet().input((0, 1)), "=A1*2");
+    assert_eq!(h.sheet().input((0, 2)), "");
+    h.app.tabs[0].view.grid.select_addresses("A1:B1").unwrap();
+    h.frame(vec![Event::Cut]);
+    h.app.tabs[0].view.grid.select((3, 0));
+    paste(&mut h, false);
+    h.wait_for(|t| !t.view.grid.preparing());
+    assert_eq!(h.sheet().input((3, 1)), "=A4*2");
+    assert_eq!(
+        qingban::office::formula::Calc::new(h.sheet()).display((3, 1)),
+        "20"
+    );
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.sheet().input((0, 1)), "=A1*2");
+    assert_eq!(h.sheet().input((3, 0)), "");
 }
 #[test]
 fn grid_edit_and_paste() {
@@ -589,9 +752,39 @@ fn external_change_prevents_overwrite() {
         Some(path.clone()),
         Body::open(&path).unwrap(),
     );
-    t.app.tabs[0].modified = Some(SystemTime::UNIX_EPOCH);
+    let tab = &mut t.app.tabs[0];
+    let Body::Word(doc) = &mut tab.body else {
+        unreachable!()
+    };
+    doc.lines[0].text = "本地编辑".into();
+    tab.view.edit();
+    tab.record();
+    assert!(tab.dirty());
+    let alias = temp.path().join("同一文件.docx");
+    std::fs::hard_link(&path, &alias).unwrap();
     std::fs::write(&path, b"external").unwrap();
+    // Make the modification deterministic on coarse timestamp filesystems.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .unwrap();
     assert!(t.app.save(0, false, None).is_err());
+    for target in [&path, &alias] {
+        assert!(t.app.save_to(0, target.clone(), true, Some(false)).is_err());
+        assert_eq!(std::fs::read(target).unwrap(), b"external");
+        assert!(t.tab().dirty());
+        assert_eq!(t.tab().path.as_ref(), Some(&path));
+    }
+    let copy = temp.path().join("新副本.docx");
+    assert!(t.app.save_to(0, copy.clone(), true, None).unwrap());
+    assert!(!t.tab().dirty());
+    assert_eq!(t.tab().path.as_ref(), Some(&copy));
+    let Body::Word(saved) = Body::open(&copy).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(saved.lines[0].text, "本地编辑");
     assert_eq!(std::fs::read(&path).unwrap(), b"external");
 }
 #[test]
@@ -1149,6 +1342,50 @@ impl Harness {
 }
 
 #[test]
+fn csv_formula_warning_requires_a_decision_before_writing() -> Result<()> {
+    let mut h = Harness::new();
+    h.run(Command::New(Kind::Sheet));
+    let Body::Sheet(book) = &mut h.app.tabs[0].body else {
+        unreachable!()
+    };
+    book.sheets[0].set((0, 0), "=1/0".into());
+    book.sheets[0].set((1, 0), "5".into());
+    let book = book.clone();
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("已存在.csv");
+    std::fs::write(&path, b"unchanged")?;
+    let (_, selected) = book.stage_csv_report(0, &path, Some(&[1]))?;
+    assert!(!selected.needs_review());
+    h.app.tabs[0].view.grid.select((1, 0));
+    for confirm in [false, true] {
+        h.app
+            .io
+            .export_csv(0, path.clone(), book.clone(), 0, None)?;
+        let start = Instant::now();
+        while h.painted("仍然导出 CSV", Rect::EVERYTHING).is_none() {
+            h.idle();
+            assert!(start.elapsed() < Duration::from_secs(8));
+        }
+        h.idle();
+        assert_eq!(std::fs::read(&path)?, b"unchanged");
+        h.click_label(if confirm {
+            "仍然导出 CSV"
+        } else {
+            "返回核对"
+        });
+        h.idle();
+        assert!(!h.app.io.saving());
+        if confirm {
+            assert!(std::fs::read_to_string(&path)?.contains("#DIV/0!"));
+        } else {
+            assert_eq!(std::fs::read(&path)?, b"unchanged");
+            assert_eq!(h.tab().view.grid.at, (0, 0));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn markdown_preview_split_and_save() {
     let mut h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
@@ -1400,8 +1637,9 @@ fn context_grid_selection_copy_cut_paste() {
     assert_eq!(h.tab().view.grid.region(), ((3, 0), (3, 0)));
     h.click_label("剪切");
     assert_eq!(h.copied.as_deref(), Some("000003"));
-    assert_eq!(h.sheet().input((3, 0)), "");
-    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.sheet().input((3, 0)), "000003");
+    assert!(!h.tab().dirty());
+    h.key(Key::Escape, Modifiers::NONE);
     assert_eq!(h.sheet().input((3, 0)), "000003");
     h.right("000004");
     h.click_label("粘贴");

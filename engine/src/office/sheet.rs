@@ -1,18 +1,25 @@
-use super::formula::{Calc, CalcError, Scalar};
+use super::formula::{Calc, CalcError, Scalar, file_formula, input_formula};
 use super::*;
 use crate::Align;
 use std::{borrow::Cow, collections::BTreeSet};
 #[cfg(feature = "engine")]
 mod analysis;
 mod borders;
+mod clipboard;
+mod conditional;
 pub use borders::{Border, BorderLines, BorderPlacement, BorderStyle, Borders};
+pub use clipboard::{CellBlock, FillMode, Paste, PasteOptions, StyleBrush};
+pub use conditional::{Accent, Comparison, Condition, ConditionalOutput, ConditionalStats};
 mod csv;
 mod dimensions;
+mod dimensions_edit;
+mod fonts;
 pub use dimensions::Vertical;
 mod drawings;
 pub use drawings::SheetDrawing;
 pub(super) use drawings::import_charts;
 mod number_format;
+pub use number_format::NumberStyle;
 mod structure;
 #[path = "../extension/xlsx_rows.rs"]
 mod xlsx_rows;
@@ -21,12 +28,29 @@ pub mod query;
 use number_format::NumberFormat;
 mod lazy;
 mod member;
+mod merge;
+pub use merge::Merge;
 mod paged;
+mod pivot_link;
+pub use pivot_link::PivotLink;
 mod plain;
 mod printing;
+mod recovery;
+pub use recovery::RecoveryBase;
 mod scan;
 mod search;
+pub use search::{CellSearch, SearchIn};
 mod strings;
+mod tabs;
+pub use tabs::SheetAction;
+mod validation;
+pub use validation::{Validation, ValidationKind};
+mod view;
+type WriteStyles<'a> = (
+    &'a BTreeMap<Coord, usize>,
+    conditional::Palette,
+    Option<bool>,
+);
 use lazy::{Backing, Deferred, Layout};
 pub use lazy::{LoadProgress, LoadStats};
 use paged::Paged;
@@ -40,6 +64,18 @@ const EMPTY: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/sprea
 pub type Coord = (usize, usize);
 pub const ROWS: usize = 1_048_576;
 pub const COLS: usize = 16_384;
+
+// TEXT applies its own rounding and decorations but shares the on-sheet
+// decimal formatting and grouping rules without building a temporary sheet.
+pub(super) fn format_number(n: f64, places: usize, grouped: bool) -> Option<String> {
+    NumberFormat::Fixed {
+        places,
+        grouped,
+        percent: false,
+    }
+    .render(n, false)
+}
+
 pub(super) fn read_tsv(
     text: &str,
     mut push: impl FnMut(usize, usize, String) -> Result<()>,
@@ -98,6 +134,9 @@ pub fn parse_address(s: &str) -> Option<Coord> {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Format {
+    pub font: Option<&'static str>,
+    pub italic: bool,
+    pub underline: bool,
     pub bold: bool,
     pub color: u32,
     pub fill: Option<u32>,
@@ -112,6 +151,9 @@ pub struct Format {
 impl Default for Format {
     fn default() -> Self {
         Self {
+            font: None,
+            italic: false,
+            underline: false,
             bold: false,
             color: 0x253039,
             fill: None,
@@ -129,6 +171,7 @@ impl Default for Format {
 struct Cell {
     input: String,
     cache: Option<String>,
+    numeric_cache: bool,
     style: usize,
     literal: bool,
     protected: bool,
@@ -141,11 +184,23 @@ pub struct Sheet {
     csv: Option<Arc<csv::Csv>>,
     csv_encoding: crate::text_file::Encoding,
     rebuild_cache: bool,
-    edits: BTreeMap<Coord, String>,
-    formats: BTreeMap<Coord, Format>,
-    date1904: bool,
+    // Readers, history and background projections see immutable snapshots.
+    // Editing one sheet need not copy the others' value or style overlays.
+    edits: Arc<BTreeMap<Coord, String>>,
+    // Base XF and visual overrides. An in-workbook paste can reuse the exact
+    // source style, including custom number formats and themed fonts.
+    formats: Arc<BTreeMap<Coord, (usize, Format)>>,
+    pub(crate) date1904: bool,
     resized: BTreeMap<usize, f32>,
+    sizing: Arc<dimensions_edit::Sizing>,
+    merged: Option<Arc<dimensions::Merges>>,
+    validations: Option<Arc<validation::Rules>>,
+    conditional: Option<Arc<conditional::Rules>>,
+    pivot: Option<Arc<PivotLink>>,
+    pivot_dirty: bool,
+    view: view::Changes,
     pub hidden: bool,
+    very_hidden: bool,
     pub(crate) print_area: Option<(Coord, Coord)>,
     pub(crate) print_titles: Option<(usize, usize)>,
 }
@@ -156,8 +211,22 @@ pub struct Book {
     pub active: usize,
 }
 impl Sheet {
+    pub(crate) fn values_changed(&self) -> bool {
+        self.rebuild_cache || !self.edits.is_empty()
+    }
     pub fn edit_count(&self) -> usize {
-        self.edits.len() + self.formats.len() + self.resized.len() + usize::from(self.rebuild_cache)
+        self.worksheet_edits() + usize::from(self.pivot_dirty)
+    }
+    fn worksheet_edits(&self) -> usize {
+        self.edits.len()
+            + self.formats.len()
+            + self.resized.len()
+            + self.view.len()
+            + self.sizing.len()
+            + usize::from(self.merged.is_some())
+            + usize::from(self.validations.is_some())
+            + usize::from(self.conditional.is_some())
+            + usize::from(self.rebuild_cache)
     }
     pub fn column_width(&self, col: usize) -> f32 {
         let data = self.data();
@@ -248,12 +317,6 @@ impl Sheet {
     pub fn is_formula(&self, at: Coord) -> bool {
         !self.is_csv() && self.input(at).starts_with('=') && !self.is_literal(at)
     }
-    pub fn show_grid_lines(&self) -> bool {
-        !self.data().hide_grid
-    }
-    pub fn frozen_header(&self) -> bool {
-        self.data().frozen_header
-    }
     pub fn column_span(&self, at: Coord) -> (usize, usize) {
         let _ = self.finish_index(&AtomicBool::new(false));
         self.visible_span(at)
@@ -268,15 +331,39 @@ impl Sheet {
             || self.base_cell(at, |c| c.protected).unwrap_or(false)
     }
     pub fn set(&mut self, at: Coord, s: String) -> bool {
-        if at.0 >= ROWS || at.1 >= COLS || self.readonly() || self.locked(at) || self.input(at) == s
+        if at.0 >= ROWS || at.1 >= COLS || self.input(at) == s {
+            return false;
+        }
+        if !self.is_csv() && (self.readonly() || self.validate_input(at, &s).is_err()) {
+            return false;
+        }
+        self.set_checked(at, s)
+    }
+    fn set_checked(&mut self, at: Coord, s: String) -> bool {
+        if !self.is_csv()
+            && (s.starts_with('=') || numeric(&s))
+            && self.style(at).num == NumberFormat::Text
         {
+            return self.set_input(at, format!("'{s}"));
+        }
+        self.set_input(at, s)
+    }
+    // A clipboard input may have the exact text of a stored inline string
+    // but be a number or formula. Compare its type as well as its spelling.
+    fn set_input(&mut self, at: Coord, s: String) -> bool {
+        if at.0 >= ROWS || at.1 >= COLS || self.readonly() || self.locked(at) {
+            return false;
+        }
+        let typed = !self.is_csv() && (numeric(&s) || s.starts_with('=') && s.len() > 1);
+        if self.input(at) == s && !(typed && self.is_literal(at)) {
             return false;
         }
         self.layer.invalidate();
-        if self.original(at) == s {
-            self.edits.remove(&at);
+        if self.original(at) == s && !(typed && self.base_cell(at, |c| c.literal).unwrap_or(false))
+        {
+            Arc::make_mut(&mut self.edits).remove(&at);
         } else {
-            self.edits.insert(at, s);
+            Arc::make_mut(&mut self.edits).insert(at, s);
         }
         true
     }
@@ -286,7 +373,7 @@ impl Sheet {
     pub fn style(&self, at: Coord) -> Format {
         self.formats
             .get(&at)
-            .copied()
+            .map(|&(_, fmt)| fmt)
             .or_else(|| self.base.formats.get(self.style_id(at)).copied())
             .unwrap_or_default()
     }
@@ -304,17 +391,19 @@ impl Sheet {
         true
     }
     fn store_style(&mut self, at: Coord, fmt: Format) {
-        if self
-            .base
+        let base = self
             .formats
-            .get(self.style_id(at))
-            .copied()
-            .unwrap_or_default()
-            == fmt
+            .get(&at)
+            .map_or_else(|| self.style_id(at), |s| s.0);
+        self.store_style_from(at, base, fmt)
+    }
+    fn store_style_from(&mut self, at: Coord, base: usize, fmt: Format) {
+        if base == self.style_id(at)
+            && self.base.formats.get(base).copied().unwrap_or_default() == fmt
         {
-            self.formats.remove(&at);
+            Arc::make_mut(&mut self.formats).remove(&at);
         } else {
-            self.formats.insert(at, fmt);
+            Arc::make_mut(&mut self.formats).insert(at, (base, fmt));
         }
     }
     pub fn extent(&self) -> Coord {
@@ -346,31 +435,95 @@ impl Sheet {
         self.paste_mapped(at, text, None)
     }
     pub fn paste_mapped(&mut self, at: Coord, text: &str, rows: Option<&[usize]>) -> Result<bool> {
+        self.paste_text(at, text, rows, false)
+    }
+    pub fn paste_text(
+        &mut self,
+        at: Coord,
+        text: &str,
+        rows: Option<&[usize]>,
+        values_only: bool,
+    ) -> Result<bool> {
+        let kind = if values_only {
+            Paste::Values
+        } else {
+            Paste::All
+        };
+        self.paste_text_special(at, text, rows, kind.into())
+            .map(|(changed, _)| changed)
+    }
+    pub fn paste_text_special(
+        &mut self,
+        at: Coord,
+        text: &str,
+        rows: Option<&[usize]>,
+        options: PasteOptions,
+    ) -> Result<(bool, Coord)> {
+        ensure!(
+            matches!(options.kind, Paste::All | Paste::Values),
+            "纯文本剪贴板不含单元格格式或公式信息"
+        );
         ensure!(!self.readonly(), "工作表不可编辑");
+        ensure!(at.0 < ROWS && at.1 < COLS, "粘贴起点越界");
         let mut buffer = Vec::new();
+        let mut count = 0;
+        let mut end = at;
+        let mut mapped_rows: Vec<usize> = Vec::new();
+        let mut mapped_cols: Vec<usize> = Vec::new();
+        let mut validation = validation::Batch::default();
         let push = |i: usize, j: usize, s: String| -> Result<()> {
+            count += 1;
+            ensure!(count <= 100_000, "粘贴区域过大，请分批粘贴");
+            let (i, j) = options.shape((i, j));
             let row = if let Some(rows) = rows {
                 *rows
                     .get(at.0 + i)
                     .context("粘贴内容超过筛选结果，请先恢复原表")?
             } else {
-                at.0 + i
+                while mapped_rows.len() <= i {
+                    let next = mapped_rows.last().map_or(at.0, |r| r + 1);
+                    mapped_rows.push(
+                        self.visible_row(next, false)
+                            .context("粘贴内容超出最后一行")?,
+                    );
+                }
+                mapped_rows[i]
             };
-            let pos = (row, at.1 + j);
+            while mapped_cols.len() <= j {
+                let next = mapped_cols.last().map_or(at.1, |c| c + 1);
+                mapped_cols.push(
+                    self.visible_column(next, false)
+                        .context("粘贴内容超出最后一列")?,
+                );
+            }
+            let pos = (row, mapped_cols[j]);
+            end.0 = end.0.max(if rows.is_some() { at.0 + i } else { row });
+            end.1 = end.1.max(pos.1);
+            ensure!(pos.0 < ROWS && pos.1 < COLS, "粘贴区域过大");
+            if options.skip_blanks && s.is_empty() {
+                return Ok(());
+            }
             ensure!(
-                pos.0 < ROWS && pos.1 < COLS && buffer.len() < 100_000,
-                "粘贴区域过大"
+                !self.row_hidden(row) && !self.locked(pos) && self.merged_bounds(pos) == (pos, pos),
+                "区域包含隐藏、合并或受保护的单元格"
             );
-            ensure!(!self.locked(pos), "区域包含受保护的单元格");
+            let s = if options.kind == Paste::Values && !self.is_csv() && s.starts_with(['=', '\''])
+            {
+                format!("'{s}")
+            } else {
+                s
+            };
+            self.validate_paste(pos, &s, &mut validation)?;
             buffer.push((pos, s));
             Ok(())
         };
         read_tsv(text, push)?;
+        ensure!(self.load_error().is_none(), "粘贴目标读取失败，已取消粘贴");
         let mut changed = false;
         for (p, s) in buffer {
-            changed |= self.set(p, s)
+            changed |= self.set_checked(p, s)
         }
-        Ok(changed)
+        Ok((changed, end))
     }
     pub fn tsv(&self, lo: Coord, hi: Coord) -> String {
         Self::selection_text(Calc::new(self), lo, hi, |at| at)
@@ -405,7 +558,13 @@ impl Sheet {
     fn column_edit(&self, root: Node, data: Node) -> Result<(Range<usize>, String)> {
         let old = child(root, "cols");
         let mut parts = BTreeMap::new();
-        let mut remaining = self.resized.clone();
+        let changed: BTreeSet<_> = self
+            .resized
+            .keys()
+            .chain(self.sizing.columns.keys())
+            .copied()
+            .collect();
+        let mut remaining = changed.clone();
         let digit = self.base.pending.as_ref().map_or(7., |s| s.digit);
         let units = |width: f32| format!("{:.8}", (width / digit * 256.).floor() / 256.);
         if let Some(cols) = old {
@@ -415,44 +574,48 @@ impl Sheet {
                 let hi = index("max").context("无效的列号")?;
                 ensure!(lo <= hi && hi < COLS, "无效的列范围");
                 let mut from = lo;
-                let part = |from: usize, to: usize, width: Option<f32>| {
+                let part = |from: usize, to: usize, changed: bool| {
                     let mut values = vec![
                         ("min", (from + 1).to_string()),
                         ("max", (to + 1).to_string()),
                     ];
-                    if let Some(width) = width {
+                    if changed && let Some(&width) = self.resized.get(&from) {
                         values.extend([
                             ("width", units(width)),
                             ("customWidth", "1".into()),
                             ("bestFit", "0".into()),
                         ]);
                     }
+                    if changed && let Some(&hidden) = self.sizing.columns.get(&from) {
+                        values.push(("hidden", u8::from(hidden).to_string()));
+                    }
                     format!("{}/>", replace_attrs(col, &values))
                 };
-                for (&i, &width) in self.resized.range(lo..=hi) {
+                for &i in changed.range(lo..=hi) {
                     if i > from {
-                        parts.insert(from, part(from, i - 1, None));
+                        parts.insert(from, part(from, i - 1, false));
                     }
-                    parts.insert(i, part(i, i, Some(width)));
+                    parts.insert(i, part(i, i, true));
                     remaining.remove(&i);
                     from = i + 1;
                 }
                 if from == lo {
                     parts.insert(lo, raw(col).to_owned());
                 } else if from <= hi {
-                    parts.insert(from, part(from, hi, None));
+                    parts.insert(from, part(from, hi, false));
                 }
             }
         }
-        for (i, w) in remaining {
+        for i in remaining {
             let n = i + 1;
-            parts.insert(
-                i,
-                format!(
-                    r#"<col min="{n}" max="{n}" width="{}" customWidth="1"/>"#,
-                    units(w)
-                ),
-            );
+            let mut col = format!(r#"<col min="{n}" max="{n}""#);
+            if let Some(&w) = self.resized.get(&i) {
+                col.push_str(&format!(r#" width="{}" customWidth="1""#, units(w)));
+            }
+            if self.sizing.columns.get(&i) == Some(&true) {
+                col.push_str(r#" hidden="1""#);
+            }
+            parts.insert(i, col + "/>");
         }
         let xml = parts.into_values().collect::<String>();
         let at = data.range().start;
@@ -470,6 +633,11 @@ impl Sheet {
         refresh: bool,
         calc: &mut Calc<'_>,
     ) -> String {
+        if cols.is_empty()
+            && let Some(original) = row
+        {
+            return self.sizing.render(r, row, contents(original));
+        }
         let mut elements = BTreeMap::new();
         let mut old_nodes = BTreeMap::new();
         let mut end = String::new();
@@ -511,7 +679,8 @@ impl Sheet {
                     continue;
                 }
                 let mut inside = String::new();
-                let fresh = if self.is_formula(at) && !self.locked(at) {
+                let refresh_formula = self.is_formula(at) && !self.locked(at);
+                let fresh = if refresh_formula {
                     cache_value(calc, at)
                 } else {
                     None
@@ -523,7 +692,8 @@ impl Sheet {
                 }
                 let mut written = false;
                 for part in old.children().filter(Node::is_element) {
-                    if tag(part, "v") && fresh.is_some() {
+                    if tag(part, "v") && refresh_formula {
+                        written = true;
                         continue;
                     }
                     inside.push_str(super::raw(part));
@@ -549,7 +719,7 @@ impl Sheet {
                 };
                 format!(
                     r#"<c r="{a}" s="{s}" t="{kind}"><f>{}</f>{v}</c>"#,
-                    esc(&raw[1..])
+                    esc(&file_formula(&raw[1..]))
                 )
             } else if numeric(&raw) {
                 format!(r#"<c r="{a}" s="{s}" t="n"><v>{raw}</v></c>"#)
@@ -568,22 +738,22 @@ impl Sheet {
             elements.insert(col, val);
         }
         let inner = elements.into_values().collect::<String>() + &end;
-        row.map_or_else(
-            || format!("<row r=\"{}\">{inner}</row>", r + 1),
-            |n| wrap(n, &inner),
-        )
+        self.sizing.render(r, row, &inner)
     }
     fn changed_rows(&self) -> BTreeMap<usize, BTreeSet<usize>> {
         let mut changed: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
         for at in self.edits.keys().chain(self.formats.keys()) {
             changed.entry(at.0).or_default().insert(at.1);
         }
+        for &r in self.sizing.rows.keys() {
+            changed.entry(r).or_default();
+        }
         changed
     }
     fn xml(
         &self,
         src: &str,
-        style_ids: &BTreeMap<Coord, usize>,
+        (style_ids, palette, selected): WriteStyles<'_>,
         book: &Book,
         index: usize,
     ) -> Result<String> {
@@ -591,24 +761,36 @@ impl Sheet {
         let root = doc.root_element();
         let data = child(root, "sheetData").context("无法找到工作表数据")?;
         let mut edits = vec![];
-        if !self.resized.is_empty() {
+        edits.extend(self.view.edit(root, data, selected));
+        edits.extend(self.merge_edit(root, data)?);
+        edits.extend(self.conditional_edits(root, data, palette)?);
+        edits.extend(self.validation_edit(root, data)?);
+        if !self.resized.is_empty() || !self.sizing.columns.is_empty() {
             edits.push(self.column_edit(root, data)?);
         }
-        let recalc = self.rebuild_cache
-            || !self.edits.is_empty()
-            || (book.sheets.iter().any(|s| !s.edits.is_empty())
+        let recalc = self.values_changed()
+            || (book.sheets.iter().any(Sheet::values_changed)
                 && src.contains('!')
                 && src.contains("<f"));
-        if !recalc && self.formats.is_empty() {
+        if !recalc && self.formats.is_empty() && self.sizing.rows.is_empty() {
+            if self.merged.is_some()
+                && let Some(dim) = child(root, "dimension")
+            {
+                edits.push((
+                    dim.range(),
+                    format!(r#"<dimension ref="A1:{}"/>"#, address(self.extent())),
+                ));
+            }
             return patch(src, edits);
         }
         let mut rows = BTreeMap::new();
         let mut changed = self.changed_rows();
         let mut calc = Calc::workbook(book, index);
-        // Refresh only the caches we can actually compute.
+        // Preserve unsupported formulas but discard stale results. Otherwise
+        // data-only readers see the old number even after reopening the file.
         if recalc {
             for (&at, cell) in &self.data().cells {
-                if self.is_formula(at) && !cell.protected && cache_value(&mut calc, at).is_some() {
+                if cell.cache.is_some() && !cell.protected && self.is_formula(at) {
                     changed.entry(at.0).or_default().insert(at.1);
                 }
             }
@@ -653,9 +835,13 @@ fn cache_value(calc: &mut Calc<'_>, at: Coord) -> Option<(&'static str, String)>
         Ok(Scalar::Number(n)) => Some(("n", n.to_string())),
         Ok(Scalar::Bool(b)) => Some(("b", if b { "1" } else { "0" }.into())),
         Ok(Scalar::Text(s)) => Some(("str", esc(&s))),
-        Err(error @ (CalcError::Divide | CalcError::Value | CalcError::Empty)) => {
-            Some(("e", error.label().into()))
-        }
+        Err(
+            error @ (CalcError::Divide
+            | CalcError::Value
+            | CalcError::Empty
+            | CalcError::Ref
+            | CalcError::Num),
+        ) => Some(("e", error.label().into())),
         _ => None,
     }
 }
@@ -678,8 +864,9 @@ fn read_cell(node: Node, shared: &Strings) -> Result<Cell> {
         ..Default::default()
     };
     if let Some(f) = child(node, "f") {
-        cell.input = format!("={}", f.text().unwrap_or(""));
+        cell.input = format!("={}", input_formula(f.text().unwrap_or("")));
         cell.cache = Some(value.into());
+        cell.numeric_cache = kind == "n";
         cell.protected = attr(f, "t").is_some_and(|v| v != "normal");
     } else {
         cell.literal = matches!(kind, "s" | "inlineStr" | "str" | "d");
@@ -695,6 +882,11 @@ fn read_cell(node: Node, shared: &Strings) -> Result<Cell> {
     Ok(cell)
 }
 impl Book {
+    /// Structural operations may retain a separate, staged archive on disk.
+    /// Ordinary edits, even on different worksheets, share the same package.
+    pub fn shares_archive(&self, other: &Self) -> bool {
+        matches!((&self.pkg,&other.pkg),(Some(a),Some(b)) if Arc::ptr_eq(&a.1,&b.1))
+    }
     pub fn is_large(&self) -> bool {
         self.sheets
             .iter()
@@ -734,11 +926,12 @@ impl Book {
         let mut archive = pkg.archive();
         progress.report(10)?;
         let shared = Arc::new(Strings::new(&pkg)?);
-        let (formats, digit) = pkg
+        let (formats, digit, differentials) = pkg
             .xml(STYLE)
             .ok()
             .and_then(|v| parse_styles(&v, &pkg).ok())
-            .unwrap_or_else(|| (Vec::new(), 7.));
+            .unwrap_or_else(|| (Vec::new(), 7., Default::default()));
+        let differentials = Arc::new(differentials);
         let formats = Arc::new(formats);
         let list = child(doc.root_element(), "sheets").context("没有工作表目录")?;
         let mut sheets = vec![];
@@ -763,6 +956,7 @@ impl Book {
                 base: Arc::new(Backing {
                     path: path.clone(),
                     formats: formats.clone(),
+                    differentials: differentials.clone(),
                     pending: Some(Deferred {
                         pkg: pkg.clone(),
                         strings: shared.clone(),
@@ -772,10 +966,12 @@ impl Book {
                     ..Default::default()
                 }),
                 hidden: matches!(attr(sh, "state"), Some("hidden" | "veryHidden")),
+                very_hidden: attr(sh, "state") == Some("veryHidden"),
                 ..Default::default()
             })
         }
         Sheet::read_print_names(doc.root_element(), &mut sheets);
+        pivot_link::read(doc.root_element(), &mut sheets);
         let active = child(doc.root_element(), "bookViews")
             .and_then(|v| child(v, "workbookView"))
             .and_then(|v| attr(v, "activeTab")?.parse::<usize>().ok())
@@ -791,18 +987,17 @@ impl Book {
     }
     /// Validate before preparing a new result sheet. This must not force the
     /// data of any existing (possibly paged) worksheet to be loaded.
-    #[cfg(feature = "mcp")]
     pub fn check_add_sheet(&self) -> Result<()> {
         let pkg = self
             .pkg
             .as_ref()
-            .context("CSV 不能插入图表，请打开 XLSX 作为目标")?;
+            .context("请先将 CSV 转为 XLSX，才能添加工作表")?;
         let xml = pkg.xml(PART)?;
         let doc = Document::parse(&xml)?;
         ensure!(
             !doc.descendants().any(|n| tag(n, "workbookProtection")
                 && matches!(attr(n, "lockStructure"), Some("1" | "true" | "on"))),
-            "工作簿结构受保护，无法新建图表数据表"
+            "工作簿结构受保护，无法更改工作表"
         );
         Ok(())
     }
@@ -816,6 +1011,7 @@ impl Book {
             if !self.sheets.iter().any(|s| s.name == name) {
                 self.sheets.push(Sheet {
                     name,
+                    date1904: self.sheets.first().is_some_and(|s| s.date1904),
                     ..Default::default()
                 });
                 break;
@@ -832,17 +1028,19 @@ impl Book {
     /// Stage directly on disk. The caller rechecks the destination before
     /// an atomic rename, and dropping this handle discards the entire save.
     pub fn stage(&self, path: &std::path::Path) -> Result<tempfile::NamedTempFile> {
-        let staged = crate::stage_file(path, self.pkg.is_none(), |f| {
-            let mut out = std::io::BufWriter::with_capacity(256 * 1024, f);
-            self.write_to(&mut out)?;
-            out.flush()?;
-            Ok(())
-        })?;
+        let staged = crate::stage_file(path, self.pkg.is_none(), |f| self.write_file(f))?;
         #[cfg(windows)]
         if let Some(pkg) = &self.pkg {
             pkg.0.release_destination(path)?;
         }
         Ok(staged)
+    }
+    /// Stream into a fresh, private file without touching the source or its locks.
+    pub fn write_file(&self, file: &mut std::fs::File) -> Result<()> {
+        let mut out = std::io::BufWriter::with_capacity(256 * 1024, file);
+        self.write_to(&mut out)?;
+        out.flush()?;
+        Ok(())
     }
     fn write_to(&self, target: &mut dyn Output) -> Result<()> {
         let Some(pkg) = &self.pkg else {
@@ -865,9 +1063,10 @@ impl Book {
         let mut style_ids = vec![];
         let mut base = 0;
         let mut by_base: HashMap<usize, Vec<usize>> = HashMap::new();
-        let add_styles = self.sheets.iter().any(|s| !s.formats.is_empty())
+        let needs_dxf = self.sheets.iter().any(Sheet::needs_dxf);
+        let add_styles = (needs_dxf || self.sheets.iter().any(|s| !s.formats.is_empty()))
             && pkg.archive().index_for_name(STYLE).is_none();
-        let styles = if add_styles {
+        let mut styles = if add_styles {
             ensure!(
                 !rels.contains("/relationships/styles"),
                 "工作簿的样式目录缺失"
@@ -893,8 +1092,11 @@ impl Book {
         }
         for sh in &self.sheets {
             let mut ids = BTreeMap::new();
-            for (&at, &fmt) in &sh.formats {
-                let key = (sh.style_id(at), fmt);
+            for (&at, &key) in sh.formats.iter() {
+                if key.0 < base && sh.base.formats.get(key.0) == Some(&key.1) {
+                    ids.insert(at, key.0);
+                    continue;
+                }
                 let candidates = by_base.entry(key.0).or_default();
                 let pos = candidates
                     .iter()
@@ -915,10 +1117,14 @@ impl Book {
                 "工作簿中的不同单元格样式过多"
             );
             let original = &self.sheets[0].base.formats;
-            changes.insert(
-                STYLE.into(),
-                extend_styles(&styles, original, &formats)?.into_bytes(),
-            );
+            styles = extend_styles(&styles, original, &formats)?;
+        }
+        let mut palette = conditional::Palette::default();
+        if needs_dxf {
+            (styles, palette) = conditional::style_palette(&styles, &self.sheets)?;
+        }
+        if needs_dxf || !formats.is_empty() || add_styles {
+            changes.insert(STYLE.into(), styles.into_bytes());
         }
         let any_edits = self
             .sheets
@@ -926,7 +1132,12 @@ impl Book {
             .any(|s| s.rebuild_cache || !s.edits.is_empty());
         let mut diagram_metadata = false;
         let mut owners = None;
+        let mut book_edits = Vec::new();
+        // definedNames must precede calcPr if both are inserted at the same offset.
+        pivot_link::save(doc.root_element(), &self.sheets, &mut book_edits)?;
+        let focus = view::active::Focus::save(doc.root_element(), list, self, &mut book_edits)?;
         for (i, (sh, ids)) in self.sheets.iter().zip(style_ids).enumerate() {
+            let selected = focus.selected(i);
             let mut write_drawings =
                 |part: &str, types: &mut String, changes: &mut Changes| -> Result<Option<String>> {
                     if !sh.layer.changed() && !any_edits {
@@ -977,39 +1188,54 @@ impl Book {
                 let draw = write_drawings(&part, &mut types, &mut changes)?;
                 changes.insert(
                     part,
-                    drawings::attach(sh.xml(EMPTY, &ids, self, i)?, draw.as_deref())?.into_bytes(),
+                    drawings::attach(
+                        sh.xml(EMPTY, (&ids, palette, selected), self, i)?,
+                        draw.as_deref(),
+                    )?
+                    .into_bytes(),
                 );
                 continue;
             }
             let draw = write_drawings(&sh.base.path, &mut types, &mut changes)?;
-            if sh.edit_count() == 0 && draw.is_none() && any_edits && !sh.paged() {
+            if sh.worksheet_edits() == 0 && draw.is_none() && any_edits && !sh.paged() {
                 let src = pkg.xml(&sh.base.path)?;
                 if src.contains('!') && src.contains("<f") && !sh.readonly() {
-                    let new = sh.xml(&src, &ids, self, i)?;
+                    let new = sh.xml(&src, (&ids, palette, selected), self, i)?;
                     if new != src {
                         changes.insert(sh.base.path.clone(), new.into_bytes());
                     }
                 }
-            } else if sh.edit_count() > 0 || draw.is_some() {
+            } else if sh.worksheet_edits() > 0 || draw.is_some() {
                 ensure!(!sh.readonly(), "无法保存受保护的工作表");
                 if let Some(index) = &sh.load()?.paged {
                     streams.insert(
                         sh.base.path.clone(),
-                        Box::new(move |w| index.write(sh, &ids, w, self, i, draw.as_deref())),
+                        Box::new(move |w| {
+                            index.write(sh, (&ids, palette, selected), w, self, i, draw.as_deref())
+                        }),
                     );
                 } else {
                     let text = pkg.xml(&sh.base.path)?;
                     changes.insert(
                         sh.base.path.clone(),
-                        drawings::attach(sh.xml(&text, &ids, self, i)?, draw.as_deref())?
-                            .into_bytes(),
+                        drawings::attach(
+                            sh.xml(&text, (&ids, palette, selected), self, i)?,
+                            draw.as_deref(),
+                        )?
+                        .into_bytes(),
                     );
                 }
+            }
+            if let Some(flag) = selected
+                && !changes.contains_key(&sh.base.path)
+                && !streams.contains_key(&sh.base.path)
+            {
+                view::active::unchanged(pkg, &sh.base.path, flag, &mut streams)?;
             }
         }
         // The old dependency chain may point at removed or newly changed
         // formulas. Ask full spreadsheet engines to rebuild it on open.
-        let mut book_edits = Vec::new();
+
         let mut metadata_changed = !added.is_empty() || diagram_metadata || add_styles;
         if !added.is_empty() {
             book_edits.push((
@@ -1017,14 +1243,34 @@ impl Book {
                 wrap(list, &format!("{}{added}", contents(list))),
             ));
         }
-        if self
-            .sheets
-            .iter()
-            .any(|s| s.rebuild_cache || !s.edits.is_empty())
-        {
+        if any_edits {
             if let Some(calc) = child(doc.root_element(), "calcPr") {
                 let open = replace_attrs(calc, &[("fullCalcOnLoad", "1".into())]);
                 book_edits.push((calc.range(), format!("{open}/>")));
+            } else {
+                let after = doc
+                    .root_element()
+                    .children()
+                    .filter(|n| n.is_element())
+                    .take_while(|n| {
+                        matches!(
+                            n.tag_name().name(),
+                            "fileVersion"
+                                | "fileSharing"
+                                | "workbookPr"
+                                | "workbookProtection"
+                                | "bookViews"
+                                | "sheets"
+                                | "functionGroups"
+                                | "externalReferences"
+                                | "definedNames"
+                        )
+                    })
+                    .last()
+                    .unwrap_or(list)
+                    .range()
+                    .end;
+                book_edits.push((after..after, r#"<calcPr fullCalcOnLoad="1"/>"#.into()));
             }
             let rel_doc = Document::parse(&rels)?;
             let mut remove = Vec::new();
@@ -1073,7 +1319,10 @@ fn rich_text(n: Node) -> String {
         .filter_map(|el| el.text())
         .collect()
 }
-fn parse_styles(xml: &str, pkg: &Package) -> Result<(Vec<Format>, f32)> {
+fn parse_styles(
+    xml: &str,
+    pkg: &Package,
+) -> Result<(Vec<Format>, f32, conditional::Differentials)> {
     let doc = Document::parse(xml)?;
     let root = doc.root_element();
     let records = |name| {
@@ -1130,18 +1379,8 @@ fn parse_styles(xml: &str, pkg: &Package) -> Result<(Vec<Format>, f32)> {
         if !matches!(attr(xf, "applyBorder"), Some("0" | "false")) {
             fmt.borders = borders.get(index("borderId")).copied().unwrap_or_default();
         }
-        if let Some(&font) = fonts.get(index("fontId")) {
-            fmt.bold = child(font, "b").is_some_and(|n| attr(n, "val") != Some("0"));
-            fmt.size = child(font, "sz")
-                .and_then(|n| number(n, "val"))
-                .unwrap_or(11.)
-                .clamp(6., 36.);
-            if let Some(c) = child(font, "color")
-                .and_then(|n| attr(n, "rgb"))
-                .and_then(rgb)
-            {
-                fmt.color = c
-            }
+        if let Some(&font) = fonts.get(fonts::index(xf, &named)) {
+            fonts::read(font, &mut fmt);
         }
         let inherited = named
             .get(index("xfId"))
@@ -1171,18 +1410,28 @@ fn parse_styles(xml: &str, pkg: &Package) -> Result<(Vec<Format>, f32)> {
             .and_then(rgb);
         list.push(fmt)
     }
-    Ok((list, digit))
+    Ok((list, digit, conditional::Differentials::read(root)))
 }
 fn extend_styles(xml: &str, original: &[Format], formats: &[(usize, Format)]) -> Result<String> {
     let doc = Document::parse(xml)?;
     let root = doc.root_element();
+    let named = child(root, "cellStyleXfs")
+        .into_iter()
+        .flat_map(|n| n.children().filter(Node::is_element))
+        .collect::<Vec<_>>();
+    let mut new_fonts = HashMap::new();
     let fonts = child(root, "fonts");
     let fills = child(root, "fills");
     let xfs = child(root, "cellXfs").context("缺少工作簿样式目录")?;
     let records = xfs.children().filter(Node::is_element).collect::<Vec<_>>();
     let mut borders = borders::Table::new(root);
+    let mut numbers = number_format::Formats::new(root);
     let count = |n: Node| n.children().filter(Node::is_element).count();
-    let mut font_count = fonts.map(count).unwrap_or(0);
+    let entries = fonts
+        .into_iter()
+        .flat_map(|n| n.children().filter(Node::is_element))
+        .collect::<Vec<_>>();
+    let mut font_count = entries.len();
     let mut fill_count = fills.map(count).unwrap_or(0);
     let mut more_fonts = String::new();
     let mut more_fills = String::new();
@@ -1193,13 +1442,21 @@ fn extend_styles(xml: &str, original: &[Format], formats: &[(usize, Format)]) ->
         // Only override edited attributes. In particular, a border edit must
         // not flatten a themed font, a pattern fill, wrapText or protection.
         let mut fields = Vec::new();
-        if (old.bold, old.color, old.size) != (fmt.bold, fmt.color, fmt.size) {
+        if old.num != fmt.num {
             fields.extend([
-                ("fontId", font_count.to_string()),
-                ("applyFont", "1".into()),
+                ("numFmtId", numbers.id(fmt.num)?.to_string()),
+                ("applyNumberFormat", "1".into()),
             ]);
-            more_fonts.push_str(&format!(r#"<font><name val="PingFang SC"/><b val="{}"/><color rgb="FF{:06X}"/><sz val="{}"/></font>"#,fmt.bold as u8,fmt.color,fmt.size));
-            font_count += 1;
+        }
+        let old_font = entries.get(fonts::index(xf, &named)).copied();
+        if let Some(xml) = fonts::changed(old_font, old, fmt)? {
+            let idx = *new_fonts.entry(xml.clone()).or_insert_with(|| {
+                let n = font_count;
+                font_count += 1;
+                more_fonts.push_str(&xml);
+                n
+            });
+            fields.extend([("fontId", idx.to_string()), ("applyFont", "1".into())]);
         }
         if old.fill != fmt.fill {
             fields.extend([
@@ -1214,7 +1471,9 @@ fn extend_styles(xml: &str, original: &[Format], formats: &[(usize, Format)]) ->
             fields.extend([("borderId", id.to_string()), ("applyBorder", "1".into())]);
         }
         let mut inner = contents(xf).to_owned();
-        if (old.align, old.wrap, old.justify) != (fmt.align, fmt.wrap, fmt.justify) {
+        if (old.align, old.wrap, old.justify, old.vertical)
+            != (fmt.align, fmt.wrap, fmt.justify, fmt.vertical)
+        {
             fields.push(("applyAlignment", "1".into()));
             let mut attrs = vec![];
             if old.align != fmt.align || old.justify != fmt.justify {
@@ -1229,6 +1488,17 @@ fn extend_styles(xml: &str, original: &[Format], formats: &[(usize, Format)]) ->
             }
             if old.wrap != fmt.wrap {
                 attrs.push(("wrapText", u8::from(fmt.wrap).to_string()));
+            }
+            if old.vertical != fmt.vertical {
+                attrs.push((
+                    "vertical",
+                    match fmt.vertical {
+                        Vertical::Top => "top",
+                        Vertical::Center => "center",
+                        Vertical::Bottom => "bottom",
+                    }
+                    .into(),
+                ));
             }
             let own = child(xf, "alignment")
                 .filter(|_| !matches!(attr(xf, "applyAlignment"), Some("0" | "false")));
@@ -1279,5 +1549,6 @@ fn extend_styles(xml: &str, original: &[Format], formats: &[(usize, Format)]) ->
         }
     }
     borders.finish(&mut edits);
+    numbers.finish(&mut edits);
     patch(xml, edits)
 }

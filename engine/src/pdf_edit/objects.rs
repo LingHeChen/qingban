@@ -13,6 +13,7 @@ mod text;
 
 pub(super) use picture::embed as embed_picture;
 pub(super) use text::advances as text_advances;
+pub(super) use text::metrics as text_metrics;
 
 pub(super) fn text_size_with_style(
     text: &str,
@@ -36,11 +37,11 @@ const LAYER: &str = "QBEditLayer";
 const MAX_ITEMS: usize = 4096;
 const MAX_RECORD: usize = 4 * 1024 * 1024;
 
-fn nums<const N: usize>(values: [f32; N]) -> Object {
+pub(super) fn nums<const N: usize>(values: [f32; N]) -> Object {
     Object::Array(values.into_iter().map(Object::from).collect())
 }
 
-fn transparency(doc: &mut Document) {
+pub(super) fn transparency(doc: &mut Document) {
     if matches!(doc.version.as_str(), "1.0" | "1.1" | "1.2" | "1.3") {
         doc.version = "1.4".to_owned();
     }
@@ -204,7 +205,7 @@ impl Record {
 
 // The same resource dictionary may be inherited by many pages. Only detach
 // it when writing, then replace just this page's /XObject branch.
-fn resources(doc: &Document, mut id: ObjectId) -> Result<Option<&Dictionary>> {
+pub(super) fn resources(doc: &Document, mut id: ObjectId) -> Result<Option<&Dictionary>> {
     for _ in 0..128 {
         let node = doc.get_dictionary(id)?;
         if node.has(b"Resources") {
@@ -218,7 +219,10 @@ fn resources(doc: &Document, mut id: ObjectId) -> Result<Option<&Dictionary>> {
     bail!("PDF 页面资源继承层级异常")
 }
 
-fn xobjects<'a>(doc: &'a Document, dict: &'a Dictionary) -> Result<Option<&'a Dictionary>> {
+pub(super) fn xobjects<'a>(
+    doc: &'a Document,
+    dict: &'a Dictionary,
+) -> Result<Option<&'a Dictionary>> {
     if !dict.has(b"XObject") {
         return Ok(None);
     }
@@ -313,7 +317,10 @@ impl Layer {
         }
         let dict = dictionary! {
             "Type" => "XObject", "Subtype" => "Form", "QBLayerVersion" => 1,
-            "BBox" => nums(space.crop), "Resources" => dictionary! { "XObject" => forms },
+            // New edits must not permanently clip previously drawn artwork
+            // when the user later restores the page's original CropBox.
+            "BBox" => nums(super::trim::layer_bounds(doc, page, space)),
+            "Resources" => dictionary! { "XObject" => forms },
         };
         let mut form = Stream::new(dict, calls.into_bytes());
         form.compress()?;
@@ -323,27 +330,32 @@ impl Layer {
         x.set(self.name.clone(), id);
         r.set("XObject", x);
         if initial {
-            // Isolate any original clipping path, CTM, text state or opacity.
-            // Retain original streams, including indirect /Contents arrays.
-            let dict = doc.get_dictionary(page)?;
-            let mut streams = match dict.get(b"Contents") {
-                Err(_) | Ok(Object::Null) => Vec::new(),
-                Ok(value) => match doc.dereference(value)?.1 {
-                    Object::Array(a) => a.clone(),
-                    Object::Stream(_) if value.as_reference().is_ok() => vec![value.clone()],
-                    _ => bail!("无法安全追加到此 PDF 页面"),
-                },
-            };
-            let start = doc.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()));
-            let end = format!("\nQ\n/{} Do\n", self.name);
-            let end = doc.add_object(Stream::new(Dictionary::new(), end.into_bytes()));
-            streams.insert(0, start.into());
-            streams.push(end.into());
-            doc.get_dictionary_mut(page)?.set("Contents", streams);
+            invoke(doc, page, &self.name)?;
         }
         doc.get_dictionary_mut(page)?.set("Resources", r);
         Ok(())
     }
+}
+
+pub(super) fn invoke(doc: &mut Document, page: ObjectId, name: &str) -> Result<()> {
+    // Isolate any original clipping path, CTM, text state or opacity.
+    // Retain original streams, including indirect /Contents arrays.
+    let dict = doc.get_dictionary(page)?;
+    let mut streams = match dict.get(b"Contents") {
+        Err(_) | Ok(Object::Null) => Vec::new(),
+        Ok(value) => match doc.dereference(value)?.1 {
+            Object::Array(a) => a.clone(),
+            Object::Stream(_) if value.as_reference().is_ok() => vec![value.clone()],
+            _ => bail!("无法安全追加到此 PDF 页面"),
+        },
+    };
+    let start = doc.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()));
+    let end = format!("\nQ\n/{} Do\n", name);
+    let end = doc.add_object(Stream::new(Dictionary::new(), end.into_bytes()));
+    streams.insert(0, start.into());
+    streams.push(end.into());
+    doc.get_dictionary_mut(page)?.set("Contents", streams);
+    Ok(())
 }
 
 pub(super) fn scan(doc: &Document, page: ObjectId, space: Space) -> Result<Vec<Item>> {
@@ -393,6 +405,19 @@ fn scan_layer(
         }
     }
     Ok(items)
+}
+
+pub(super) fn image_turns(doc: &Document, page: ObjectId, space: Space, id: u64) -> Result<u8> {
+    let layer = Layer::find(doc, page)?.context("未找到图片图层")?;
+    let (_, form) = layer
+        .entries
+        .iter()
+        .find(|(n, _)| *n == id)
+        .context("未找到所选图片")?;
+    let mut budget = MAX_RECORD;
+    let entry = Record::read(doc, doc.get_object(*form)?.as_stream()?, &mut budget, false)?
+        .context("无法读取图片位置")?;
+    Ok(((space.rotation - entry.space().rotation).rem_euclid(360) / 90) as u8)
 }
 
 pub(super) fn last_id(doc: &Document, page: ObjectId) -> Result<u64> {
@@ -535,7 +560,12 @@ fn form(
     Ok(doc.add_object(stream))
 }
 
-fn paint(doc: &mut Document, res: &mut Dictionary, out: &mut String, item: &Item) -> Result<f32> {
+pub(super) fn paint(
+    doc: &mut Document,
+    res: &mut Dictionary,
+    out: &mut String,
+    item: &Item,
+) -> Result<f32> {
     let [_, _, w, h] = item.rect;
     if let Content::Image(data) = &item.content {
         let id = embed_picture(doc, data)?;

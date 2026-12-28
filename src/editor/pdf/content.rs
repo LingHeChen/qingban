@@ -62,6 +62,7 @@ pub(super) struct Draft {
     original: Item,
     pub item: Item,
     pub preview: preview::Preview,
+    metrics: std::cell::OnceCell<Result<qingban::pdf_edit::TextMetrics, String>>,
     pub focus: bool,
     pub fit: ImageFit,
     past: VecDeque<Item>,
@@ -73,6 +74,7 @@ impl Draft {
             original: item.clone(),
             item,
             preview: preview::Preview::default(),
+            metrics: Default::default(),
             focus,
             fit: ImageFit::Contain,
             past: VecDeque::new(),
@@ -86,6 +88,19 @@ impl Draft {
             _ => false,
         }
     }
+    pub fn metrics(&self) -> Option<Result<&qingban::pdf_edit::TextMetrics, &String>> {
+        if self.dirty() && self.item.id != ItemId::New {
+            return self.preview.metrics().map(Ok);
+        }
+        if matches!(self.item.id, ItemId::Paragraph { .. }) {
+            return None;
+        }
+        Some(
+            self.metrics
+                .get_or_init(|| self.item.text_metrics().map_err(|e| format!("{e:#}")))
+                .as_ref(),
+        )
+    }
     pub fn paragraph<'a>(&self, d: &'a Pdf, page: usize) -> Option<&'a Item> {
         if !matches!(self.item.id, ItemId::Original(_)) || self.dirty() {
             return None;
@@ -93,6 +108,7 @@ impl Draft {
         d.paragraph(page, self.item.id)
     }
     pub fn changed(&mut self, before: Item, page_height: f32) {
+        self.metrics.take();
         self.preview
             .invalidate(self.item.rect == before.rect && self.dirty());
         // Size the new box on input changes, never during idle repaint.
@@ -125,6 +141,7 @@ impl Draft {
     fn undo(&mut self, redo: bool) -> bool {
         if self.can_undo(redo) {
             self.preview.invalidate(false);
+            self.metrics.take();
         }
         if redo {
             if let Some(item) = self.future.pop() {
@@ -221,7 +238,7 @@ impl Editor {
                 shortcut("在右侧编辑文字，⌘Enter 应用，Esc 取消")
             }
             Some(draft) if Tool::from_content(&draft.item.content) == Tool::Image => {
-                "拖动移动，拖住边角等比缩放，按住 Shift 自由缩放".into()
+                "双击替换图片，拖动移动，拖边角等比缩放，按住 Shift 自由缩放".into()
             }
             Some(_) => "拖动移动，拖住边角调整大小，Delete 删除".into(),
             None => self.tool.hint().into(),
@@ -240,6 +257,7 @@ impl Tools {
         self.enter(Tool::Text);
     }
     pub(super) fn enter(&mut self, tool: Tool) {
+        self.selection = Default::default();
         self.notes = false;
         self.adding = false;
         self.editor.clear();
@@ -247,12 +265,54 @@ impl Tools {
         self.editor.tool = tool;
     }
     pub fn has_pending(&self) -> bool {
-        self.editor.draft.as_ref().is_some_and(Draft::dirty)
+        self.review.dirty()
+            || self.bookmark.is_some()
+            || self.decoration.is_some()
+            || self.replacement.is_some()
+            || self.crop.is_some()
+            || self.trim.is_some()
+            || self.form.as_ref().is_some_and(forms::Session::pending)
+            || self.signature.as_ref().is_some_and(signature::Pad::pending)
+            || self.editor.draft.as_ref().is_some_and(Draft::dirty)
     }
     pub fn can_undo_pending(&self, redo: bool) -> bool {
+        if let Some(can) = self.review.can_undo(redo) {
+            return can;
+        }
+        if let Some(crop) = &self.crop {
+            return crop.can_undo(redo);
+        }
+        if let Some(form) = &self.form {
+            return form.can_undo(redo);
+        }
+        if let Some(pad) = &self.signature {
+            return pad.can_undo(redo);
+        }
         self.editor.draft.as_ref().is_some_and(|d| d.can_undo(redo))
     }
     pub fn undo_pending(&mut self, redo: bool) -> bool {
+        if self.review.undo(redo) {
+            return true;
+        }
+        if let Some(crop) = &mut self.crop {
+            crop.undo(redo);
+            return true;
+        }
+        if let Some(form) = &mut self.form {
+            form.undo(redo);
+            return true;
+        }
+        if self.bookmark.is_some()
+            || self.decoration.is_some()
+            || self.replacement.is_some()
+            || self.trim.is_some()
+        {
+            return true;
+        }
+        if let Some(pad) = &mut self.signature {
+            pad.undo(redo);
+            return true;
+        }
         self.editor.draft.as_mut().is_some_and(|d| d.undo(redo))
     }
 }
@@ -278,6 +338,20 @@ pub(super) fn select_paragraph(d: &Pdf, v: &mut View) {
 // Errors leave the input and selection intact. Callers navigating to a
 // different page must only proceed if this succeeds.
 pub(in crate::editor) fn commit_pending(d: &mut Pdf, v: &mut View) -> Result<()> {
+    ensure!(v.pdf.merge.is_none(), "请先完成或取消合并 PDF");
+    if v.pdf.form.is_some() {
+        forms::commit(d, v)?;
+    }
+    ensure!(v.pdf.bookmark.is_none(), "请先完成书签编辑");
+    ensure!(v.pdf.crop.is_none(), "请先应用或取消图片裁切");
+    ensure!(v.pdf.trim.is_none(), "请先应用或取消页面裁边");
+    ensure!(v.pdf.replacement.is_none(), "请先应用或取消图片替换");
+    ensure!(
+        v.pdf.decoration.is_none(),
+        "请先应用或取消水印、页眉页脚设置"
+    );
+    ensure!(v.pdf.signature.is_none(), "请先放置手写签名或取消签写");
+    review::commit(d, v)?;
     if let Some(draft) = &v.pdf.editor.draft
         && draft.dirty()
     {
@@ -379,27 +453,30 @@ fn picture(v: &mut View, paths: &[PathBuf], fill: Option<[f32; 2]>) -> Option<Pi
 pub(super) fn replace_image(v: &mut View) {
     v.pick(panel::IMAGES, |data, v, paths| {
         let Body::Pdf(d) = data else { return };
-        let fill = v.pdf.editor.draft.as_ref().and_then(|draft| {
-            let [_, _, w, h] = draft.item.rect;
-            (draft.fit == ImageFit::Fill).then_some([w, h])
-        });
-        if let Some(pic) = picture(v, &paths, fill)
-            && let Some(draft) = &v.pdf.editor.draft
-            && Tool::from_content(&draft.item.content) == Tool::Image
+        if paths.len() > 1 {
+            v.message("每次只使用第一张图片");
+        }
+        if let Some(path) = paths.into_iter().next()
+            && let Err(e) = replacement::start(d, v, path)
         {
-            update(d, v, replacement(draft, pic));
+            v.message(format!("无法替换图片，{e:#}"));
         }
     });
 }
 
 // Preserve this occurrence's ID. Fill already cropped the picture to match
 // the frame. Contain adjusts only the placement, leaving all pixels intact.
-fn replacement(draft: &Draft, pic: Picture) -> Item {
-    let mut next = draft.item.clone();
-    if draft.fit == ImageFit::Contain {
+pub(super) fn replacement(item: &Item, fit: ImageFit, pic: Picture, sideways: bool) -> Item {
+    let mut next = item.clone();
+    if fit == ImageFit::Contain {
         let [x, y, w, h] = next.rect;
-        let scale = (w / pic.width).min(h / pic.height);
-        let (iw, ih) = (pic.width * scale, pic.height * scale);
+        let (pw, ph) = if sideways {
+            (pic.height, pic.width)
+        } else {
+            (pic.width, pic.height)
+        };
+        let scale = (w / pw).min(h / ph);
+        let (iw, ih) = (pw * scale, ph * scale);
         next.rect = [x + (w - iw) * 0.5, y + (h - ih) * 0.5, iw, ih];
     }
     next.content = Content::Image(pic.bytes);
@@ -475,7 +552,7 @@ pub(super) fn keys(ui: &Pane, d: &mut Pdf, v: &mut View) {
             return;
         }
     }
-    if ui.ctx().wants_keyboard_input() || v.pdf.editor.gesture.is_some() {
+    if ui.ctx().wants_keyboard_input() || v.pdf.editor.gesture.is_some() || !page_keys_allowed(ui) {
         return;
     }
     if let Some(sel) = &v.pdf.editor.draft {
@@ -563,13 +640,19 @@ fn pdf_image_replacement_preserves_placement_and_identity() -> Result<()> {
     let draft = v.pdf.editor.draft.as_mut().unwrap();
     let [x, y, w, h] = draft.item.rect;
     draft.fit = ImageFit::Stretch;
-    assert_eq!(replacement(draft, picture(32, 40)?).rect, [x, y, w, h]);
+    assert_eq!(
+        replacement(&draft.item, draft.fit, picture(32, 40)?, false).rect,
+        [x, y, w, h]
+    );
     draft.fit = ImageFit::Fill;
     let cropped = image_fit::prepare(picture(32, 40)?, Some([w, h]))?;
     assert_eq!((cropped.width, cropped.height), (24., 12.));
-    assert_eq!(replacement(draft, cropped).rect, [x, y, w, h]);
+    assert_eq!(
+        replacement(&draft.item, draft.fit, cropped, false).rect,
+        [x, y, w, h]
+    );
     draft.fit = ImageFit::Contain;
-    let next = replacement(draft, picture(32, 40)?);
+    let next = replacement(&draft.item, draft.fit, picture(32, 40)?, false);
     assert_eq!(next.id, id);
     apply(&mut d, &mut v, next)?;
     let saved = Pdf::read(&d.bytes()?)?;

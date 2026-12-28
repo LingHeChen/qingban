@@ -188,6 +188,7 @@ impl Routing {
     }
 }
 struct Canvas {
+    clipboard: RefCell<Option<(String, Rc<dyn Any>)>>,
     typesetter: Typesetter,
     wake: Wake,
     input: RefCell<InputState>,
@@ -220,6 +221,7 @@ impl CanvasContext {
     }
     fn new(typesetter: Typesetter, wake: Wake) -> Self {
         Self(Rc::new(Canvas {
+            clipboard: Default::default(),
             typesetter,
             wake,
             input: Default::default(),
@@ -291,7 +293,42 @@ impl CanvasContext {
         self.0.out.borrow_mut().ime.get_or_insert(rect);
     }
     pub fn copy_text(&self, text: String) {
+        self.clear_local_copy();
         self.send(HostCommand::CopyText(text))
+    }
+    pub fn copy_png(&self, data: Vec<u8>) {
+        self.clear_local_copy();
+        self.send(HostCommand::CopyPng(data))
+    }
+    pub fn copy_local<T: 'static>(&self, text: String, data: T) {
+        use std::hash::{BuildHasher, RandomState};
+        let marker = format!(
+            "qingban-{:016x}",
+            RandomState::new().hash_one(self.frame_id())
+        );
+        *self.0.clipboard.borrow_mut() = Some((marker.clone(), Rc::new(data)));
+        self.send(HostCommand::CopyLocal(text, marker));
+    }
+    pub fn local_copy<T: 'static>(&self) -> Option<Rc<T>> {
+        self.0
+            .clipboard
+            .borrow()
+            .as_ref()?
+            .1
+            .clone()
+            .downcast()
+            .ok()
+    }
+    pub fn local_paste<T: 'static>(&self) -> Option<Rc<T>> {
+        let copy = self.0.clipboard.borrow();
+        let (marker, data) = copy.as_ref()?;
+        if !self.input(|i| i.paste_marker.as_ref() == Some(marker)) {
+            return None;
+        }
+        data.clone().downcast().ok()
+    }
+    pub fn clear_local_copy(&self) {
+        self.0.clipboard.borrow_mut().take();
     }
     pub fn wants_keyboard_input(&self) -> bool {
         self.memory(|m| m.focused().is_some())

@@ -26,7 +26,7 @@ description: 通过轻办（Qingban）MCP 分析已授权的 XLSX、CSV 与彩�
 
 1. **定位**　调用 `list_workbooks`，参数为 `{}`。用 `active`、`name`、`path`、`sheet` 确认工作簿。按 `selections` 的 `id`、`color_name` 和 `address` 定位边框颜色和范围。目标有歧义先澄清。只问文件、工作表或选区时到此结束。
 2. **授权**　检查 `access`。已有范围足够就复用本连接的 `grant_id`。否则向 `request_access` 传真实 `workbook_id`、用途 `reason`、`scope="selection"` 和所需 `selections`。只有确需原始整表或跨工作表时才请求 `scope="workbook"`。以实际批准为准。拒绝、超时或范围不足时停止相关读取，不重复弹窗、不扩大权限、不绕过授权。
-3. **核对**　用 `inspect_workbook` 传 `grant_id`、`preview=0`，单块用 `source`，整本用 `sheet`。样本不能证明全量。选区默认无表头，按视图顺序读取。整本默认首行表头，可能包含隐藏、筛掉和未保存的行。公式仅读缓存。
+3. **核对**　用 `inspect_workbook` 传 `grant_id`、`preview=0`，单块用 `source`，整本用 `sheet`。样本不能证明全量。选区默认无表头，按视图顺序读取。整本默认首行表头，可能包含隐藏、筛掉和未保存的行。核对 `cached_formulas`、`recalculated_formulas` 和 `missing_formula_values`，说明过期缓存及缺值风险。旧版可能没有重算计数，勿视为已重算。
 4. **计算**　向 `run_analysis` 传 `grant_id` 和 `script`。分析选区时另传 `selections` 限定本次输入，即使已开完全控制也如此。示例中的列、表头、精度和选区须替换成已核实的值。只取所需列，优先在轻办中聚合。单次查询限一个工作簿。
 5. **核验**　先检查工具错误和 `isError`。核对 `sources` 的导入警告和缺失公式值，检查 `reports.result` 或各命名报表的 `rows`、`preview`、`truncated`。用全量聚合验证数字，不对截断预览求和。说明口径、单位、范围和缺失数据，仅按需展示脱敏明细。
 6. **结束**　如需制图或插入，先完成下方流程。任务成功、失败或取消后，用 `release_access` 释放仍有效的普通授权。完全控制由用户关闭或随连接断开结束。选区、编辑状态或连接变化后重新定位并核对授权。

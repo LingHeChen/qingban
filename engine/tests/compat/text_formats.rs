@@ -118,7 +118,7 @@ fn view_filter_sort_edit_and_export() -> Result<()> {
                 value: "10".into(),
             },
         ],
-        sort: Some((5, true)),
+        sort: vec![(5, true)],
         total: Some(5),
     };
     let result = sh.project(&q, &Progress::default())?;
@@ -134,7 +134,7 @@ fn view_filter_sort_edit_and_export() -> Result<()> {
     assert_eq!(sh.input((6, 6)), "已退款");
     let q = Query {
         header: Some(0),
-        sort: Some((5, false)),
+        sort: vec![(5, false)],
         ..q
     };
     let view = sh.project(&Query { rules: vec![], ..q }, &Progress::default())?;
@@ -275,6 +275,42 @@ fn shift_xlsx_rows_columns_and_cross_sheet_references() -> Result<()> {
     Ok(())
 }
 #[test]
+fn shift_multiple_rows_and_columns_clips_partial_formula_ranges_once() -> Result<()> {
+    use qingban::office::sheet::Shift::*;
+    use std::sync::atomic::AtomicBool;
+    let stop = AtomicBool::new(false);
+    let Body::Sheet(mut b) = Body::read(Kind::Sheet, Kind::Sheet.template().to_vec())? else {
+        panic!()
+    };
+    b.sheets[0].paste((0,0),"1\t2\t3\t4\t5\n10\n20\n30\n40\n50\n60\n70\n=SUM(A2:A6)\t=SUM(A4:A8)\t=SUM(A6:A2)\t=SUM(A1:A8)")?;
+    let rows = b.shifted_range(0, ((4, 0), (2, 4)), DeleteRow, &stop)?;
+    for (c, want) in ["=SUM(A2:A3)", "=SUM(A3:A5)", "=SUM(A3:A2)", "=SUM(A1:A5)"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(rows.sheets[0].input((5, c)), *want);
+    }
+    assert!(
+        b.shifted_range(0, ((1, 0), (5, 0)), DeleteRow, &stop)
+            .is_err()
+    );
+    let shifted = rows.shifted_range(0, ((0, 0), (0, 2)), InsertCol, &stop)?;
+    assert_eq!(shifted.sheets[0].input((5, 3)), "=SUM(D2:D3)");
+    assert_eq!(shifted.sheets[0].input((0, 7)), "5");
+    let Body::Sheet(csv) = Body::read(Kind::Csv, b"a,b,c,d\r\n1,2,3\r\n4,\"5,6\",7,8".to_vec())?
+    else {
+        panic!()
+    };
+    let fewer = csv.shifted_range(0, ((0, 1), (2, 2)), DeleteCol, &stop)?;
+    assert_eq!(fewer.bytes()?, b"a,d\r\n1\r\n4,8");
+    assert_eq!(
+        csv.shifted_range(0, ((1, 0), (2, 3)), DeleteRow, &stop)?
+            .bytes()?,
+        b"a,b,c,d"
+    );
+    Ok(())
+}
+#[test]
 fn shifted_csv_keeps_raw_fields_and_pending_edits() -> Result<()> {
     use qingban::office::sheet::Shift::*;
     let data = "\u{feff}编号;说明;备注\r\n0002;\"含;分号\r\n多行\";\"a\"\"b\"\r\n0001;中文";
@@ -337,6 +373,56 @@ fn text_encodings_and_failed_save_keep_the_original() -> Result<()> {
         std::fs::read(&p)?,
         "\u{feff}编号,说明\r\n0001,中文📝".as_bytes()
     );
+    Ok(())
+}
+
+#[test]
+fn ambiguous_gbk_save_preserves_original_until_encoding_is_explicitly_changed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let original = b"\xd6\xd0,1\r\n";
+    // GBK 茅 and UTF-8 é share the same C3 A9 bytes.
+    for kind in [Kind::Markdown, Kind::Csv] {
+        let path = dir.path().join(format!("原件.{}", kind.ext()));
+        std::fs::write(&path, original)?;
+        let mut doc = Body::open(&path)?;
+        assert_eq!(doc.bytes()?, original);
+        match &mut doc {
+            Body::Markdown(m) => m.text = "茅,1\n".into(),
+            Body::Sheet(b) => assert!(b.sheets[0].set((0, 0), "茅".into())),
+            _ => unreachable!(),
+        }
+        let error = doc.save(&path).unwrap_err().to_string();
+        assert!(error.contains("GBK") && error.contains("UTF-8"), "{error}");
+        assert_eq!(std::fs::read(&path)?, original);
+        match &mut doc {
+            Body::Markdown(m) => m.utf8(),
+            Body::Sheet(b) => b.sheets[0].set_utf8(),
+            _ => unreachable!(),
+        }
+        doc.save(&path)?;
+        match Body::open(&path)? {
+            Body::Markdown(m) => assert_eq!(m.text, "茅,1\n"),
+            Body::Sheet(b) => assert_eq!(b.sheets[0].input((0, 0)), "茅"),
+            _ => unreachable!(),
+        }
+    }
+
+    // Only the whole stream is ambiguous. A later GBK-only row resolves it.
+    let Body::Sheet(mut book) = Body::read(Kind::Csv, original.repeat(2))? else {
+        unreachable!()
+    };
+    book.sheets[0].set((0, 0), "茅".into());
+    assert_eq!(book.bytes()?, b"\xc3\xa9,1\r\n\xd6\xd0,1\r\n");
+    book.sheets[0].set((0, 0), "ID".into());
+    book.sheets[0].set((1, 0), "001".into());
+    assert_eq!(book.bytes()?, b"ID,1\r\n001,1\r\n");
+
+    // The UTF-8 sequence F0 9F 92 A1 spans the two encoder chunks.
+    let mut mark = markdown::Markdown::read(original.to_vec())?;
+    mark.text = "a".repeat(64 * 1024 - 3) + "馃挕";
+    assert!(mark.bytes().is_err());
+    mark.text.push('中');
+    assert_eq!(markdown::Markdown::read(mark.bytes()?)?.text, mark.text);
     Ok(())
 }
 
@@ -415,7 +501,7 @@ fn csv_large_index_projection_and_save_to_temporary_copy() -> Result<()> {
             op: Op::Different(2),
             ..Default::default()
         }],
-        sort: Some((0, true)),
+        sort: vec![(0, true)],
         total: None,
     };
     let started = Instant::now();
@@ -514,7 +600,7 @@ fn report_header_excludes_title_and_preamble_from_filters_and_exports() -> Resul
                 ..Default::default()
             },
         ],
-        sort: Some((1, true)),
+        sort: vec![(1, true)],
         total: Some(1),
     };
     let projected = sh.project(&q, &Progress::default())?;

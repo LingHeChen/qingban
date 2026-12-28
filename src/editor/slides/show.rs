@@ -4,6 +4,8 @@ use super::*;
 use animation::{Clock, Sample};
 use qingban::office::slides::Jump;
 use transition::Outgoing;
+mod ink;
+mod overview;
 
 pub(super) fn button_width(narrow: bool) -> f32 {
     if narrow { 60. } else { 94. }
@@ -77,6 +79,17 @@ pub(super) fn button(ui: &mut Pane, d: &Deck, v: &mut View, narrow: bool) {
             v.start_presentation(u.ctx(), true);
             v.presentation.as_mut().unwrap().speaker = true;
         }
+        if menus::item(u, "自定义放映", "", true) {
+            custom::open(v, d);
+        }
+        if menus::item(u, "幻灯片总览", "放映时按 G", true) {
+            v.start_presentation(u.ctx(), false);
+            v.presentation.as_mut().unwrap().start_overview = true;
+        }
+        if menus::item(u, "用画笔放映", "放映时按 I", true) {
+            v.start_presentation(u.ctx(), false);
+            v.presentation.as_mut().unwrap().start_pen = true;
+        }
         if menus::item(u, "切换、动画和备注", "", true) {
             v.inspector.open();
         }
@@ -87,6 +100,11 @@ pub(super) fn button(ui: &mut Pane, d: &Deck, v: &mut View, narrow: bool) {
         u.separator();
         shortcut_row(u, [("C", "控制条"), ("K", "播放 / 暂停"), ("M", "静音")]);
         shortcut_row(u, [("J", "后退 5 秒"), ("L", "前进 5 秒"), ("B", "黑屏")]);
+        u.label(
+            Caption::new("画笔仅在本次放映中保留，按 E 清除本页。")
+                .size(12.)
+                .color(SUB),
+        );
         u.add_space(4.);
     });
     if start || ui.is_enabled() && ui.input(|i| i.key_pressed(Key::F5)) {
@@ -129,10 +147,20 @@ pub(super) struct Laser {
 pub(in crate::editor) struct Presentation {
     entered_fullscreen: bool,
     pub(in crate::editor) black: bool,
+    start_overview: bool,
+    start_pen: bool,
+    overview: Option<overview::Overview>,
+    pub(super) pen: ink::Pen,
     digits: String,
     expires: f64,
     error: Option<String>,
+    external: Option<url::Url>,
     page: Option<usize>,
+    // Keep the editor, media and animation keyed by the real slide. Only
+    // navigation / speaker controls address a slot in the custom sequence.
+    route: Option<Vec<usize>>,
+    cursor: usize,
+    pub(super) return_panel: Option<Box<custom::Panel>>,
     previous: Option<usize>,
     pub(in crate::editor) revision: u64,
     pub(in crate::editor) speaker: bool,
@@ -148,6 +176,30 @@ pub(in crate::editor) struct Presentation {
 }
 
 impl View {
+    pub(super) fn start_custom_presentation(
+        &mut self,
+        ctx: &CanvasContext,
+        d: &Deck,
+        id: u32,
+        speaker: bool,
+    ) -> bool {
+        let Some(mut pages) = d.custom_pages(id) else {
+            self.message("放映方案引用了已移除的页面");
+            return false;
+        };
+        pages.retain(|&i| !d.slides[i].scene.hidden);
+        let Some(&first) = pages.first() else {
+            self.message("此方案中的幻灯片全部隐藏，无法放映");
+            return false;
+        };
+        self.goto(first);
+        self.start_presentation(ctx, speaker);
+        if let Some(show) = &mut self.presentation {
+            show.route = Some(pages);
+            show.speaker = speaker;
+        }
+        true
+    }
     pub(super) fn start_presentation(&mut self, ctx: &CanvasContext, windowed: bool) {
         self.inspector.reset_preview();
         self.media.leave_page();
@@ -166,18 +218,51 @@ impl View {
 
     pub(in crate::editor) fn end_presentation(&mut self, ctx: &CanvasContext) {
         self.media.leave_page();
-        if self
-            .presentation
-            .take()
-            .is_some_and(|s| s.entered_fullscreen)
-        {
-            ctx.send(HostCommand::Fullscreen(false));
+        if let Some(show) = self.presentation.take() {
+            if let Some(panel) = show.return_panel {
+                self.inspector.custom = Some(panel);
+            }
+            if show.entered_fullscreen {
+                ctx.send(HostCommand::Fullscreen(false));
+            }
         }
         self.jump = true;
     }
 }
 
 impl Presentation {
+    pub(super) fn position(&self, index: usize) -> usize {
+        if self.route.is_some() {
+            self.cursor
+        } else {
+            index
+        }
+    }
+    pub(super) fn count(&self, d: &Deck) -> usize {
+        self.route.as_ref().map_or(d.slides.len(), Vec::len)
+    }
+    pub(super) fn physical(&self, slot: usize) -> Option<usize> {
+        self.route
+            .as_ref()
+            .map_or(Some(slot), |r| r.get(slot).copied())
+    }
+    pub(super) fn neighbor(&self, d: &Deck, index: usize, forward: bool) -> Option<usize> {
+        let Some(route) = &self.route else {
+            return neighbor(d, index, forward);
+        };
+        if forward {
+            (self.cursor + 1 < route.len()).then_some(self.cursor + 1)
+        } else {
+            self.cursor.checked_sub(1)
+        }
+    }
+    fn linked_slot(&self, index: usize) -> Option<usize> {
+        let Some(route) = &self.route else {
+            return Some(index);
+        };
+        // Repeated slides are distinct stops. Prefer the next occurrence.
+        ((self.cursor + 1..route.len()).chain(0..=self.cursor)).find(|&i| route[i] == index)
+    }
     pub(in crate::editor) fn trace(&self) -> String {
         format!(
             "step={} transition={} speaker={} triggers={} laser={}",
@@ -189,9 +274,11 @@ impl Presentation {
         )
     }
     pub(in crate::editor) fn clear_page(&mut self) {
+        self.external = None;
         self.digits.clear();
         self.error = None;
         self.black = false;
+        self.pen.stop();
         self.laser = None;
         self.triggers.clear();
         self.page = None;
@@ -284,8 +371,11 @@ fn schedule(ctx: &CanvasContext, delay: f64) {
 }
 
 impl Presentation {
+    pub(super) fn in_overview(&self) -> bool {
+        self.overview.is_some()
+    }
     pub(super) fn time(&self, raw: f64) -> f64 {
-        if self.black {
+        if self.black || self.external.is_some() || self.in_overview() {
             self.paused_at - self.offset
         } else {
             raw - self.offset
@@ -310,15 +400,20 @@ impl Presentation {
         &mut self,
         d: &Deck,
         v: &mut View,
-        index: usize,
+        slot: usize,
         now: f64,
         at_end: bool,
         animate: bool,
     ) {
+        let Some(index) = self.physical(slot).filter(|i| *i < d.slides.len()) else {
+            return;
+        };
         let from = v.index;
-        if index != from {
-            self.previous = Some(from);
+        let old = self.position(from);
+        if slot != old {
+            self.previous = Some(old);
         }
+        self.cursor = slot;
         let after = &d.slides[index];
         let duration = after.scene.transition.duration;
         let outgoing = if animate && from != index && !v.reduce_motion && duration > 0. {
@@ -381,12 +476,17 @@ impl Presentation {
         let r = ui.max_rect();
         ui.painter().rect_filled(r, 0, Ink::BLACK);
         let resp = ui.interact(r, ui.id().with("show"), Interaction::click());
-        let enabled = ui.is_enabled();
+        let enabled = ui.is_enabled() && self.external.is_none();
         let raw = ui.input(|i| i.time.unwrap_or_default());
         let ctx = ui.ctx().clone();
         let key = |k| enabled && ctx.input(|i| i.modifiers == Modifiers::NONE && i.key_pressed(k));
-        if key(Key::Escape) {
-            return true;
+        if key(Key::Escape) && !self.in_overview() {
+            if self.pen.active && !self.black {
+                self.pen.stop();
+                self.changed(&ctx);
+            } else {
+                return true;
+            }
         }
         if key(Key::P) {
             self.speaker = !self.speaker;
@@ -401,9 +501,47 @@ impl Presentation {
                 self.outgoing = Some(Outgoing::opening(now));
             }
         }
+        let count = self.count(d);
+        let current = self.position(v.index);
+        let close_overview = self.in_overview() && key(Key::G);
+        if !self.black
+            && !self.in_overview()
+            && (std::mem::take(&mut self.start_overview) || key(Key::G))
+        {
+            if let Some(picker) = overview::Overview::new(d, current, self.route.as_deref()) {
+                self.overview = Some(picker);
+                self.pen.stop();
+                self.paused_at = raw;
+                self.digits.clear();
+                self.error = None;
+                v.media.blackout(true);
+                self.changed(&ctx);
+            } else {
+                self.warn("没有可供总览的非隐藏页".into(), self.time(raw));
+            }
+        }
+        if let Some(picker) = &mut self.overview {
+            let to = self
+                .private_target
+                .take()
+                .filter(|i| *i < count)
+                .or_else(|| close_overview.then_some(current))
+                .or_else(|| picker.draw(ui, d, v));
+            if let Some(index) = to {
+                self.overview = None;
+                self.offset += (raw - self.paused_at).max(0.);
+                if index != current {
+                    self.navigate(d, v, index, self.time(raw), false, false);
+                } else {
+                    v.media.blackout(false);
+                }
+                self.changed(&ctx);
+            }
+            return false;
+        }
         // The speaker has already confirmed a destination. The draft page
         // number never enters the audience event stream or hint banner.
-        if let Some(index) = self.private_target.take().filter(|i| *i < d.slides.len()) {
+        if let Some(index) = self.private_target.take().filter(|i| *i < count) {
             let black = self.black;
             self.navigate(d, v, index, self.time(raw), false, false);
             self.black = black;
@@ -431,19 +569,34 @@ impl Presentation {
         if self.black {
             return false;
         }
+        if key(Key::I) || std::mem::take(&mut self.start_pen) {
+            self.pen.toggle();
+            self.digits.clear();
+            self.error = None;
+            self.changed(&ctx);
+        }
         let now = self.time(raw);
-        let count = d.slides.len();
         let submitting = !self.digits.is_empty() && now < self.expires && key(Key::Enter);
         if enabled
             && ui.input(|i| i.modifiers == Modifiers::NONE)
             && let Some(target) = self.jump(ui, count, now)
-            && target != v.index
+            && target != self.position(v.index)
         {
             self.navigate(d, v, target, now, false, false);
             return false;
         }
-        let first = || d.slides.iter().position(|s| !s.scene.hidden).unwrap_or(0);
+        let custom = self.route.is_some();
+        let first = || {
+            if custom {
+                0
+            } else {
+                d.slides.iter().position(|s| !s.scene.hidden).unwrap_or(0)
+            }
+        };
         let last = || {
+            if custom {
+                return count - 1;
+            }
             d.slides
                 .iter()
                 .rposition(|s| !s.scene.hidden)
@@ -459,11 +612,17 @@ impl Presentation {
         let slide = &d.slides[v.index];
         let transition = &slide.scene.transition;
         let anim = &slide.scene.animation;
+        let turn = if enabled {
+            ui.page_turn("ppt-show", r, true)
+        } else {
+            0
+        };
         let next_key = key(Key::Space)
             || key(Key::Enter) && !submitting
             || key(Key::ArrowRight)
-            || key(Key::ArrowDown);
-        let prev_key = key(Key::ArrowLeft) || key(Key::ArrowUp);
+            || key(Key::ArrowDown)
+            || turn > 0;
+        let prev_key = key(Key::ArrowLeft) || key(Key::ArrowUp) || turn < 0;
         if let Some(old) = &self.outgoing {
             if now < self.clock.start {
                 if next_key || resp.clicked() {
@@ -471,7 +630,10 @@ impl Presentation {
                     self.clock.start = now;
                     self.changed(&ctx);
                 } else if prev_key || resp.secondary_clicked() {
-                    if let Some(target) = old.index {
+                    if let Some(target) = old
+                        .index
+                        .and_then(|n| if custom { self.previous } else { Some(n) })
+                    {
                         self.navigate(d, v, target, now, true, false);
                     } else {
                         self.outgoing = None;
@@ -512,13 +674,31 @@ impl Presentation {
         }
         paint::slide(ui, page, d.width, slide, v, true, Some(&sample));
         self.pointer(ui, page, raw);
-        let transport = v.media.controls(ui, r, true);
+        if let Some(url) = &self.external {
+            if links::confirm(&ctx, url) {
+                self.external = None;
+                self.offset += (raw - self.paused_at).max(0.);
+                self.changed(&ctx);
+            }
+            return false;
+        }
+        let writing = self.pen.draw(ui, v.index, page, enabled);
+        if enabled
+            && ui.input(|i| {
+                i.pointer.any_released() && writing
+                    || i.key_pressed(Key::E)
+                    || i.key_pressed(Key::Z)
+            })
+        {
+            self.changed(&ctx);
+        }
+        let transport = writing || v.media.controls(ui, r, true);
         if !enabled {
             return false;
         }
         let pointer = ui
             .input(|i| i.pointer.interact_pos())
-            .filter(|p| page.contains(*p));
+            .filter(|p| !writing && page.contains(*p));
         let hover =
             pointer.and_then(|p| target(slide, &sample, page, [0., 0., d.width, d.height], p));
         let media_hit = match hover {
@@ -535,11 +715,23 @@ impl Presentation {
         let clicked = resp.clicked() && !transport;
         if clicked && let Some(Action::Link(link)) = hover {
             let target = match link {
-                Jump::Part(path) => d.linked_slide(path),
+                Jump::Part(_) | Jump::Slide(_) => {
+                    d.link_index(link).and_then(|i| self.linked_slot(i))
+                }
+                Jump::Web(address) => {
+                    if let Some(url) = links::web(address) {
+                        self.external = Some(url);
+                        self.paused_at = raw;
+                    } else {
+                        self.warn("不支持该网页地址".into(), now);
+                    }
+                    self.changed(&ctx);
+                    return false;
+                }
                 Jump::First => Some(first()),
                 Jump::Last => Some(last()),
-                Jump::Next => neighbor(d, v.index, true),
-                Jump::Previous => neighbor(d, v.index, false),
+                Jump::Next => self.neighbor(d, v.index, true),
+                Jump::Previous => self.neighbor(d, v.index, false),
                 Jump::Back => self.previous.filter(|i| *i < count),
                 Jump::End => return true,
             };
@@ -612,6 +804,7 @@ impl Presentation {
         }
         self.hint(ui, count, now);
         if !v.manual_slides
+            && !writing
             && self.clock.step >= anim.clicks()
             && let Some(after) = transition.after
         {
@@ -623,12 +816,13 @@ impl Presentation {
             }
         }
         if forward || key(Key::PageDown) {
-            let Some(index) = neighbor(d, v.index, true) else {
-                return true;
+            let Some(index) = self.neighbor(d, v.index, true) else {
+                // A swipe at the end should not accidentally close the show.
+                return turn == 0;
             };
             self.navigate(d, v, index, now, false, !key(Key::PageDown));
         } else if (back || key(Key::PageUp))
-            && let Some(index) = neighbor(d, v.index, false)
+            && let Some(index) = self.neighbor(d, v.index, false)
         {
             self.navigate(d, v, index, now, back, false);
         }

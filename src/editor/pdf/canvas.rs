@@ -441,6 +441,9 @@ fn drag(ui: &Pane, resp: &Hit, page: Page, d: &mut Pdf, v: &mut View) {
         }
         if !matches!(gesture, Gesture::Pen(_)) {
             decorate(ui.painter(), page.rect(&next), false);
+            // Ink follows the device path. Moving the paper underneath a
+            // stationary pen would record strokes the user did not draw.
+            reveal_drag(ui, last, Delta::ZERO);
         }
         v.pdf.editor.gesture = Some(gesture);
         return;
@@ -525,6 +528,12 @@ fn context(resp: &Hit, d: &mut Pdf, v: &mut View) {
                 return;
             }
             if Tool::from_content(&draft.item.content) == Tool::Image
+                && menus::item(u, "裁切图片…", "", true)
+            {
+                crop::start(u.ctx(), d, v);
+                return;
+            }
+            if Tool::from_content(&draft.item.content) == Tool::Image
                 && menus::item(u, "替换图片…", "", true)
             {
                 content::replace_image(v);
@@ -569,6 +578,14 @@ pub(super) fn show(ui: &mut Pane, rect: Rect, d: &mut Pdf, v: &mut View) {
         && let Some(pos) = hit.interact_pointer_pos()
     {
         clicked(page, pos, d, v, hit.secondary_clicked());
+        if hit.double_clicked()
+            && v.pdf.editor.draft.as_ref().is_some_and(|draft| {
+                Tool::from_content(&draft.item.content) == Tool::Image
+                    && page.bounds(draft.item.rect).contains(pos)
+            })
+        {
+            content::replace_image(v);
+        }
         ui.ctx().request_repaint();
     }
     context(&hit, d, v);
@@ -628,6 +645,9 @@ pub(super) fn show(ui: &mut Pane, rect: Rect, d: &mut Pdf, v: &mut View) {
             if matches!(item.id, ItemId::Original(_)) {
                 Cursor::Text
             } else {
+                if Tool::from_content(&item.content) == Tool::Image && !page.background(item) {
+                    hit.on_hover_text("双击替换图片，拖动调整位置");
+                }
                 Cursor::Grab
             }
         } else {

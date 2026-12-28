@@ -52,6 +52,33 @@ fn marked(h: &mut Harness) -> usize {
 }
 
 #[test]
+fn fill_preview_changes_direction_and_the_whole_edit_can_be_undone() {
+    let mut h = Harness::new();
+    h.size = vec2(830., 552.);
+    let doc = Body::read(
+        Kind::Csv,
+        "编号,城市\n001,上海\n002,\n003,\n004,杭州\n"
+            .as_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    h.app.add("订单.csv".into(), None, doc);
+    h.idle();
+    command(&mut h, "B1:B5", "填充空白…");
+    wait_text(&mut h, "将填充 2 个空白格");
+    wait_text(&mut h, "B2 → B3");
+    h.click_label("同下方");
+    wait_text(&mut h, "B5 → B4");
+    assert!(!h.tab().dirty());
+    h.click_label("应用填充");
+    assert_eq!(h.sheet().input((2, 1)), "杭州");
+    assert_eq!(h.sheet().input((3, 1)), "杭州");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.sheet().input((2, 1)), "");
+    assert!(!h.tab().dirty());
+}
+
+#[test]
 fn preview_requires_overwrite_confirmation_and_undo_restores_all_fields() {
     let mut h = table();
     command(&mut h, "C1:C5", "数据分列…");

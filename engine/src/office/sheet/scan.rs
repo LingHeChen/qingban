@@ -20,6 +20,7 @@ pub(super) struct Entry {
     pub end: u32,
 }
 pub(super) struct Tail {
+    pub last_data_row: usize,
     pub data: Range<u64>,
     pub envelope: String,
     pub formula_rows: Vec<u32>,
@@ -30,8 +31,9 @@ pub(super) struct Scanner {
     scratch: Vec<u8>,
     bom: u64,
     next: usize,
+    last_data_row: usize,
     pub last_col: usize,
-    pub heights: Vec<(usize, f32)>,
+    pub heights: Vec<(usize, Option<f32>, bool)>,
     data_start: u64,
     data_end: Option<u64>,
     formulas: Vec<u32>,
@@ -96,6 +98,7 @@ impl Scanner {
                 scratch,
                 bom,
                 next: 0,
+                last_data_row: 0,
                 last_col: 0,
                 heights: Vec::new(),
                 data_start,
@@ -141,6 +144,7 @@ impl Scanner {
                         visit(row.number, None, &values)?;
                     }
                     self.next = row.number + 1;
+                    self.last_data_row = row.number;
                     used += row.len;
                 }
                 if used > 0 {
@@ -177,13 +181,14 @@ impl Scanner {
             let start = self.reader.buffer_position() + self.bom;
             if raw_boundary && current.is_none() && self.data_end.is_none() {
                 let mut stream = self.reader.stream();
-                if let Some(row) = plain::read(stream.fill_buf()?, |_| {}) {
+                if let Some(row) = plain::projected(stream.fill_buf()?, |_| {}) {
                     ensure!(
                         row.number >= self.next && row.number < ROWS,
                         "无效或乱序的工作表行号"
                     );
                     stream.consume(row.len);
                     self.next = row.number + 1;
+                    self.last_data_row = row.number;
                     self.last_col = self.last_col.max(row.last_col);
                     rows.push(Entry {
                         number: row.number as u32,
@@ -212,11 +217,15 @@ impl Scanner {
                         );
                         self.next = r + 1;
                         col = 0;
-                        if let Some(a) = t.try_get_attribute("ht")?
-                            && let Ok(h) = a.value.parse::<f32>()
-                            && dimensions::valid_height(h)
-                        {
-                            self.heights.push((r, h));
+                        let hidden = t
+                            .try_get_attribute("hidden")?
+                            .is_some_and(|a| matches!(a.value.as_ref(), "1" | "true"));
+                        let height = t
+                            .try_get_attribute("ht")?
+                            .and_then(|a| a.value.parse::<f32>().ok())
+                            .filter(|&h| dimensions::valid_height(h));
+                        if hidden || height.is_some() {
+                            self.heights.push((r, height, hidden));
                         }
                         let e = Entry {
                             number: r as u32,
@@ -230,6 +239,7 @@ impl Scanner {
                         }
                     }
                     "c" if current.is_some() => {
+                        self.last_data_row = self.next - 1;
                         if let Some(a) = t.try_get_attribute("r")? {
                             let mut n = 0;
                             for ch in a.value.bytes().take_while(u8::is_ascii_alphabetic) {
@@ -290,6 +300,7 @@ impl Scanner {
         let doc = Document::parse(&envelope)?;
         let layout = Layout::read(doc.root_element());
         Ok(Tail {
+            last_data_row: self.last_data_row,
             data,
             envelope,
             formula_rows: std::mem::take(&mut self.formulas),
@@ -314,7 +325,10 @@ mod tests {
     #[test]
     fn stale_bounds_and_malformed_rows() -> Result<()> {
         let run = AtomicBool::new(false);
-        let p = build(r#"<row r="700001"><c r="XZ700001"><v>17</v></c></row>"#, "")?;
+        let p = build(
+            r#"<row r="700001"><c r="XZ700001"><v>17</v></c></row><row r="900001" ht="55" customHeight="1"/>"#,
+            "",
+        )?;
         p.ensure(ROWS, &run)?;
         let at = parse_address("XZ700001").unwrap();
         assert_eq!(p.extent(), at);

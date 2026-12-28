@@ -14,6 +14,7 @@ pub(super) struct Value<'a> {
     pub col: usize,
     pub style: usize,
     pub shared: bool,
+    pub inline: bool,
     pub raw: &'a str,
 }
 
@@ -33,18 +34,26 @@ fn digits(s: &[u8]) -> Option<(usize, &[u8])> {
     (len != 0).then_some((n, &s[len..]))
 }
 
-pub(super) fn read<'a>(input: &'a [u8], visit: impl FnMut(Value<'a>)) -> Option<Row> {
-    parse::<false>(input, visit)
+pub(super) fn read<'a>(input: &'a [u8], mut visit: impl FnMut(Value<'a>)) -> Option<Row> {
+    parse::<false>(input, |value, _| visit(value))
 }
 
-// Only the read-only processor can consume inline text without preserving
-// formatting. Escaped, multiline and rich text stay with the full XML parser.
-#[cfg(feature = "engine")]
-pub(super) fn projected<'a>(input: &'a [u8], visit: impl FnMut(Value<'a>)) -> Option<Row> {
-    parse::<true>(input, visit)
+// Indexing and read-only scans leave the original row untouched. Escaped,
+// multiline and rich text stay with the full XML parser.
+pub(super) fn projected<'a>(input: &'a [u8], mut visit: impl FnMut(Value<'a>)) -> Option<Row> {
+    parse::<true>(input, |value, _| visit(value))
 }
 
-fn parse<'a, const INLINE: bool>(input: &'a [u8], mut visit: impl FnMut(Value<'a>)) -> Option<Row> {
+/// Supply the exact original cell bytes for address-only edits. As for all
+/// speculative reads, discard the callbacks if the row does not match in full.
+pub(super) fn cells<'a>(input: &'a [u8], mut visit: impl FnMut(usize, &'a [u8])) -> Option<Row> {
+    parse::<true>(input, |v, cell| visit(v.col, cell))
+}
+
+fn parse<'a, const INLINE: bool>(
+    input: &'a [u8],
+    mut visit: impl FnMut(Value<'a>, &'a [u8]),
+) -> Option<Row> {
     let start = input.strip_prefix(b"<row r=\"")?;
     let (r, rest) = digits(start)?;
     let number = r.checked_sub(1)?;
@@ -52,6 +61,7 @@ fn parse<'a, const INLINE: bool>(input: &'a [u8], mut visit: impl FnMut(Value<'a
     let row_id = &start[..start.len() - rest.len() + 1];
     let mut last = 0;
     while let Some(addr) = s.strip_prefix(b"<c r=\"") {
+        let cell = s;
         let mut col = 0;
         let mut k = 0;
         while let Some(&b) = addr.get(k) {
@@ -112,12 +122,16 @@ fn parse<'a, const INLINE: bool>(input: &'a [u8], mut visit: impl FnMut(Value<'a
             {
                 return None;
             }
-            visit(Value {
-                col: col - 1,
-                style: style.unwrap_or_default(),
-                shared: false,
-                raw,
-            });
+            visit(
+                Value {
+                    col: col - 1,
+                    style: style.unwrap_or_default(),
+                    shared: false,
+                    inline: true,
+                    raw,
+                },
+                &cell[..cell.len() - s.len()],
+            );
             continue;
         }
         let value = s.strip_prefix(b"><v>")?;
@@ -132,12 +146,16 @@ fn parse<'a, const INLINE: bool>(input: &'a [u8], mut visit: impl FnMut(Value<'a
             return None;
         }
         s = value[len..].strip_prefix(b"</v></c>")?;
-        visit(Value {
-            col: col - 1,
-            style: style.unwrap_or(0),
-            shared,
-            raw: std::str::from_utf8(&value[..len]).ok()?,
-        });
+        visit(
+            Value {
+                col: col - 1,
+                style: style.unwrap_or(0),
+                shared,
+                inline: false,
+                raw: std::str::from_utf8(&value[..len]).ok()?,
+            },
+            &cell[..cell.len() - s.len()],
+        );
     }
     if last == 0 || !s.starts_with(b"</row>") {
         return None;
@@ -151,12 +169,12 @@ fn parse<'a, const INLINE: bool>(input: &'a [u8], mut visit: impl FnMut(Value<'a
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "engine")]
     #[test]
     fn projected_inline_text_only_accepts_complete_literals() {
         let valid = r#"<row r="17"><c r="C17" s="1" t="inlineStr"><is><t>门店 03</t></is></c><c r="D17"><v>1</v></c></row>"#;
         let mut values = vec![];
         let row = projected(valid.as_bytes(), |v| values.push(v)).unwrap();
+        assert!(values[0].inline && !values[1].inline);
         assert_eq!(
             (row.number, row.len, values[0].raw, values[1].raw),
             (16, valid.len(), "门店 03", "1")

@@ -16,10 +16,23 @@ use std::{
     collections::{BTreeMap, HashMap},
     io::{Cursor, Read, Write},
     ops::Range,
-    rc::Rc,
     sync::Arc,
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+/// Proleptic Gregorian (year, month, day), relative to 1970-01-01 UTC.
+/// Worksheet serial-number conventions are handled by the caller.
+pub(crate) fn calendar_date(days_since_epoch: i64) -> (i64, i64, i64) {
+    let z = days_since_epoch + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let ordinal = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * ordinal + 2) / 153;
+    let d = ordinal - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (era * 400 + yoe + i64::from(m <= 2), m, d)
+}
 
 type Changes = BTreeMap<String, Vec<u8>>;
 type Relations = HashMap<String, String>;
@@ -42,6 +55,9 @@ impl Package {
     }
     fn workbook_file(path: &std::path::Path) -> Result<Self> {
         Self::with_limit(Source::open(path)?, 4 * 1024 * 1024 * 1024)
+    }
+    fn workbook_snapshot(file: std::fs::File) -> Result<Self> {
+        Self::with_limit(Source::temporary(file)?, 4 * 1024 * 1024 * 1024)
     }
     fn with_limit(data: Source, limit: u64) -> Result<Self> {
         let mut zip =
@@ -273,7 +289,11 @@ fn replace_attrs(n: Node, fields: &[(&str, String)]) -> String {
         {
             let r = a.range_value();
             let start = n.range().start;
-            edits.push((r.start - start..r.end - start, esc(value)));
+            let mut value = esc(value);
+            if result.as_bytes().get(r.start - start - 1) == Some(&b'\'') {
+                value = value.replace('\'', "&apos;");
+            }
+            edits.push((r.start - start..r.end - start, value));
         } else {
             result.push_str(&format!(" {name}=\"{}\"", esc(value)))
         }

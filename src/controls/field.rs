@@ -2,6 +2,7 @@
 //! selection, scroll and caret state. The editable string and undo history
 //! belong to the corresponding worksheet, paragraph or note.
 use super::*;
+use std::cmp::Ordering;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -48,6 +49,7 @@ impl Preedit {
 #[derive(Default, Clone, Copy)]
 struct FieldState {
     selection: TextRange,
+    unit_drag: Option<UnitDrag>,
     scroll: f32,
     preferred_x: Option<f32>,
     blink_start: f64,
@@ -66,9 +68,6 @@ fn byte(s: &str, at: usize) -> usize {
 fn bytes(s: &str, r: Range<usize>) -> Range<usize> {
     let lo = byte(s, r.start);
     lo..lo + byte(&s[lo..], r.len())
-}
-pub fn delete_chars(s: &mut String, r: Range<usize>) {
-    s.replace_range(bytes(s, r), "")
 }
 fn neighbor(s: &str, at: usize, right: bool, word: bool) -> usize {
     let split = byte(s, at);
@@ -98,16 +97,44 @@ fn neighbor(s: &str, at: usize, right: bool, word: bool) -> usize {
         }
     }
 }
-fn word_at(s: &str, at: usize) -> TextRange {
-    let mut start = 0;
-    for word in s.split_word_bounds() {
-        let end = start + word.chars().count();
-        if at < end {
-            return TextRange::two(TextOffset::new(start), TextOffset::new(end));
-        }
-        start = end;
+// Keep both edges of the originally clicked word or paragraph. A drag that
+// reverses direction must switch anchors without dropping the first unit.
+#[derive(Clone, Copy)]
+pub(crate) struct UnitDrag {
+    first: TextRange,
+    paragraph: bool,
+}
+fn word_at(s: &str, at: usize, paragraph: bool) -> TextRange {
+    // Only a hard newline separates paragraphs. Limit word segmentation to
+    // that paragraph, especially when editing a long Markdown document.
+    let mut i = byte(s, at);
+    if s[..i].ends_with('\r') && s[i..].starts_with('\n') {
+        i -= 1;
     }
-    TextRange::one(TextOffset::new(start))
+    let start = s[..i].rfind(['\r', '\n']).map_or(0, |n| n + 1);
+    let end = s[i..].find(['\r', '\n']).map_or(s.len(), |n| i + n);
+    let r = if paragraph {
+        start..end
+    } else {
+        let w = qingban::word_range(&s[start..end], i - start);
+        start + w.start..start + w.end
+    };
+    let from = s[..r.start].chars().count();
+    let to = from + s[r].chars().count();
+    TextRange::two(TextOffset::new(from), TextOffset::new(to))
+}
+impl UnitDrag {
+    pub(crate) fn extend(self, text: &str, at: usize, field_order: Ordering) -> TextRange {
+        let next = word_at(text, at, self.paragraph);
+        let backwards = field_order
+            .then_with(|| next.secondary.index.cmp(&self.first.secondary.index))
+            .is_lt();
+        if backwards {
+            TextRange::two(self.first.primary, next.secondary)
+        } else {
+            TextRange::two(self.first.secondary, next.primary)
+        }
+    }
 }
 impl FieldState {
     fn clamp(&mut self, len: usize) {
@@ -209,6 +236,7 @@ pub struct TextField<'a> {
     color: Ink,
     hint: String,
     limit: usize,
+    selection_highlight: Option<Range<usize>>,
     custom: Option<&'a mut LayoutText<'a>>,
 }
 pub struct FieldResult {
@@ -235,6 +263,7 @@ impl<'a> TextField<'a> {
             color: Ink(0x243336ff),
             hint: String::new(),
             limit: usize::MAX,
+            selection_highlight: None,
             custom: None,
         }
     }
@@ -250,6 +279,38 @@ impl<'a> TextField<'a> {
         ctx.data(|s| s.get_temp::<FieldState>(id))
             .map(|s| s.selection)
     }
+    /// Keep the original unit when a gesture crosses into another field.
+    pub(crate) fn unit_drag(ctx: &CanvasContext, id: Id) -> Option<UnitDrag> {
+        ctx.data(|s| s.get_temp::<FieldState>(id))?.unit_drag
+    }
+    /// A caret hit snaps to the nearest edge. Multi-clicks should target the
+    /// glyph under the pointer even on the right half of a word's last letter.
+    pub(crate) fn unit_index(layout: &ParagraphLayout, delta: Delta, at: TextOffset) -> usize {
+        let row = &layout.rows[layout.row_for(at)];
+        if at.index > 0
+            && (delta.x < row.x_for(at.index) && at.index > row.start()
+                || delta.y < row.y && at.index == row.start())
+        {
+            at.index - 1
+        } else {
+            at.index
+        }
+    }
+    /// Move the active end of a selection whose anchor belongs to a different
+    /// field, using exactly the same grapheme, word and row rules.
+    pub(crate) fn next_offset(
+        layout: &ParagraphLayout,
+        index: usize,
+        key: Key,
+        mods: Modifiers,
+    ) -> usize {
+        let mut state = FieldState {
+            selection: TextRange::one(TextOffset::new(index)),
+            ..Default::default()
+        };
+        state.navigate(layout.text(), layout, key, mods);
+        state.selection.primary.index
+    }
     pub fn id(mut self, v: Id) -> Self {
         self.id = Some(v);
         self
@@ -264,6 +325,12 @@ impl<'a> TextField<'a> {
     }
     pub fn char_limit(mut self, v: usize) -> Self {
         self.limit = v;
+        self
+    }
+    /// Paint a document selection spanning multiple independent fields.
+    /// Native cursor and IME state still belong only to the focused field.
+    pub fn selection_highlight(mut self, range: Option<Range<usize>>) -> Self {
+        self.selection_highlight = range;
         self
     }
     pub fn interactive(mut self, v: bool) -> Self {
@@ -436,24 +503,58 @@ impl<'a> TextField<'a> {
                     self.align.1.offset(extra.y),
                 )
         };
-        let (p, now) = u.input(|i| (i.pointer, i.time.unwrap_or(0.)));
+        let (p, now, shift, composing) = u.input(|i| {
+            (
+                i.pointer,
+                i.time.unwrap_or(0.),
+                i.modifiers.shift,
+                i.preedit.is_some(),
+            )
+        });
+        if !p.primary_down() && !p.any_released() || composing {
+            state.unit_drag = None;
+        }
         if enabled {
             hit = hit.on_hover_cursor(Cursor::Text);
             if let Some(pos) = hit.interact_pointer_pos() {
-                let at = block.cursor_from_pos(pos - position(&block, state.scroll));
+                let origin = position(&block, state.scroll);
                 if p.down == Some(PointerButton::Primary) {
                     hit.request_focus();
-                    state.move_to(at.index, u.input(|i| i.modifiers.shift));
-                    state.preferred_x = None;
-                } else if hit.dragged() || hit.drag_stopped() {
-                    state.move_to(at.index, true)
-                } else if hit.double_clicked() {
-                    state.selection = word_at(self.text, at.index)
+                    state.unit_drag = None;
+                    if !composing {
+                        let delta = p.origin - origin;
+                        let at = block.cursor_from_pos(delta);
+                        let clicks = p.primary_click_count();
+                        if !shift && matches!(clicks, 2 | 3) {
+                            let paragraph = clicks == 3;
+                            let index = Self::unit_index(&block, delta, at);
+                            let first = word_at(self.text, index, paragraph);
+                            state.unit_drag = Some(UnitDrag { first, paragraph });
+                            state.selection = first;
+                        } else {
+                            state.move_to(at.index, shift);
+                        }
+                        state.preferred_x = None;
+                    }
                 } else if hit.secondary_clicked() {
                     hit.request_focus()
                 }
+                if !composing && (hit.dragged() || hit.drag_stopped()) {
+                    let delta = pos - origin;
+                    let at = block.cursor_from_pos(delta);
+                    if let Some(drag) = state.unit_drag {
+                        state.selection = drag.extend(
+                            self.text,
+                            Self::unit_index(&block, delta, at),
+                            Ordering::Equal,
+                        );
+                    } else {
+                        state.move_to(at.index, true);
+                    }
+                }
             }
             if hit.has_focus() && self.events(u, &hit, &mut state, &block) {
+                state.unit_drag = None;
                 hit.changed = true;
                 block = self.measure(u, width, None);
                 u.ctx().request_repaint();
@@ -515,6 +616,8 @@ impl<'a> TextField<'a> {
         let brush = u.painter().with_clip_rect(r);
         if let Some(mark) = &preedit {
             mark.paint(&brush, origin, &display, selected.start);
+        } else if let Some(range) = &self.selection_highlight {
+            widgets::selection(&brush, origin, &block, range.clone());
         } else if active {
             widgets::selection(&brush, origin, &block, selected.clone());
         }
@@ -527,10 +630,22 @@ impl<'a> TextField<'a> {
         if active {
             let caret = cursor.translate(origin.to_vec2());
             if moved {
-                u.scroll_to_rect(caret.expand(4.), None)
+                // Selecting a paragraph that spans several screens should
+                // not jump to its end while the pointer is still inside it.
+                if state.unit_drag.is_none() {
+                    u.scroll_to_rect(caret.expand(4.), None)
+                } else if hit.dragged()
+                    && let Some(pos) = hit.interact_pointer_pos()
+                {
+                    u.scroll_to_rect(Rect::from_min_size(pos, Delta::ZERO).expand(4.), None)
+                }
             }
             u.ctx().0.out.borrow_mut().ime = Some(caret);
-            if selected.is_empty() && preedit.is_none() && u.input(|i| i.focused) {
+            if selected.is_empty()
+                && self.selection_highlight.is_none()
+                && preedit.is_none()
+                && u.input(|i| i.focused)
+            {
                 let phase = (now - state.blink_start).rem_euclid(1.1);
                 if phase < 0.6 {
                     brush.rect_filled(caret.expand2(vec2(0.22, -1.)), 0, Ink(0x087a68ff))
@@ -575,5 +690,78 @@ mod tests {
         state.move_to(neighbor(&s, i, false, false), true);
         state.replace(&mut s, "中文", usize::MAX);
         assert_eq!(s, "汉中文字");
+    }
+
+    #[test]
+    fn multiclick_drag_uses_words_and_hard_breaks_in_both_directions() {
+        let ctx = CanvasContext::default();
+        let id = Id::new("multiline");
+        let text = "前段\none alpha three\n末段";
+        let show = |events, modifiers, preedit| {
+            let mut result = None;
+            ctx.run(
+                FrameInput {
+                    screen_rect: Some(Rect::from_min_size(Location::ZERO, vec2(420., 200.))),
+                    focused: true,
+                    events,
+                    modifiers,
+                    preedit,
+                    ..Default::default()
+                },
+                |ctx| {
+                    let mut original = text.to_string();
+                    let out = TextField::multiline(&mut original)
+                        .id(id)
+                        .show(&mut Pane::root(ctx));
+                    assert_eq!(original, text);
+                    assert!(!out.response.changed());
+                    result = Some(out);
+                },
+            );
+            result.unwrap()
+        };
+        let output = show(vec![], Modifiers::NONE, None);
+        let point = |i| {
+            let row = &output.paragraph.rows[output.paragraph.row_for(TextOffset::new(i))];
+            output.paragraph_pos + vec2(row.x_for(i) + 0.5, row.y + row.height * 0.5)
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        let select = |events| show(events, Modifiers::NONE, None).cursor_range.unwrap();
+        let pair = |a, b| TextRange::two(TextOffset::new(a), TextOffset::new(b));
+        // Right half of the last 'a' before a space still belongs to alpha.
+        let last_a = point(12) - vec2(1., 0.);
+        assert_eq!(
+            select(vec![button(last_a, true), Event::ClickCount(2)]),
+            pair(7, 12)
+        );
+        assert_eq!(select(vec![Event::PointerMoved(point(14))]), pair(7, 18));
+        assert_eq!(select(vec![button(point(4), false)]), pair(12, 3));
+        let press = || vec![button(point(9), true), Event::ClickCount(3)];
+        assert_eq!(select(press()), pair(3, 18));
+        assert_eq!(select(vec![Event::PointerMoved(point(0))]), pair(18, 0));
+        assert_eq!(select(vec![button(point(20), false)]), pair(3, 21));
+        assert_eq!(
+            show(press(), Modifiers::SHIFT, None).cursor_range.unwrap(),
+            pair(3, 9)
+        );
+        select(vec![button(point(9), false)]);
+        let ime = Preedit {
+            text: "候选".into(),
+            selection: 2..2,
+        };
+        assert_eq!(
+            show(press(), Modifiers::NONE, Some(ime))
+                .cursor_range
+                .unwrap(),
+            pair(3, 9)
+        );
+        assert_eq!(word_at("a\r\nb\r\n", 2, true), pair(0, 1));
+        assert_eq!(word_at("a\n\nb", 2, true), pair(2, 2));
+        assert_eq!(word_at("前 👩‍💻 后", 4, false), pair(2, 5));
     }
 }

@@ -1,10 +1,16 @@
 use super::*;
+mod effects;
 mod float;
 pub use float::{Exclusions, Floating, PlacedImage};
 mod fonts;
+pub use fonts::editor_fonts;
+pub(crate) use fonts::{known as known_font, portable as portable_font};
 mod graphics;
+mod picture;
 pub use graphics::{Drawing, Graphic};
+pub use picture::PictureEdit;
 mod layout;
+pub mod mail_merge;
 mod math;
 mod notes;
 mod numbering;
@@ -14,17 +20,27 @@ pub use numbering::ListState;
 mod paragraph;
 mod styles;
 use layout::TableFormat;
-pub use layout::{Column, Rule, TableRow};
-pub use pages::{PageContent, PageItem, PageLayout, Section};
+pub use layout::{Column, Pagination, ParagraphMeasure, Rule, TableRow};
+pub use pages::{PageBand, PageContent, PageItem, PageLayout, PageSetup, Section};
 pub use styles::TabStop;
 use styles::{ParagraphStyle, Styles, TextMetrics, enabled};
+mod review;
+pub use review::{
+    Bookmark, Comment, Hyperlink, Mark, MarkKind, Review, ReviewChange, Revision, RevisionKind,
+};
 mod rich;
+mod selection;
+pub use selection::{TextSpan, WordFragment};
+mod cells;
 mod table;
-use crate::{Align, Picture, Style};
-pub use paragraph::List;
+mod toc;
+use crate::{Align, FontEffects, Picture, Style};
+pub use cells::{CellFormat, CellRange, CellSize, ChooseCells};
 use paragraph::paragraph_props;
+pub use paragraph::{LineSpacing, List};
 pub use rich::Run;
 pub use table::TableAction;
+pub use toc::TocStatus;
 /// Approximate inter-word compression for justified lines. The same limit
 /// is used in both layout paths. See the desktop Word reference probes at
 /// https://christophervr.github.io/ooxml/docx/verification
@@ -54,14 +70,20 @@ pub struct Paragraph {
     pub(crate) table_format: Option<Arc<TableFormat>>,
     pub images: Vec<Picture>,
     pub drawings: Vec<Drawing>,
+    marks: Option<Arc<[Mark]>>,
+    pending: Option<Arc<review::tracking::Pending>>,
+    trackable: bool,
     pub floating: Vec<Floating>,
     pub before: f32,
     pub after: f32,
     pub page_break: bool,
+    // OOXML uses levels 0–8 and 9 explicitly overrides an inherited heading.
+    outline: Option<u8>,
     // Character offsets of explicit page breaks, which the editor displays as newlines.
     pub(crate) page_splits: Vec<usize>,
     origin: Option<usize>,
     simple: bool,
+    toc: bool,
 }
 impl Default for Paragraph {
     fn default() -> Self {
@@ -80,20 +102,26 @@ impl Default for Paragraph {
             table_format: None,
             images: vec![],
             drawings: vec![],
+            marks: None,
+            pending: None,
+            trackable: true,
             floating: vec![],
             before: 0.,
             after: 7.,
             page_break: false,
+            outline: None,
             page_splits: Vec::new(),
             origin: None,
             simple: true,
+            toc: false,
         }
     }
 }
 #[derive(Clone)]
 pub struct Word {
+    toc: TocStatus,
     pkg: Package,
-    original: Rc<Vec<Paragraph>>,
+    original: Arc<Vec<Paragraph>>,
     pub lines: Vec<Paragraph>,
     /// Initial page setup, in points. Settings in print preview never rewrite the document.
     pub page_size: Option<[f32; 2]>,
@@ -147,12 +175,22 @@ fn piece<'a>(n: Node<'a, 'a>) -> &'a str {
 // Word stores formatting for an empty cell on the paragraph mark, or
 // on a placeholder run. In a nonempty paragraph the mark isn't a text run.
 fn typing_props<'a>(p: Node<'a, 'a>) -> Option<Node<'a, 'a>> {
-    child(p, "pPr").and_then(|pr| child(pr, "rPr")).or_else(|| {
-        p.children()
-            .filter(|&n| tag(n, "r"))
-            .find(|n| n.children().filter(Node::is_element).all(|c| tag(c, "rPr")))
-            .and_then(|r| child(r, "rPr"))
-    })
+    let mut fallback = child(p, "pPr").and_then(|pr| child(pr, "rPr"));
+    for r in p.children().filter(|&n| tag(n, "r")) {
+        let Some(pr) = child(r, "rPr") else { continue };
+        if r.children()
+            .filter(Node::is_element)
+            .all(|c| tag(c, "rPr") || tag(c, "t") && piece(c).is_empty())
+        {
+            // The writer emits an explicit empty text run for a formatted
+            // blank paragraph. Its direct style overrides the paragraph mark.
+            if child(r, "t").is_some() {
+                return Some(pr);
+            }
+            fallback.get_or_insert(pr);
+        }
+    }
+    fallback
 }
 fn read_props(r: Node, st: &mut Style) {
     let flag = |name: &str, old: bool| {
@@ -166,6 +204,9 @@ fn read_props(r: Node, st: &mut Style) {
     st.bold = flag("b", st.bold);
     st.italic = flag("i", st.italic);
     st.underline = flag("u", st.underline);
+    let mut overlay = effects::Overrides::default();
+    overlay.read(r);
+    overlay.apply(&mut st.effects);
     if let Some(v) = child(r, "sz").and_then(|n| number(n, "val")) {
         st.size = (v / 2.).clamp(5., 180.)
     }
@@ -206,11 +247,36 @@ impl Word {
         if xml.contains("noteReference") {
             graphics.notes = notes::Notes::read(&pkg, &styles);
         }
+        let has_review = xml.contains("hyperlink")
+            || xml.contains("commentRangeStart")
+            || xml.contains("commentReference")
+            || [
+                ":ins", ":del", "<ins", "<del", "moveFrom", "moveTo", "PrChange",
+            ]
+            .iter()
+            .any(|s| xml.contains(s));
+        let (toc, blocks) = if xml.contains("instrText")
+            || xml.contains("docPartGallery")
+            || xml.contains("fldSimple")
+            || xml.contains("QingbanTOC1:")
+        {
+            toc::locate(body)
+        } else {
+            (TocStatus::Absent, vec![])
+        };
+        let mut blocks = blocks.into_iter().peekable();
         for (i, p) in body_paragraphs(body).enumerate() {
+            let start = p.range().start;
+            while blocks.peek().is_some_and(|b| b.end <= start) {
+                blocks.next();
+            }
+            let in_toc = blocks.peek().is_some_and(|b| b.contains(&start));
             let mut line = Paragraph {
+                toc: in_toc,
                 origin: Some(i),
                 text: pieces(p).map(piece).collect(),
-                simple: p.parent() == Some(body)
+                simple: !in_toc
+                    && (p.parent() == Some(body) || p.parent().is_some_and(|n| tag(n, "tc")))
                     && !p.descendants().any(|n| {
                         n.is_element()
                             && matches!(
@@ -221,7 +287,19 @@ impl Word {
                                     | "fldChar"
                                     | "sectPr"
                                     | "bookmarkStart"
+                                    | "bookmarkEnd"
+                                    | "commentRangeStart"
+                                    | "commentRangeEnd"
+                                    | "commentReference"
+                                    | "footnoteReference"
+                                    | "endnoteReference"
+                                    | "fldSimple"
+                                    | "instrText"
+                                    | "moveFrom"
+                                    | "moveTo"
                                     | "hyperlink"
+                                    | "pPrChange"
+                                    | "rPrChange"
                                     | "ins"
                                     | "del"
                                     | "sdt"
@@ -238,7 +316,7 @@ impl Word {
             {
                 let format = tables
                     .entry(tbl.range().start)
-                    .or_insert_with(|| Arc::new(TableFormat::read(tbl, &styles)));
+                    .or_insert_with(|| Arc::new(TableFormat::read(tbl, &styles, i)));
                 line.cell = format.cell(tc);
                 line.table_format = Some(format.clone());
             }
@@ -250,18 +328,27 @@ impl Word {
             line.indent = props.left.unwrap_or(0.);
             line.line_spacing = props.spacing.unwrap_or(1.);
             line.page_break = props.page_break;
+            line.outline = props.outline;
             line.resolve_list(p, &props, &numbering);
+            // An unresolved numbering definition can still supply its own
+            // indents when the document is reopened in Word.
+            line.metrics.complex_indents |=
+                line.list.is_none() && props.list_id.is_some_and(|id| id != 0);
             line.tabs = props.tabs;
             line.metrics.split_break = styles.split_break;
             line.metrics.tab_interval = styles.tab_interval;
             let base_style = line.style;
             line.load_runs(p, base_style, props.fonts, &styles);
+            line.trackable = line.simple && line.cell.is_none() && review::tracking::allows(p);
             if line.text.is_empty() {
                 let mut fonts = props.fonts;
                 if let Some(pr) = typing_props(p) {
                     styles.run(pr, &mut line.style, &mut fonts);
                 }
                 line.style.font = fonts.at('中', line.style.font);
+            }
+            if has_review {
+                line.read_marks(p);
             }
             graphics.read(p, &pkg, &rels, &mut line, &mut pictures);
             lines.push(line);
@@ -296,11 +383,12 @@ impl Word {
             .find_map(|p| p.section_end.as_ref())
             .unwrap_or(&final_section);
         let (page_size, margins) = (first.page_size, first.margins);
-        let original = Rc::new(lines.clone());
+        let original = Arc::new(lines.clone());
         if lines.is_empty() {
             lines.push(Paragraph::default())
         }
         Ok(Self {
+            toc,
             pkg,
             original,
             lines,
@@ -312,14 +400,32 @@ impl Word {
     pub fn can_split(&self, i: usize) -> bool {
         self.lines
             .get(i)
-            .is_some_and(|p| p.simple && p.images.is_empty() && p.drawings.is_empty())
+            .is_some_and(|p| p.can_paste_format() && p.cell.is_none() && p.table_format.is_none())
+    }
+    fn ordinary_paragraph(&self, i: usize) -> bool {
+        self.can_split(i) && {
+            let p = &self.lines[i];
+            p.list.is_none() && p.pending.is_none() && p.marks.is_none() && !p.toc
+        }
+    }
+    pub fn can_adjust_indents(&self, i: usize) -> bool {
+        self.ordinary_paragraph(i) && !self.lines[i].metrics.complex_indents
+    }
+    pub fn can_adjust_heading(&self, i: usize) -> bool {
+        self.ordinary_paragraph(i) && self.lines[i].heading_level().is_some()
     }
     pub fn split(&mut self, i: usize, character: usize) -> bool {
         if !self.can_split(i) {
             return false;
         }
-        let next = self.lines[i].split_text(character);
-        self.lines.insert(i + 1, next);
+        if character == 0 && !self.lines[i].text.is_empty() {
+            // Keep the original XML (including named styles and run metadata)
+            // on the surviving text, not on the new blank paragraph.
+            self.lines.insert(i, self.lines[i].continuation());
+        } else {
+            let next = self.lines[i].split_text(character);
+            self.lines.insert(i + 1, next);
+        }
         true
     }
     /// Replace the current selection with plain text, keeping paragraph
@@ -330,46 +436,18 @@ impl Word {
         range: Range<usize>,
         text: &str,
     ) -> Option<(usize, usize)> {
-        if !self.can_split(i) || range.end < range.start {
+        if range.end < range.start {
             return None;
         }
-        let p = &mut self.lines[i];
-        let suffix = p.split_text(range.end);
-        p.split_text(range.start);
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let mut lines = text.split('\n');
-        let st = p.style_at(range.start.saturating_sub(1));
-        let template = Paragraph {
-            style: st,
-            metrics: p.metrics,
-            list: p.list,
-            tabs: p.tabs.clone(),
-            numbering: p.numbering.clone(),
-            indent: p.indent,
-            line_spacing: p.line_spacing,
-            before: p.before,
-            after: p.after,
-            ..Default::default()
-        };
-        p.append_text(&Paragraph {
-            text: lines.next().unwrap_or_default().into(),
-            ..template.clone()
-        });
-        let extra: Vec<_> = lines
-            .map(|s| Paragraph {
-                text: s.into(),
-                ..template.clone()
-            })
-            .collect();
-        let last = i + extra.len();
-        self.lines.splice(i + 1..i + 1, extra);
-        let caret = self.lines[last].text.chars().count();
-        self.lines[last].append_text(&suffix);
-        Some((last, caret))
+        TextSpan::new((i, range.start), (i, range.end)).replace_text(self, text)
     }
     pub fn join(&mut self, i: usize) -> Option<usize> {
         if i == 0 || !self.can_split(i) || !self.can_split(i - 1) {
             return None;
+        }
+        if self.lines[i - 1].text.is_empty() && !self.lines[i].text.is_empty() {
+            self.lines.remove(i - 1);
+            return Some(0);
         }
         let other = self.lines.remove(i);
         let pos = self.lines[i - 1].text.chars().count();
@@ -377,10 +455,7 @@ impl Word {
         Some(pos)
     }
     pub fn insert_image(&mut self, i: usize, mut pic: Picture) -> Result<()> {
-        ensure!(
-            self.lines.get(i).is_some_and(|p| p.simple),
-            "请选择正文段落插入图片"
-        );
+        ensure!(self.can_split(i), "请选择正文段落插入图片");
         let scale = (440. / pic.width).min(520. / pic.height).min(1.);
         pic.width *= scale;
         pic.height *= scale;
@@ -400,14 +475,48 @@ impl Word {
         self.lines.insert(i + 2, Paragraph::default());
         Ok(())
     }
+    /// Transactions on structural XML must survive a complete reparse before
+    /// they can replace the user's current (possibly unsaved) document.
+    fn checked_body(&self, pkg: &Package, changes: Changes) -> Result<Self> {
+        let rebuilt = Self::read(Package::new(pkg.save(changes)?)?)?;
+        ensure!(
+            self.same_body(&rebuilt, false),
+            "修改会改变正文内容，已保留原文档"
+        );
+        Ok(rebuilt)
+    }
+    fn same_body(&self, other: &Word, skip_toc: bool) -> bool {
+        let visible = |p: &&Paragraph| !skip_toc || !p.toc;
+        let mut expected = self.lines.iter().filter(visible);
+        other.lines.iter().filter(visible).all(|a| {
+            expected.next().is_some_and(|b| {
+                a.text==b.text
+                // Row IDs are source byte offsets and can shift after any
+                // change before the table.
+                && a.cell.map(|c|(c.col,c.cols)) == b.cell.map(|c|(c.col,c.cols))
+                && a.images.len()==b.images.len()
+            })
+        }) && expected.next().is_none()
+    }
     pub fn bytes(&self) -> Result<Vec<u8>> {
+        self.pkg.save(self.native_changes()?)
+    }
+    fn current_package(&self) -> Result<Package> {
+        let changes = self.native_changes()?;
+        if changes.is_empty() {
+            return Ok(self.pkg.clone());
+        }
+        Package::new(self.pkg.save(changes)?)
+    }
+    fn native_changes(&self) -> Result<Changes> {
         let xml = self.pkg.xml(PART)?;
         let doc = Document::parse(&xml)?;
         let body = child(doc.root_element(), "body").context("缺少正文")?;
         let nodes: Vec<_> = body_paragraphs(body).collect();
         let mut edits = vec![];
         let mut used = vec![false; nodes.len()];
-        let mut insert = child(body, "sectPr")
+        let mut insert = None;
+        let tail = child(body, "sectPr")
             .map(|n| n.range().start)
             .unwrap_or_else(|| {
                 body.range().end - raw(body).len() + raw(body).rfind("</").unwrap_or(0)
@@ -432,11 +541,15 @@ impl Word {
         let mut graphic_change = false;
         let list_ids = paragraph::prepare_lists(self, &mut changes, &mut rels, &mut types)?;
         let list_changes = !changes.is_empty();
+        let mut revisions = false;
         for (k, line) in self.lines.iter().enumerate() {
+            revisions |= line.pending.is_some();
+            // Serialize any ordinary edits that predate recording first.
+            let line = line.before_tracking();
             if let Some(idx) = line.origin {
                 let p = nodes[idx];
                 used[idx] = true;
-                insert = p.range().end;
+                insert = (p.parent() == Some(body)).then_some(p.range().end);
                 let orig = &self.original[idx];
                 let mut current = if line.text != orig.text
                     || line.style != orig.style
@@ -493,14 +606,20 @@ impl Word {
                 )?;
                 graphic_change |= !imgs.is_empty();
                 for pic in &line.images {
-                    let mut id = 1000 + k + image_count;
-                    while rels.contains(&format!("rIdQb{id}"))
-                        || xml.contains(&format!("id=\"{id}\""))
-                    {
-                        id += 1;
-                    }
                     let ext = pic.extension();
-                    let file = format!("media/qb{id}.{ext}");
+                    let (id, file) = loop {
+                        next_id += 1;
+                        ensure!(next_id <= u32::MAX as u64, "文档图形编号已用尽");
+                        let file = format!("media/qb{next_id}.{ext}");
+                        let path = format!("word/{file}");
+                        if !rels.contains(&format!("rIdQb{next_id}"))
+                            && !types.contains(&path)
+                            && !self.pkg.part_names().any(|p| p == path)
+                            && !changes.contains_key(&path)
+                        {
+                            break (next_id as usize, file);
+                        }
+                    };
                     add_rel(&mut rels, &format!("rIdQb{id}"), "image", &file)?;
                     add_type(&mut types, &format!("word/{file}"), &format!("image/{ext}"))?;
                     changes.insert(format!("word/{file}"), pic.bytes.to_vec());
@@ -510,7 +629,17 @@ impl Word {
                 let pr = paragraph_props(None, None, line, list_ids[k]);
                 let r = line.render_new(None);
                 let new = format!(r#"<w:p xmlns:w="{W}">{pr}{imgs}{r}</w:p>"#);
-                edits.push((insert..insert, new))
+                // Before the first paragraph or immediately after a table,
+                // there is no preceding body paragraph to append to. Anchor
+                // this run of insertions before the next top-level block.
+                let at = *insert.get_or_insert_with(|| {
+                    self.lines[k + 1..]
+                        .iter()
+                        .find_map(|p| p.origin)
+                        .and_then(|i| nodes[i].ancestors().find(|n| n.parent() == Some(body)))
+                        .map_or(tail, |n| n.range().start)
+                });
+                edits.push((at..at, new))
             }
         }
         for (i, p) in nodes.iter().enumerate() {
@@ -518,30 +647,45 @@ impl Word {
                 edits.push((p.range(), String::new()))
             }
         }
-        if !edits.is_empty() {
-            changes.insert(PART.into(), patch(&xml, edits)?.into_bytes());
+        if revisions || !edits.is_empty() {
+            let mut body = patch(&xml, edits)?;
+            if revisions {
+                body = review::tracking::write(&body, &self.lines)?;
+            }
+            changes.insert(PART.into(), body.into_bytes());
         }
         if image_count > 0 || list_changes || graphic_change {
             changes.insert(rel_path(PART), rels.into_bytes());
             changes.insert(TYPES.into(), types.into_bytes());
         }
-        self.pkg.save(changes)
+        Ok(changes)
     }
 }
-fn run_props(old: Option<Node>, s: Style) -> String {
+fn run_props(old: Option<Node>, s: Style, change_font: bool, base_effects: FontEffects) -> String {
     let mut keep = String::new();
+    let mut after_style = 0;
     if let Some(pr) = old {
         for c in pr.children().filter(Node::is_element) {
+            if (change_font && tag(c, "rFonts")) || effects::replaced(c, base_effects, s.effects) {
+                continue;
+            }
             if !matches!(
                 c.tag_name().name(),
                 "b" | "bCs" | "i" | "iCs" | "sz" | "szCs" | "u" | "color"
             ) {
-                keep.push_str(raw(c))
+                keep.push_str(raw(c));
+                if tag(c, "rStyle") {
+                    after_style = keep.len();
+                }
             }
         }
     }
+    if change_font && let Some(face) = s.font {
+        keep.insert_str(after_style, &fonts::xml(face));
+    }
+    let (strike, highlight, script) = effects::xml(base_effects, s.effects);
     format!(
-        r#"<w:rPr>{keep}<w:b w:val="{}"/><w:i w:val="{}"/><w:color w:val="{:06X}"/><w:sz w:val="{}"/><w:u w:val="{}"/></w:rPr>"#,
+        r#"<w:rPr>{keep}<w:b w:val="{}"/><w:i w:val="{}"/>{strike}<w:color w:val="{:06X}"/><w:sz w:val="{}"/>{highlight}<w:u w:val="{}"/>{script}</w:rPr>"#,
         s.bold as u8,
         s.italic as u8,
         s.color,
@@ -550,10 +694,13 @@ fn run_props(old: Option<Node>, s: Style) -> String {
     )
 }
 fn text_nodes(text: &str) -> String {
+    named_text_nodes(text, "t")
+}
+fn named_text_nodes(text: &str, tag: &str) -> String {
     text.split('\n')
         .map(|line| {
             line.split('\t')
-                .map(|part| format!(r#"<w:t xml:space="preserve">{}</w:t>"#, esc(part)))
+                .map(|part| format!(r#"<w:{tag} xml:space="preserve">{}</w:{tag}>"#, esc(part)))
                 .collect::<Vec<_>>()
                 .join("<w:tab/>")
         })
@@ -581,20 +728,24 @@ impl Paragraph {
         xml
     }
 }
-fn run(s: Style, nodes: &str, mark: Option<Node>) -> String {
-    // Retain the source font name, language and theme on first input. A
-    // fallback face chosen for the current device must not replace them.
-    let mut props = run_props(None, s);
+fn run(s: Style, nodes: &str, mark: Option<(Node, Option<&'static str>)>) -> String {
+    let mut props = run_props(None, s, false, FontEffects::default());
     let mut keep = String::new();
-    if let Some(pr) = mark {
+    let mut has_font = false;
+    if let Some((pr, original_font)) = mark {
         for prop in pr.children().filter(Node::is_element) {
-            if matches!(prop.tag_name().name(), "rFonts" | "lang" | "rStyle") {
+            if tag(prop, "rFonts") && original_font == s.font {
+                keep.push_str(raw(prop));
+                has_font = true;
+            } else if matches!(prop.tag_name().name(), "lang" | "rStyle") {
                 keep.push_str(raw(prop));
             }
         }
-    } else if let Some(face) = s.font {
-        let face = esc(face);
-        keep = format!(r#"<w:rFonts w:ascii="{face}" w:hAnsi="{face}" w:eastAsia="{face}"/>"#);
+        // An inherited face resolved on this device must not override its source.
+        has_font |= s.font == original_font;
+    }
+    if !has_font && let Some(face) = s.font {
+        keep.push_str(&fonts::xml(face));
     }
     props.insert_str("<w:rPr>".len(), &keep);
     format!("<w:r>{props}{nodes}</w:r>")
@@ -635,7 +786,7 @@ fn edited_paragraph(
                 extra.push_str(raw(child_node))
             }
         }
-        extra.push_str(&line.render_new(typing_props(p)));
+        extra.push_str(&line.render_new(typing_props(p).map(|node| (node, orig.style.font))));
         return Ok(wrap(p, &extra));
     }
     if line.runs != orig.runs
@@ -667,6 +818,7 @@ fn edited_paragraph(
             if let Some(old) = pr {
                 read_props(old, &mut style)
             }
+            let previous = style;
             if line.style.bold != orig.style.bold {
                 style.bold = line.style.bold
             }
@@ -682,7 +834,12 @@ fn edited_paragraph(
             if line.style.size != orig.style.size {
                 style.size = line.style.size
             }
-            let new = run_props(pr, style);
+            let change_font = line.style.font != orig.style.font;
+            if change_font {
+                style.font = line.style.font;
+            }
+            style.effects.update(orig.style.effects, line.style.effects);
+            let new = effects::edited_props(pr, previous, style);
             if let Some(old) = pr {
                 edit(old.range(), new)
             } else {
@@ -708,15 +865,21 @@ fn edited_paragraph(
             let old = piece(n);
             let end = at + old.chars().count();
             let mut s = String::new();
-            if at < head {
-                s.extend(&a[at..end.min(head)]);
-            }
-            if !inserted && end >= head {
-                s.extend(&b[head..b.len() - tail]);
-                inserted = true
-            }
-            if end > a.len() - tail {
-                s.extend(&a[at.max(a.len() - tail)..end])
+            if a.len() == b.len() {
+                // The style boundaries are unchanged. Keep equal-length
+                // replacements in their own runs, including hyperlinks.
+                s.extend(&b[at..end]);
+            } else {
+                if at < head {
+                    s.extend(&a[at..end.min(head)]);
+                }
+                if !inserted && (end > head || (head + tail == a.len() && end == head)) {
+                    s.extend(&b[head..b.len() - tail]);
+                    inserted = true
+                }
+                if end > a.len() - tail {
+                    s.extend(&a[at.max(a.len() - tail)..end])
+                }
             }
             if s != old {
                 edit(

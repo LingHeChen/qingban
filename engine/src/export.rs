@@ -5,8 +5,88 @@ use crate::{
     office::word::Paragraph,
     printing::{PageChoice, Plan, Scope, Settings, Source, page_numbers, slides::draw_slide},
 };
-use anyhow::{Result, ensure};
-use std::sync::atomic::AtomicBool;
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+
+#[cfg(target_os = "macos")]
+fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // Both paths are siblings on the same filesystem. EXCL also prevents
+    // replacing an unrelated empty directory created after our name check.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileW(old: *const u16, new: *const u16) -> i32;
+    }
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let from = wide(from);
+    let to = wide(to);
+    // MoveFileW (without a replace flag) fails if the target exists.
+    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Publish a completed set in its parent directory without replacing any
+/// existing file or folder, even if another application creates it first.
+pub(crate) fn publish_folder(
+    stage: tempfile::TempDir,
+    name: &str,
+    suffix: &str,
+) -> Result<PathBuf> {
+    ensure!(
+        !suffix.is_empty() && suffix.chars().all(char::is_alphanumeric),
+        "输出目录后缀无效"
+    );
+    let base: String = Path::new(name)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+        .filter(|&c| !c.is_control() && !r#"\/:*?"<>|"#.contains(c))
+        .take(38)
+        .collect();
+    let base = base.trim_matches([' ', '.']);
+    let base = if base.is_empty() { "文档" } else { base };
+    let parent = stage.path().parent().context("输出目录无效")?;
+    for n in 1..=999 {
+        let file = if n == 1 {
+            format!("{base}-{suffix}")
+        } else {
+            format!("{base}-{suffix} ({n})")
+        };
+        let dest = parent.join(file);
+        if dest.symlink_metadata().is_ok() {
+            continue;
+        }
+        match move_folder(stage.path(), &dest) {
+            Ok(()) => {
+                let _ = stage.keep();
+                return Ok(dest);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).context("无法写入输出目录，请选择本机可写文件夹"),
+        }
+    }
+    bail!("同名输出目录过多，请另选文件夹")
+}
 
 pub fn pdf(body: &Body) -> Result<Vec<u8>> {
     pdf_at(body, None)

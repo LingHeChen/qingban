@@ -256,6 +256,82 @@ fn mcp_color_subset_deny_cancel_and_timeout() {
 }
 
 #[test]
+fn mcp_selection_recomputes_edited_amounts_only_from_visible_cells() -> Result<()> {
+    use std::io::Cursor;
+    let mut archive = zip::ZipArchive::new(Cursor::new(Kind::Sheet.template()))?;
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        if entry.name() == "xl/worksheets/sheet1.xml" {
+            out.start_file(entry.name(), zip::write::SimpleFileOptions::default())?;
+            out.write_all(
+                br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <dimension ref="A1:E3"/><cols><col min="2" max="2" hidden="1"/></cols><sheetData>
+              <row r="1"><c r="A1"><v>10</v></c><c r="B1"><v>775</v></c>
+              <c r="C1"><f>A1*2</f><v>20</v></c><c r="D1"><f>SUMPRODUCT(A1,C1)</f><v>200</v></c>
+              <c r="E1"><f>B1</f></c></row>
+              <row r="2" hidden="1"><c r="A2"><v>890</v></c></row>
+              <row r="3"><c r="A3"><v>3</v></c><c r="C3"><f>A3*2</f><v>6</v></c>
+              <c r="E3"><f>A2</f></c></row></sheetData></worksheet>"#,
+            )?;
+        } else {
+            out.raw_copy_file(entry)?;
+        }
+    }
+    let mut body = Body::read(Kind::Sheet, out.finish()?.into_inner())?;
+    let Body::Sheet(book) = &mut body else {
+        unreachable!()
+    };
+    book.sheets[0].set((0, 0), "20".into());
+    let mut d = Desktop::new();
+    d.h.app.add("核对.xlsx".into(), None, body);
+    d.touch("A1:E3");
+    let peer = Arc::new(Peer::default());
+    let grant = d.request(&peer, json!({}), "允许读取选区");
+    let id = &grant["grant_id"];
+    let data = d
+        .tool(&peer, "read_selection", json!({"grant_id":id}))
+        .unwrap();
+    assert_eq!(data["visible_columns"], json!(["A", "C", "D", "E"]));
+    assert_eq!(
+        data["rows"],
+        json!([
+            {"row":1,"values":["20","40","800",""]},
+            {"row":3,"values":["3","6","",""]}
+        ])
+    );
+    assert_eq!(data["recalculated_formulas"], 3);
+    assert_eq!(data["missing_formula_values"], 2);
+    let sample = d
+        .tool(
+            &peer,
+            "inspect_workbook",
+            json!({"grant_id":id,"preview":2}),
+        )
+        .unwrap();
+    let preview = &sample["reports"]["result"]["preview"];
+    assert_eq!(preview[0]["D"], 800);
+    assert_eq!(preview[1]["A"], 3);
+    assert!(preview[0].get("B").is_none());
+    let script = "return qb.read('selection'):agg({a=sum('A'),c=sum('C'),d=sum('D'),e=count('E')})";
+    for _ in 0..2 {
+        let stats = d
+            .tool(
+                &peer,
+                "run_analysis",
+                json!({"grant_id":id,"script":script}),
+            )
+            .unwrap();
+        assert_eq!(
+            stats["reports"]["result"]["preview"][0],
+            json!({"a":23,"c":46,"d":800,"e":0})
+        );
+        assert_eq!(stats["sources"][0]["missing_formula_values"], 2);
+    }
+    Ok(())
+}
+
+#[test]
 fn mcp_whole_book_and_disconnect() {
     let mut d = Desktop::new();
     let p = Arc::new(Peer::default());

@@ -1,9 +1,13 @@
 use super::*;
+mod order;
+mod values;
+pub(super) use order::open as sort_options;
 use qingban::office::sheet::query::{Op, Progress, Projection, Query, Rule};
 use std::{
     sync::{Arc, atomic::Ordering::Relaxed},
     thread::JoinHandle,
 };
+pub(super) use values::{for_column as pick_values, poll as poll_values};
 
 struct Job {
     progress: Arc<Progress>,
@@ -16,12 +20,15 @@ impl Drop for Job {
 }
 #[derive(Default)]
 pub(super) struct Filter {
+    pub frozen: Option<Coord>,
     pub open: bool,
+    sort_first: bool,
     pub query: Query,
     pub result: Option<Projection>,
     pub stale: bool,
     applied: Option<Query>,
     job: Option<Job>,
+    picker: Option<Box<values::Picker>>,
 }
 impl GridState {
     pub(in crate::editor) fn projected(&self) -> bool {
@@ -30,13 +37,13 @@ impl GridState {
     pub(in crate::editor) fn rows(&self) -> Option<Arc<Vec<usize>>> {
         self.filter.result.as_ref().map(|r| r.rows.clone())
     }
-    pub(super) fn empty_projection(&self) -> bool {
+    pub(in crate::editor) fn empty_projection(&self) -> bool {
         self.filter
             .result
             .as_ref()
             .is_some_and(|r| r.rows.is_empty())
     }
-    pub(super) fn projected_header(&self) -> bool {
+    pub(in crate::editor) fn projected_header(&self) -> bool {
         self.filter
             .applied
             .as_ref()
@@ -91,16 +98,16 @@ impl GridState {
         ctx.request_repaint();
         Ok(())
     }
-    fn open_filter(&mut self, sh: &Sheet) {
-        self.filter.open = true;
-        self.filter.query = Query {
-            header: Some(suggest_header(sh)),
-            rules: vec![Rule {
-                col: self.at.1,
+    fn prepare_query(&mut self, sh: &Sheet, col: usize) {
+        let f = &mut self.filter;
+        f.begin_draft();
+        if f.query.rules.is_empty() {
+            f.query.header = Some(suggest_header(sh));
+            f.query.rules.push(Rule {
+                col,
                 ..Default::default()
-            }],
-            ..Default::default()
-        };
+            });
+        }
     }
 }
 pub(super) fn mapped(rows: Option<&[usize]>, (r, c): Coord) -> Coord {
@@ -115,11 +122,11 @@ pub(super) fn toolbar(ui: &mut Pane, v: &mut View, book: &mut Book, cmd: &mut Co
     let filtered = v.grid.projected();
     let opened = v.grid.filter.open;
     if compact(ui, Some(Icon::Filter), "筛选", opened || filtered) {
-        if v.grid.filter.query.rules.is_empty() {
-            v.grid.open_filter(&book.sheets[v.index]);
-        } else {
-            v.grid.filter.open = !opened;
+        if !opened && !v.grid.filter.busy() {
+            v.grid.prepare_query(&book.sheets[v.index], current);
         }
+        v.grid.filter.open = !opened;
+        v.grid.filter.sort_first = false;
         v.jump = true;
     }
     if filtered && compact(ui, None, "恢复原表", false) {
@@ -130,8 +137,12 @@ pub(super) fn toolbar(ui: &mut Pane, v: &mut View, book: &mut Book, cmd: &mut Co
     }
     ui.add_space(5.);
     edit::dropdown(ui, "数据", |u| {
+        super::validation::menu(u, v, &mut book.sheets[v.index]);
         super::clean::menu(u, v, &book.sheets[v.index]);
         u.separator();
+        super::pivot::menu(u, v, book);
+        super::reconcile::menu(u, v, book);
+        super::combine::menu(u, v, book);
         if u.button("两列对账…")
             .on_hover_text("列出两列不相等的记录，合计数值差额")
             .clicked()
@@ -145,41 +156,51 @@ pub(super) fn toolbar(ui: &mut Pane, v: &mut View, book: &mut Book, cmd: &mut Co
                 u.close();
             }
         }
-        let allowed = can_shift(v, book);
+        order::menu(u, v, book, current);
+        let allowed = can_shift(v) && !v.grid.multiple();
         u.add_enabled_ui(allowed, |u| {
             u.menu_button("插入或删除行列", |u| {
-                use qingban::office::sheet::Shift::*;
-                for (name, action) in [
-                    ("在上方插入行", InsertRow),
-                    ("在左侧插入列", InsertCol),
-                    ("删除当前行", DeleteRow),
-                    ("删除当前列", DeleteCol),
-                ] {
-                    if u.button(name).clicked() {
-                        if let Err(e) = prepare::structure(v, book, action) {
-                            v.message(e.to_string());
-                        }
-                        u.close();
-                    }
+                let axis = v.grid.header_selection.unwrap_or(context::Target::Cell);
+                let range = if axis == context::Target::Cell {
+                    (v.grid.at, v.grid.at)
+                } else {
+                    v.grid.region()
+                };
+                if let Some(action) = context::shift_menu(u, axis, range)
+                    && let Err(e) = prepare::structure(v, book, action, range)
+                {
+                    v.message(e.to_string());
                 }
             })
         })
         .inner
         .response
-        .on_disabled_hover_text("请先恢复原表，分页工作簿暂不支持整行整列增删");
+        .on_disabled_hover_text(if v.grid.multiple() {
+            "请先选择一个连续区域"
+        } else {
+            "请先完成当前操作并恢复原表顺序"
+        });
         if v.grid.empty_projection() {
             return;
         }
         let sh = &mut book.sheets[v.index];
-        let frozen = v
-            .grid
-            .frozen
-            .unwrap_or_else(|| sh.frozen_header() || v.grid.projected_header());
-        if u.selectable_label(frozen, "冻结首行")
-            .on_hover_text("仅对当前视图生效")
+        if let Some(change) = sizing::menu(
+            u,
+            sh,
+            v.grid.region(),
+            !v.grid.projected() && !v.grid.multiple(),
+        ) {
+            sizing::apply(v, sh, change);
+        }
+        if let Some(frozen) = panes::choices(u, v.grid.panes(sh), v.grid.at) {
+            panes::freeze(v, sh, frozen);
+        }
+        let lines = v.grid.grid_lines.unwrap_or_else(|| sh.show_grid_lines());
+        if u.selectable_label(lines, "显示网格线")
+            .on_hover_text("不影响单元格边框和打印网格线")
             .clicked()
         {
-            v.grid.frozen = Some(!frozen);
+            panes::lines(v, sh, !lines);
             u.close();
         }
         if u.button(shortcut("向下填充    ⌘D")).clicked() {
@@ -191,6 +212,25 @@ pub(super) fn toolbar(ui: &mut Pane, v: &mut View, book: &mut Book, cmd: &mut Co
             u.close();
         }
         u.separator();
+        if u.button(if v.grid.projected() {
+            "导出筛选结果 XLSX…"
+        } else {
+            "导出当前表 XLSX…"
+        })
+        .on_hover_text("仅导出可见行列中的值，按当前顺序排列，公式转为结果")
+        .clicked()
+        {
+            *cmd = Command::ExportValues { selection: false };
+            u.close();
+        }
+        if u.add_enabled(!v.grid.multiple(), Button::new("导出选区 XLSX…"))
+            .on_hover_text("仅导出一个连续选区的可见值")
+            .on_disabled_hover_text("请选择一个连续选区")
+            .clicked()
+        {
+            *cmd = Command::ExportValues { selection: true };
+            u.close();
+        }
         if u.button(if v.grid.projected() {
             "导出筛选结果 CSV…"
         } else {
@@ -204,43 +244,76 @@ pub(super) fn toolbar(ui: &mut Pane, v: &mut View, book: &mut Book, cmd: &mut Co
     });
     sep(ui);
 }
-pub(super) fn can_shift(v: &View, book: &Book) -> bool {
+pub(super) fn can_shift(v: &View) -> bool {
     !v.grid.projected()
-        && (!book.is_large() || book.sheets[v.index].is_csv())
         && v.grid.filter.job.is_none()
         && v.grid.replacing.is_none()
         && !v.grid.preparing()
 }
 
 pub(super) fn for_column(v: &mut View, sh: &Sheet, col: usize, compare: bool) {
-    let header = v
-        .grid
-        .filter
-        .applied
-        .as_ref()
-        .map(|q| q.header)
-        .or_else(|| (!v.grid.filter.query.rules.is_empty()).then_some(v.grid.filter.query.header));
     v.grid.filter.job = None;
-    v.grid.open_filter(sh);
+    v.grid.prepare_query(sh, col);
+    v.grid.filter.open = true;
+    v.grid.filter.sort_first = false;
     let q = &mut v.grid.filter.query;
-    if let Some(header) = header {
-        q.header = header;
-    }
-    q.rules[0].col = col;
-    if compare {
-        q.rules[0].op = Op::Different(adjacent(col));
+    if let Some(slot) = q
+        .rules
+        .iter()
+        .position(|r| r.col == col && (!compare || matches!(r.op, Op::Different(_))))
+    {
+        q.rules.swap(0, slot);
+    } else {
+        if let Some(blank) = q
+            .rules
+            .iter()
+            .position(|r| r.op == Op::Contains && r.value.is_empty())
+        {
+            q.rules.remove(blank);
+        }
+        if q.rules.len() < 4 {
+            q.rules.insert(
+                0,
+                Rule {
+                    col,
+                    op: if compare {
+                        Op::Different(adjacent(col))
+                    } else {
+                        Op::Contains
+                    },
+                    ..Default::default()
+                },
+            );
+        } else {
+            v.message("已有四个筛选条件，请先移除一个");
+        }
     }
     v.jump = true;
 }
 
 pub(super) fn sort(v: &mut View, book: &Book, col: usize, desc: bool, ctx: &CanvasContext) {
-    if v.grid.filter.query.rules.is_empty() {
-        v.grid.open_filter(&book.sheets[v.index]);
-        v.grid.filter.query.rules[0].col = col;
-        v.grid.filter.open = false;
-    }
-    v.grid.filter.query.sort = Some((col, desc));
-    if let Err(e) = v.grid.start(book, v.index, ctx) {
+    v.grid.prepare_query(&book.sheets[v.index], col);
+    v.grid.filter.query.sort = vec![(col, desc)];
+    apply(v, book, ctx);
+}
+
+fn apply(v: &mut View, book: &Book, ctx: &CanvasContext) {
+    let q = &v.grid.filter.query;
+    // Selecting a header by itself is useful for a report with a preamble.
+    // Restore the source view only when clearing an existing projection.
+    if v.grid
+        .filter
+        .applied
+        .as_ref()
+        .is_some_and(|prev| prev.header == q.header)
+        && q.sort.is_empty()
+        && q.total.is_none()
+        && q.rules
+            .iter()
+            .all(|r| r.op == Op::Contains && r.value.is_empty())
+    {
+        restore(v);
+    } else if let Err(e) = v.grid.start(book, v.index, ctx) {
         v.message(e.to_string());
     }
 }
@@ -307,9 +380,7 @@ pub(super) fn by_value(v: &mut View, book: &Book, at: Coord, ctx: &CanvasContext
         return;
     }
     v.grid.filter.query = q;
-    if let Err(e) = v.grid.start(book, v.index, ctx) {
-        v.message(e.to_string());
-    }
+    apply(v, book, ctx);
 }
 
 fn adjacent(col: usize) -> usize {
@@ -330,6 +401,8 @@ fn op_name(op: Op) -> &'static str {
         NonEmpty => "不为空",
         Duplicate => "重复值",
         Different(_) => "不同于列",
+        OneOf => "只保留所选",
+        Except => "排除所选",
     }
 }
 fn poll(ui: &Pane, v: &mut View) {
@@ -355,6 +428,7 @@ fn poll(ui: &Pane, v: &mut View) {
             v.find.pause();
             v.find.stale = true;
             v.grid.filter.result = Some(proj);
+            v.grid.filter.frozen = None;
             v.grid.filter.stale = false;
             v.grid.filter.open = false;
             v.grid.filter.applied = Some(v.grid.filter.query.clone());
@@ -367,7 +441,7 @@ fn poll(ui: &Pane, v: &mut View) {
 }
 // Keep the grid at its normal height. All filter options live in this
 // inspector, and only an active filter indicator remains once it is applied.
-fn suggest_header(sh: &Sheet) -> usize {
+pub(super) fn suggest_header(sh: &Sheet) -> usize {
     let (bottom, right) = sh.view_extent();
     for r in 0..=bottom.min(15) {
         if !sh.ready(r) {
@@ -431,6 +505,77 @@ pub(super) fn restore(v: &mut View) {
 }
 
 impl Filter {
+    fn begin_draft(&mut self) {
+        if !self.open
+            && let Some(applied) = &self.applied
+        {
+            self.query.clone_from(applied);
+        }
+    }
+    pub(super) fn choosing(&self) -> bool {
+        self.picker.is_some()
+    }
+    // Draw the *applied* view, never a draft in the side panel. Keep the
+    // divider and multiselection tags reachable even on narrow columns.
+    pub(super) fn header(
+        &self,
+        ui: &Pane,
+        p: &Brush,
+        r: Rect,
+        bounds: Rect,
+        col: usize,
+        compact: bool,
+    ) -> bool {
+        let Some(q) = &self.applied else { return false };
+        let active = q
+            .rules
+            .iter()
+            .find(|rule| rule.col == col && !(rule.op == Op::Contains && rule.value.is_empty()));
+        let priority = q.sort.iter().position(|s| s.0 == col);
+        let (icon, hint) = if let Some(rule) = active {
+            let title = match rule.op {
+                Op::OneOf | Op::Except => "修改勾选值",
+                _ => "查看筛选条件",
+            };
+            (Icon::Filter, title)
+        } else if let Some(slot) = priority {
+            if q.sort[slot].1 {
+                (Icon::Down, "降序排列 · 查看排序")
+            } else {
+                (Icon::Up, "升序排列 · 查看排序")
+            }
+        } else {
+            return false;
+        };
+        if compact || r.width() < 80. {
+            p.rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 2.)), 0, GREEN);
+            return false;
+        }
+        let center = r.right_center() - vec2(17., 0.);
+        let hitbox = Rect::from_center_size(center, vec2(24., r.height())).intersect(bounds);
+        if !hitbox.is_positive() {
+            return false;
+        }
+        let hit = ui.interact(
+            hitbox,
+            ui.id().with(("filter-mark", col)),
+            Interaction::click(),
+        );
+        if hit.hovered() {
+            p.rect_filled(Rect::from_center_size(center, Delta::splat(21.)), 4, MINT);
+            let hint = if let Some(index) = priority
+                && q.sort.len() > 1
+            {
+                format!("{hint} · 第 {} 优先级", index + 1)
+            } else {
+                hint.to_owned()
+            };
+            hit.on_hover_cursor(Cursor::PointingHand)
+                .on_hover_text(hint);
+        }
+        on_center(p, icon, center, 15., GREEN);
+        hit.clicked()
+    }
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
     }
@@ -443,8 +588,23 @@ impl Filter {
         let q = self.applied.as_ref()?;
         let count = r.rows.len().saturating_sub(usize::from(q.header.is_some()));
         let mut info = format!("筛选   {count} / {} 行", r.scanned);
+        if q.sort.len() > 1 {
+            info.push_str(&format!("    {} 列排序", q.sort.len()));
+        }
         if self.stale {
             info.push_str("      数据已修改，请重新应用");
+            return Some(info);
+        }
+        if r.unavailable > 0 || r.cached {
+            if r.unavailable > 0 {
+                info.push_str(&format!("    {} 个公式未算出或报错", r.unavailable));
+            }
+            if r.cached {
+                info.push_str("    含未重算的缓存值");
+            }
+            if q.total.is_some() || r.difference.is_some() {
+                info.push_str("，暂不显示合计或差额");
+            }
             return Some(info);
         }
         if let Some(d) = &r.difference
@@ -466,12 +626,37 @@ impl Filter {
                 r.numbers
             ));
         }
-        if r.cached {
-            info.push_str("      含未重算公式");
-        }
         Some(info)
     }
 }
+
+pub(super) fn edit_header(v: &mut View, col: usize, ctx: &CanvasContext) {
+    let f = &v.grid.filter;
+    if f.busy() || v.grid.preparing() || v.grid.original.is_some() {
+        return;
+    }
+    let q = if f.open {
+        Some(&f.query)
+    } else {
+        f.applied.as_ref()
+    };
+    if let Some(q) = q
+        && let Some(slot) = q
+            .rules
+            .iter()
+            .position(|r| r.col == col && matches!(r.op, Op::OneOf | Op::Except))
+    {
+        values::open(v, q.clone(), slot, ctx);
+    } else {
+        let sort_first = q.is_some_and(|q| q.sort.iter().any(|s| s.0 == col));
+        let f = &mut v.grid.filter;
+        f.begin_draft();
+        f.sort_first = sort_first;
+        f.open = true;
+        ctx.request_repaint();
+    }
+}
+
 fn heading(ui: &mut Pane, s: &str) {
     ui.label(Caption::new(s).font(heavy(13.5)).color(INK));
 }
@@ -503,7 +688,7 @@ fn select_header(ui: &mut Pane, sh: &Sheet, row: usize, header: &mut Option<usiz
         });
     });
 }
-fn column_menu(
+pub(super) fn column_menu(
     ui: &mut Pane,
     sh: &Sheet,
     header: Option<usize>,
@@ -523,7 +708,7 @@ fn column_menu(
         } else {
             format!(
                 "{letter}  {}",
-                truncate(value.trim(), 16).replace(['\r', '\n'], " ")
+                truncate(value.trim(), 48).replace(['\r', '\n', '\t'], " ")
             )
         }
     };
@@ -550,13 +735,14 @@ fn column_menu(
                 .max_height(207.)
                 .show_rows(u, 29., last + 1, |u, range| {
                     for c in range {
-                        u.selectable_value(selected, Some(c), name(c));
+                        u.selectable_value(selected, Some(c), truncate(&name(c), 16));
                     }
                 });
         });
 }
 fn criterion(ui: &mut Pane, sh: &Sheet, header: Option<usize>, rule: &mut Rule) -> bool {
     let width = ui.available_width();
+    let was_picked = matches!(rule.op, Op::OneOf | Op::Except);
     ui.horizontal(|u| {
         let mut selected = Some(rule.col);
         column_menu(
@@ -568,6 +754,9 @@ fn criterion(ui: &mut Pane, sh: &Sheet, header: Option<usize>, rule: &mut Rule) 
             width - 104. - u.spacing().item_spacing.x,
             "column",
         );
+        if was_picked && selected != Some(rule.col) {
+            rule.op = Op::Contains;
+        }
         rule.col = selected.unwrap();
         Choice::from_id_salt("op")
             .selected_text(op_name(rule.op))
@@ -598,6 +787,24 @@ fn criterion(ui: &mut Pane, sh: &Sheet, header: Option<usize>, rule: &mut Rule) 
                 }
             });
     });
+    if was_picked {
+        if matches!(rule.op, Op::OneOf | Op::Except) {
+            let preview = match rule.preview_picks(3).as_deref() {
+                Ok([one]) => values::display(one, 14),
+                Ok([first, second, rest @ ..]) => format!(
+                    "{}、{}{}",
+                    values::display(first, 6),
+                    values::display(second, 6),
+                    if rest.is_empty() { "" } else { "…" }
+                ),
+                _ => "请重新勾选".to_owned(),
+            };
+            ui.label(Caption::new(preview).size(12.5).color(SUB));
+            return false;
+        }
+        // Never expose the internal list encoding in a plain text field.
+        rule.value.clear();
+    }
     if let Op::Different(other) = rule.op {
         let mut selected = Some(other);
         column_menu(ui, sh, header, &mut selected, None, width, "against");
@@ -679,6 +886,7 @@ pub(super) fn panel(ui: &mut Pane, area: &mut Rect, book: &Book, v: &mut View, c
         return;
     }
     let mut body = sub(ui, content, "filter-options");
+    let mut pick = None;
     body.style_mut().spacing.item_spacing = vec2(8., 8.);
     body.style_mut().spacing.interact_size.y = 32.;
     body.style_mut().spacing.button_padding = vec2(9., 5.);
@@ -687,12 +895,16 @@ pub(super) fn panel(ui: &mut Pane, area: &mut Rect, book: &Book, v: &mut View, c
     body.style_mut().fill = WHITE;
     Scroller::vertical()
         .auto_shrink([false, false])
-        .id_salt("filter-details")
+        .id_salt(("filter-details", f.sort_first))
         .show(&mut body, |u| {
             u.set_width((content.width() - 2.).max(150.));
             let q = &mut f.query;
             select_header(u, sh, selected, &mut q.header);
             rule_line(u);
+            if f.sort_first {
+                order::panel(u, q, sh, current);
+                rule_line(u);
+            }
             let mut remove = None;
             let may_add = q.rules.len() < 4;
             let mut add = false;
@@ -716,6 +928,19 @@ pub(super) fn panel(ui: &mut Pane, area: &mut Rect, book: &Book, v: &mut View, c
                             } else if tool(u, Icon::Close, "移除条件") {
                                 remove = Some(idx);
                             }
+                            let text = if matches!(rule.op, Op::OneOf | Op::Except) {
+                                "修改勾选"
+                            } else {
+                                "勾选值"
+                            };
+                            if u.add(
+                                Button::new(Caption::new(text).size(12.5).color(GREEN))
+                                    .frame(false),
+                            )
+                            .clicked()
+                            {
+                                pick = Some(idx);
+                            }
                         });
                     });
                     run |= criterion(u, sh, q.header, rule);
@@ -732,24 +957,10 @@ pub(super) fn panel(ui: &mut Pane, area: &mut Rect, book: &Book, v: &mut View, c
             }
             rule_line(u);
             let width = u.available_width();
-            heading(u, "排序");
-            let mut col = q.sort.map(|s| s.0);
-            column_menu(u, sh, q.header, &mut col, Some("原始顺序"), width, "sort");
-            let mut desc = q.sort.is_some_and(|s| s.1);
-            if col.is_some() {
-                u.horizontal(|u| {
-                    let w = (width - u.spacing().item_spacing.x) * 0.5;
-                    for (value, name) in [(false, "升序"), (true, "降序")] {
-                        if u.add_sized([w, 31.], Button::selectable(desc == value, name))
-                            .clicked()
-                        {
-                            desc = value;
-                        }
-                    }
-                });
+            if !f.sort_first {
+                order::panel(u, q, sh, current);
+                u.add_space(6.);
             }
-            q.sort = col.map(|c| (c, desc));
-            u.add_space(6.);
             heading(u, "合计");
             column_menu(
                 u,
@@ -762,6 +973,9 @@ pub(super) fn panel(ui: &mut Pane, area: &mut Rect, book: &Book, v: &mut View, c
             );
             if f.result.is_some() {
                 u.add_space(8.);
+                if compact(u, Some(Icon::Export), "导出当前结果 XLSX", false) {
+                    *cmd = Command::ExportValues { selection: false };
+                }
                 if compact(u, Some(Icon::Export), "导出当前结果 CSV", false) {
                     *cmd = Command::ExportCsv;
                 }
@@ -785,7 +999,9 @@ pub(super) fn panel(ui: &mut Pane, area: &mut Rect, book: &Book, v: &mut View, c
     });
     if reset {
         restore(v);
-    } else if run && let Err(e) = v.grid.start(book, v.index, ui.ctx()) {
-        v.message(e.to_string());
+    } else if let Some(slot) = pick {
+        values::from_panel(v, slot, ui.ctx());
+    } else if run {
+        apply(v, book, ui.ctx());
     }
 }

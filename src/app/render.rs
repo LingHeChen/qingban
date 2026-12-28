@@ -12,6 +12,11 @@ fn parse(s: &str) -> Rgba {
 }
 
 struct Tip(SharedString);
+struct TabDrag {
+    id: usize,
+    slot: usize,
+    title: SharedString,
+}
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -41,11 +46,36 @@ impl Render for Chrome {
             .parent
             .upgrade()
             .map(|parent| parent.read(cx).element(&self.node, &parent, w));
-        div().flex().flex_col().size_full().children(inner)
+        let mut chrome = div().flex().flex_col().size_full().children(inner);
+        if self.node.component.as_deref() == Some("documents")
+            && let Some(host) = self.parent.upgrade()
+        {
+            chrome = chrome.on_scroll_wheel(w.listener_for(&host, View::pan_tabs));
+        }
+        chrome
     }
 }
 
 impl View {
+    fn show_context(
+        &mut self,
+        which: &str,
+        key: usize,
+        e: &gpui::MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.blocked() {
+            return;
+        }
+        if let Err(err) = self
+            .shell
+            .context(which, key, e.position.x.into(), e.position.y.into())
+        {
+            self.editor.error(err.to_string());
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
     fn workspace(
         &mut self,
         root: &Node,
@@ -271,6 +301,37 @@ impl View {
             let which = node.menu.clone();
             let key = node.key;
             if node.menu == "tab" {
+                if let Some(slot) = self.editor.tab_slot(key) {
+                    let drag = TabDrag {
+                        id: key,
+                        slot,
+                        title: node.tip.clone().into(),
+                    };
+                    b = b
+                        .on_drag(drag, |tab, _, _, cx| cx.new(|_| Tip(tab.title.clone())))
+                        .drag_over::<TabDrag>(move |style, tab, _, _| {
+                            if tab.id == key {
+                                return style;
+                            }
+                            let style = style.bg(rgb(0xdff4ed)).border_color(rgb(0x00806c));
+                            if tab.slot < slot {
+                                style.border_r_2()
+                            } else {
+                                style.border_l_2()
+                            }
+                        })
+                        .on_drop(
+                            window.listener_for(host, move |view, tab: &TabDrag, w, cx| {
+                                if tab.id != key && w.is_window_active() && !view.shell.has_popup()
+                                {
+                                    view.input
+                                        .command("tab_move".into(), format!("{},{key}", tab.id));
+                                    cx.notify();
+                                }
+                                cx.stop_propagation();
+                            }),
+                        );
+                }
                 b = b.on_mouse_down(
                     MouseButton::Middle,
                     window.listener_for(host, move |view, _, _, cx| {
@@ -282,25 +343,27 @@ impl View {
             b = b.on_mouse_down(
                 MouseButton::Right,
                 window.listener_for(host, move |view, e: &gpui::MouseDownEvent, _, cx| {
-                    if view.editor.blocked() {
-                        return;
-                    }
-                    if let Err(err) =
-                        view.shell
-                            .context(&which, key, e.position.x.into(), e.position.y.into())
-                    {
-                        view.editor.error(err.to_string());
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
+                    view.show_context(&which, key, e, cx);
                 }),
             );
         }
-        b.on_click(window.listener_for(host, move |view, _, w, cx| {
-            cx.stop_propagation();
-            view.focus.focus(w);
-            view.dispatch(&id, "", cx);
-        }))
+        #[cfg(target_os = "macos")]
+        let context = (!node.menu.is_empty()).then(|| (node.menu.clone(), node.key));
+        b.on_click(
+            window.listener_for(host, move |view, _event: &gpui::ClickEvent, w, cx| {
+                cx.stop_propagation();
+                view.focus.focus(w);
+                #[cfg(target_os = "macos")]
+                if let Some((name, key)) = &context
+                    && let gpui::ClickEvent::Mouse(click) = _event
+                    && click.down.modifiers.control
+                {
+                    view.show_context(name, *key, &click.down, cx);
+                    return;
+                }
+                view.dispatch(&id, "", cx);
+            }),
+        )
         .into_any_element()
     }
 }

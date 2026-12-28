@@ -514,7 +514,11 @@ impl App {
             && !self.io.saving()
             && !self.closing
             && !self.current.is_some_and(|i| {
-                self.tabs[i].view.grid.preparing() || self.tabs[i].view.presentation.is_some()
+                let v = &self.tabs[i].view;
+                v.grid.preparing()
+                    || v.presentation.is_some()
+                    || v.merging()
+                    || v.word_review.is_some()
             });
         if let Some(p) = &mut agent.insertion {
             if p.expired(&self.tabs) || (self.prompt != Some(Prompt::Access) && !can_prompt) {

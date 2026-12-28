@@ -3,7 +3,7 @@
 //! Any row numbers supplied by a projection retain the displayed order.
 use crate::office::{
     formula::{Calc, Scalar},
-    sheet::{Book, COLS, Coord, ROWS, Sheet, address},
+    sheet::{Book, COLS, Coord, ROWS, Sheet, address, column},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -14,11 +14,14 @@ use std::{
     },
 };
 
+mod fill;
 mod split;
+pub use fill::Fill;
 pub use split::{Delimiter, Split};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
+    Fill(Fill),
     Split(Split),
     Deduplicate { keep_last: bool },
     Highlight { by_row: bool },
@@ -33,6 +36,7 @@ pub struct Request {
     pub visible: Option<Arc<Vec<usize>>>,
     /// Use the actual last row of a lazily indexed sheet.
     pub through_end: bool,
+    pub include_hidden: bool,
     pub header: bool,
     pub trim: bool,
     pub ignore_case: bool,
@@ -102,8 +106,10 @@ pub struct Example {
 #[derive(Default)]
 pub struct Preview {
     pub rows: usize,
+    pub skipped_hidden: usize,
+    pub hidden_affected: usize,
     pub groups: usize,
-    /// Split or deleted rows, or highlighted items including the first.
+    /// Filled cells, split/deleted rows, or highlighted items including the first.
     pub affected: usize,
     pub skipped_blank: usize,
     pub conflicts: usize,
@@ -119,7 +125,7 @@ pub struct Preview {
 }
 impl Preview {
     pub fn needs_confirmation(&self) -> bool {
-        self.conflicts > 0 || self.formulas > 0
+        self.conflicts > 0 || self.formulas > 0 || self.hidden_affected > 0
     }
 }
 
@@ -150,13 +156,17 @@ fn value(sheet: &Sheet, calc: &mut Calc<'_>, at: Coord) -> Result<String> {
     if sheet.is_csv() || !sheet.is_formula(at) {
         return Ok(sheet.literal_text(at).into_owned());
     }
+    formula_value(calc, at).map(|(v, _)| v)
+}
+
+fn formula_value(calc: &mut Calc<'_>, at: Coord) -> Result<(String, bool)> {
     // Do not group unrelated formulas by a shared error message or a rounded
     // currency display. Cached values can be stale after an unsaved edit.
     Ok(match calc.value(at) {
-        Ok(Scalar::Text(s)) => s,
-        Ok(Scalar::Number(n)) => n.to_string(),
-        Ok(Scalar::Blank) => String::new(),
-        Ok(Scalar::Bool(b)) => if b { "TRUE" } else { "FALSE" }.to_owned(),
+        Ok(Scalar::Text(s)) => (s, true),
+        Ok(Scalar::Number(n)) => (n.to_string(), false),
+        Ok(Scalar::Blank) => (String::new(), false),
+        Ok(Scalar::Bool(b)) => (if b { "TRUE" } else { "FALSE" }.to_owned(), false),
         Err(e) => bail!(
             "{} 的公式无法计算（{}），请先检查公式",
             address(at),
@@ -192,12 +202,12 @@ impl Request {
         } else {
             self.to.0.min(last)
         };
-        let start = self.from.0 + usize::from(self.header);
+        let start = self.from.0;
         ensure!(
             start <= end && end < ROWS,
             "选区内没有数据，请检查选区和表头设置"
         );
-        let rows: Vec<_> = if let Some(map) = &self.visible {
+        let mut rows: Vec<_> = if let Some(map) = &self.visible {
             let slice = &map[start..=end];
             let mut unique = std::collections::HashSet::with_capacity(slice.len());
             ensure!(
@@ -210,7 +220,17 @@ impl Request {
         } else {
             (start..=end).collect()
         };
+        let before = rows.len();
+        if !self.include_hidden && sheet.has_hidden_rows() {
+            rows.retain(|&r| !sheet.row_hidden(r));
+        }
+        let skipped_hidden = before - rows.len();
+        let rows = rows
+            .get(usize::from(self.header)..)
+            .filter(|r| !r.is_empty())
+            .context("没有可处理的数据行，请检查隐藏行和表头设置")?;
         let preview = Preview {
+            skipped_hidden,
             rows: rows.len(),
             first_row: rows[0],
             last_row: *rows.last().unwrap(),
@@ -218,8 +238,9 @@ impl Request {
             ..Default::default()
         };
         match &self.operation {
-            Operation::Split(options) => options.prepare(self, book, &rows, preview, stop),
-            _ => self.duplicates(book, &rows, preview, stop),
+            Operation::Fill(options) => options.prepare(self, book, rows, preview, stop),
+            Operation::Split(options) => options.prepare(self, book, rows, preview, stop),
+            _ => self.duplicates(book, rows, preview, stop),
         }
     }
 
@@ -243,6 +264,10 @@ impl Request {
                 self.keys.iter().all(|c| (first..=last).contains(c)),
                 "判断列不在选区内"
             );
+            ensure!(
+                self.include_hidden || self.keys.iter().all(|&c| !sheet.column_hidden(c)),
+                "判断列中有隐藏列，请取消该列或勾选包含隐藏行列"
+            );
             preview.marks.row_span = Some((first, last));
         }
         let count = if cells {
@@ -261,6 +286,9 @@ impl Request {
             check(stop)?;
             let row = rows[if reverse { rows.len() - n - 1 } else { n }];
             for col in first..=if cells { last } else { first } {
+                if cells && !self.include_hidden && sheet.column_hidden(col) {
+                    continue;
+                }
                 let mut key = String::new();
                 let mut blank = true;
                 let cols = if cells {
@@ -322,6 +350,7 @@ impl Request {
                             });
                         }
                         if removing {
+                            preview.hidden_affected += usize::from(sheet.row_hidden(row));
                             removed.push(row);
                         } else {
                             preview.marks.positions.push(at);

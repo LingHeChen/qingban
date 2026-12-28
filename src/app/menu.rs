@@ -12,6 +12,8 @@ actions!(
     [
         Shortcuts,
         CheckUpdates,
+        Recovery,
+        PasteOptions,
         Hide,
         HideOthers,
         ShowAll,
@@ -56,6 +58,7 @@ pub(crate) fn install(cx: &mut App) {
         KeyBinding::new("cmd-x", Cut, when),
         KeyBinding::new("cmd-c", Copy, when),
         KeyBinding::new("cmd-v", Paste, when),
+        KeyBinding::new("cmd-alt-v", PasteOptions, when),
         KeyBinding::new("cmd-a", SelectAll, when),
         KeyBinding::new("cmd-f", Find, when),
         KeyBinding::new("cmd-0", Library, when),
@@ -91,6 +94,7 @@ pub(crate) fn install(cx: &mut App) {
                 Item::separator(),
                 Item::action("保存", Save),
                 Item::action("另存为…", SaveAs),
+                Item::action("备份与恢复…", Recovery),
                 Item::action("导出 PDF…", Export),
                 Item::separator(),
                 Item::action("打印预览…", Print),
@@ -105,6 +109,7 @@ pub(crate) fn install(cx: &mut App) {
                 Item::os_action("剪切", Cut, OsAction::Cut),
                 Item::os_action("复制", Copy, OsAction::Copy),
                 Item::os_action("粘贴", Paste, OsAction::Paste),
+                Item::action("选择性粘贴…", PasteOptions),
                 Item::os_action("全选", SelectAll, OsAction::SelectAll),
                 Item::separator(),
                 Item::action("查找", Find),
@@ -127,7 +132,7 @@ pub(crate) fn install(cx: &mut App) {
         },
         Menu {
             name: "帮助".into(),
-            items: vec![Item::action("快捷键", Shortcuts)],
+            items: vec![Item::action("快捷键与触控板", Shortcuts)],
         },
     ]);
 }
@@ -200,6 +205,14 @@ pub(super) fn attach<E: InteractiveElement>(root: E, cx: &Context<View>, view: &
     if view.editor.immersive() {
         return root;
     }
+    let root = if view.editor.can_open_paste_options() {
+        root.on_action(cx.listener(|v, _: &PasteOptions, _, cx| {
+            v.input.command("paste_options".into(), String::new());
+            cx.notify();
+        }))
+    } else {
+        root
+    };
     #[cfg(feature = "mcp")]
     let root = root.on_action(cx.listener(|v, _: &McpSettings, _, cx| {
         v.input.command("mcp".into(), String::new());
@@ -207,6 +220,13 @@ pub(super) fn attach<E: InteractiveElement>(root: E, cx: &Context<View>, view: &
     }));
     let root = root
         .on_action(|_: &Fullscreen, w, _| w.toggle_fullscreen())
+        .on_action(cx.listener(|v, _: &Recovery, _, cx| {
+            if v.shell.has_popup() {
+                let _ = v.shell.dismiss();
+            }
+            v.input.command("recovery".into(), String::new());
+            cx.notify();
+        }))
         .on_action(cx.listener(|v, _: &CheckUpdates, _, cx| {
             if v.shell.has_popup() {
                 let _ = v.shell.dismiss();

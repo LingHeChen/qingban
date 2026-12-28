@@ -4,6 +4,17 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 
+/// Zero-based visible page index. An assembled document can contain several
+/// independent copies of the same original PDF page.
+#[derive(Debug)]
+pub struct EditPage(pub usize);
+
+impl std::fmt::Display for EditPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "第 {} 页", self.0 + 1)
+    }
+}
+
 fn close(a: [f32; 4], b: [f32; 4]) -> bool {
     a.into_iter().zip(b).all(|(x, y)| (x - y).abs() < 0.12)
 }
@@ -111,6 +122,44 @@ impl Pdf {
         changes: &mut [(usize, Vec<Change>)],
         text_only: bool,
     ) -> Result<()> {
+        self.page_transaction(
+            changes,
+            |parsed, edits| {
+                let items = if text_only {
+                    parsed.scan_text(false)
+                } else {
+                    parsed.scan(false, None)
+                }?;
+                paragraph::expand(&items, edits)?;
+                parsed.modify(&items, edits)?;
+                Ok(items)
+            },
+            |parsed, _, next, edits, items| {
+                let require_original = items.iter().any(|it| matches!(it.id, Id::Original(_)));
+                let new = if text_only {
+                    parsed.scan_text(require_original)
+                } else {
+                    parsed.scan(require_original, Some(&next.items))
+                }
+                .context("无法验证编辑结果，已保留原稿")?;
+                verify(&items, &new, edits)?;
+                if !text_only {
+                    let _ = next.items.objects.set(Ok(new));
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// Group multiple edits on a source into one rewrite and validate every
+    /// affected page before publishing any revision. Used for both document
+    /// content and multi-page PDF annotations.
+    pub(super) fn page_transaction<E, T>(
+        &mut self,
+        changes: &mut [(usize, E)],
+        edit: impl Fn(&mut Parsed, &mut E) -> Result<T>,
+        validate: impl Fn(&Parsed, &Page, &Page, &E, T) -> Result<()>,
+    ) -> Result<()> {
         ensure!(self.editable(), "此 PDF 限制编辑");
         // A duplicated page must never accidentally inherit edits made on
         // another copy. Split only such copies into independent revisions.
@@ -141,17 +190,8 @@ impl Pdf {
                 let source = &self.pages[*i];
                 let ordinal = source.ordinal();
                 changed_ordinals.insert(ordinal);
-                let mut parsed = Parsed::take(doc, ids[ordinal], source)?;
-                let items = if text_only {
-                    parsed.scan_text(false)?
-                } else {
-                    parsed.scan(false)?
-                };
-                paragraph::expand(&items, edits).with_context(|| format!("第 {} 页", *i + 1))?;
-                parsed
-                    .modify(&items, edits)
-                    .with_context(|| format!("第 {} 页", *i + 1))?;
-                previous.push(items);
+                let mut parsed = Parsed::take(doc, ids[ordinal], source).context(EditPage(*i))?;
+                previous.push(edit(&mut parsed, edits).context(EditPage(*i))?);
                 doc = parsed.doc;
             }
             let fresh =
@@ -161,27 +201,21 @@ impl Pdf {
                 "文件页数发生变化，已保留原稿"
             );
             let (mut doc, ids) = open(&fresh.pages[0])?;
-            for (&n, items) in group.iter().zip(previous) {
+            for (&n, before) in group.iter().zip(previous) {
                 let (i, edits) = &changes[n];
                 let source = &self.pages[*i];
                 let ordinal = source.ordinal();
                 let mut next = fresh.pages[ordinal].clone();
                 next.turns = source.turns;
                 next.preserve_content = true;
-                ensure!(next.size() == source.size(), "页面尺寸发生变化，已保留原稿");
-                let parsed = Parsed::take(doc, ids[ordinal], &next)?;
-                let require_original = items.iter().any(|it| matches!(it.id, Id::Original(_)));
-                let new = if text_only {
-                    parsed.scan_text(require_original)
-                } else {
-                    parsed.scan(require_original)
+                next.merged = source.merged;
+                if next.size() != source.size() {
+                    return Err(anyhow::anyhow!("页面尺寸发生变化，已保留原稿"))
+                        .context(EditPage(*i));
                 }
-                .context("无法验证编辑结果，已保留原稿")?;
-                verify(&items, &new, edits).with_context(|| format!("第 {} 页", *i + 1))?;
+                let parsed = Parsed::take(doc, ids[ordinal], &next).context(EditPage(*i))?;
+                validate(&parsed, source, &next, edits, before).context(EditPage(*i))?;
                 doc = parsed.doc;
-                if !text_only {
-                    let _ = next.items.0.set(Ok(new));
-                }
                 next.notes = std::mem::take(&mut result.pages[*i].notes);
                 result.pages[*i] = next;
             }

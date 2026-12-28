@@ -219,7 +219,10 @@ impl Drawing {
 impl Word {
     pub fn insert_graphic(&mut self, i: usize, graphic: slides::Graphic) -> Result<usize> {
         let p = self.lines.get(i).context("请选择正文段落")?;
-        ensure!(p.cell.is_none(), "请在表格外插入图形");
+        ensure!(
+            p.cell.is_none() && !p.toc && !p.has_revisions(),
+            "请在表格与目录外插入图形"
+        );
         let [_, r, _, l] = self.margins.unwrap_or([72.; 4]);
         let width = (self.page_size.unwrap_or([595., 842.])[0] - l - r).clamp(72., 460.);
         let size = [width, width * 0.58];

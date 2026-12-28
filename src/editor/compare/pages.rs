@@ -66,7 +66,7 @@ impl Pages {
         self.zoom > 1.001
     }
 
-    fn controls(&mut self, ui: &mut Pane, r: Rect, action: &mut Action) {
+    fn controls(&mut self, ui: &mut Pane, r: Rect, action: &mut Action, step: i32) {
         let p = ui.painter().clone();
         p.rect_filled(r, 0, WHITE);
         line(&p, r.left_bottom(), r.right_bottom(), LINE);
@@ -137,8 +137,8 @@ impl Pages {
             enabled && resp.on_hover_text(tip).clicked()
         };
         let key = |k| ui.is_enabled() && ui.input(|i| i.key_pressed(k));
-        let previous = key(Key::ArrowLeft) || key(Key::PageUp);
-        let next = key(Key::ArrowRight) || key(Key::PageDown);
+        let previous = step < 0 || key(Key::ArrowLeft) || key(Key::PageUp);
+        let next = step > 0 || key(Key::ArrowRight) || key(Key::PageDown);
         let start = key(Key::Home);
         let end = key(Key::End);
         let mid = right - 259.;
@@ -202,14 +202,33 @@ impl Pages {
 
     pub fn show(&mut self, ui: &mut Pane, r: Rect, action: &mut Action) {
         let top = Rect::from_min_size(r.min, vec2(r.width(), 44.));
-        self.controls(ui, top, action);
         let body = Rect::from_min_max(top.left_bottom(), r.max);
+        let step = if self.zoomed() {
+            0
+        } else {
+            ui.page_turn("compare-pages", body, true)
+        };
+        self.controls(ui, top, action, step);
         let p = ui.painter().with_clip_rect(body);
         p.rect_filled(body, 0, WORK);
         let summary = &self.stats[self.index];
         let [cw, ch] = summary.canvas;
         let half = body.width() / 2.;
         let slot = vec2(half, (body.height() - 32.).max(1.));
+        if let Some(zoom) = ui.gesture_zoom(body, self.zoom, 1., 5.)
+            && let Some(pt) = ui.input(|i| i.pointer.interact_pos())
+        {
+            let center_x = body.left()
+                + if pt.x < body.center().x {
+                    half * 0.5
+                } else {
+                    half * 1.5
+                };
+            let relative = pt - pos2(center_x, body.top() + 32. + slot.y * 0.5);
+            self.pan = relative - (relative - self.pan) * (zoom / self.zoom);
+            self.zoom = zoom;
+            ui.ctx().request_repaint();
+        }
         let fit = ((slot.x - 32.) / cw).min((slot.y - 21.) / ch).max(0.001);
         let scale = fit * self.zoom;
         let canvas = vec2(cw, ch) * scale;

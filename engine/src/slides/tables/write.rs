@@ -11,8 +11,9 @@ fn run_text(cell: &TableCell) -> String {
         Align::Right => "r",
     };
     let mut tx = String::from("<a:txBody><a:bodyPr/><a:lstStyle/>");
+    let font = cell.body.font_xml();
     for line in cell.body.text.split('\n') {
-        tx.push_str(&format!(r#"<a:p><a:pPr algn="{a}"/><a:r><a:rPr sz="{}" b="{}" i="{}" u="{}">{}</a:rPr><a:t>{}</a:t></a:r></a:p>"#,
+        tx.push_str(&format!(r#"<a:p><a:pPr algn="{a}"/><a:r><a:rPr sz="{}" b="{}" i="{}" u="{}">{}{font}</a:rPr><a:t>{}</a:t></a:r></a:p>"#,
             (s.size*100.).round().clamp(100.,400000.) as i64,u8::from(s.bold),u8::from(s.italic),
             if s.underline{"sng"}else{"none"},fill_xml(Some(s.color)),esc(line)));
     }

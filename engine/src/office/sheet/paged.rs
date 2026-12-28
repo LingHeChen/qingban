@@ -24,6 +24,21 @@ pub(super) struct Decoded {
     bytes: usize,
     error: Option<Cell>,
 }
+impl plain::Value<'_> {
+    fn cell(self, shared: &Strings) -> Result<Cell> {
+        let input = if self.shared {
+            shared.get(self.raw.parse()?)?
+        } else {
+            self.raw.to_owned()
+        };
+        Ok(Cell {
+            input,
+            style: self.style,
+            literal: self.shared || self.inline,
+            ..Default::default()
+        })
+    }
+}
 impl Decoded {
     fn parse(row: Node, shared: &Strings) -> Result<Self> {
         let mut next = 0;
@@ -146,15 +161,16 @@ impl Paged {
         self.file.reached()
     }
     pub(super) fn extent(&self) -> Coord {
+        // A trailing row can exist solely to hold height/visibility. It
+        // must not grow the data range used for printing or analysis.
+        if let Some(tail) = self.tail.get() {
+            return (tail.last_data_row, self.last_col.load(Relaxed));
+        }
         let measured = (
             self.position().saturating_sub(1),
             self.last_col.load(Relaxed),
         );
-        let hint = if self.tail.get().is_some() {
-            (0, 0)
-        } else {
-            self.declared.unwrap_or_default()
-        };
+        let hint = self.declared.unwrap_or_default();
         (measured.0.max(hint.0), measured.1.max(hint.1))
     }
     pub(super) fn ensure(&self, target: usize, stop: &AtomicBool) -> Result<()> {
@@ -187,8 +203,8 @@ impl Paged {
             self.last_col.store(scanner.last_col, Relaxed);
             if !scanner.heights.is_empty() {
                 let mut heights = self.heights.write().unwrap();
-                for (r, h) in scanner.heights.drain(..) {
-                    heights.push(r, h);
+                for (r, height, hidden) in scanner.heights.drain(..) {
+                    heights.push(r, height, hidden);
                 }
             }
             if let Some(last) = more.last() {
@@ -240,8 +256,105 @@ impl Paged {
         data.extend_from_slice(self.row_suffix.as_bytes());
         Ok(String::from_utf8(data)?)
     }
+    /// Replay a fully indexed sheet in bounded reads. Preserve XML gaps, including
+    /// indentation and comments, and leave the original member immutable.
+    pub(super) fn rewrite_rows(
+        &self,
+        envelope: &str,
+        stop: &AtomicBool,
+        out: &mut dyn Write,
+        mut render: impl FnMut(usize, &[u8], (&str, &str), &mut dyn Write) -> Result<()>,
+    ) -> Result<()> {
+        let data = &self.tail.get().context("工作表索引不完整")?.data;
+        let doc = Document::parse(envelope)?;
+        let sheet = child(doc.root_element(), "sheetData").context("工作表内容缺失")?;
+        if data.is_empty() {
+            out.write_all(envelope.as_bytes())?;
+            return Ok(());
+        }
+        let split = sheet.range().start + raw(sheet).rfind("</").context("工作表行区未闭合")?;
+        let (before, after) = envelope.as_bytes().split_at(split);
+        let mut output = std::io::BufWriter::with_capacity(BATCH, out);
+        output.write_all(before)?;
+        let table = self
+            .rows
+            .read()
+            .map_err(|_| anyhow::anyhow!("工作表索引不可用"))?;
+        let mut entries = table.iter().peekable();
+        let mut block = Vec::with_capacity(BATCH);
+        let mut pos = data.start;
+        while pos < data.end {
+            ensure!(!stop.load(Relaxed), "已取消行列调整");
+            let mut end = (pos + BATCH as u64).min(data.end);
+            if let Some(e) = entries.peek()
+                && u64::from(e.start) == pos
+            {
+                ensure!(
+                    e.start <= e.end
+                        && u64::from(e.end) <= data.end
+                        && u64::from(e.end - e.start) <= MAX_ROW,
+                    "工作表行索引异常"
+                );
+                end = end.max(u64::from(e.end));
+            }
+            block.resize((end - pos) as usize, 0);
+            self.file.read_exact_at(&mut block, pos)?;
+            let mut used = 0;
+            while let Some(&&e) = entries.peek() {
+                ensure!(
+                    u64::from(e.start) >= pos && e.start < e.end,
+                    "工作表行顺序异常"
+                );
+                let start = (u64::from(e.start) - pos) as usize;
+                let next = (u64::from(e.end) - pos) as usize;
+                if next > block.len() {
+                    break;
+                }
+                ensure!(start >= used, "工作表行内容重叠");
+                output.write_all(&block[used..start])?;
+                render(
+                    e.number as usize,
+                    &block[start..next],
+                    (&self.row_prefix, &self.row_suffix),
+                    &mut output,
+                )?;
+                used = next;
+                entries.next();
+            }
+            let until = entries.peek().map_or(end, |e| end.min(u64::from(e.start)));
+            ensure!(
+                until > pos && (until - pos) as usize >= used,
+                "工作表行索引异常"
+            );
+            output.write_all(&block[used..(until - pos) as usize])?;
+            pos = until;
+        }
+        ensure!(entries.next().is_none(), "工作表行索引超出范围");
+        output.write_all(after)?;
+        output.flush()?;
+        Ok(())
+    }
     fn decode(&self, entry: Entry) -> Result<Decoded> {
         let text = self.wrapped(entry)?;
+        let raw = &text.as_bytes()[self.row_prefix.len()..text.len() - self.row_suffix.len()];
+        let mut values = Vec::new();
+        if plain::read(raw, |v| values.push(v))
+            .is_some_and(|r| r.number == entry.number as usize && r.len == raw.len())
+        {
+            let mut cells = Vec::with_capacity(values.len());
+            let mut bytes = 0;
+            for v in values {
+                let cell = v.cell(&self.shared)?;
+                bytes += std::mem::size_of::<(usize, Cell)>() + cell.input.len();
+                ensure!(bytes <= MAX_ROW as usize, "工作表单行过大");
+                cells.push((v.col, cell));
+            }
+            return Ok(Decoded {
+                cells,
+                bytes,
+                error: None,
+            });
+        }
         let doc = Document::parse(&text)?;
         let row = desc(doc.root_element(), "row").context("无法读取工作表行")?;
         Decoded::parse(row, &self.shared)
@@ -262,6 +375,24 @@ impl Paged {
     }
     // Read independent ranges instead of seeking a shared cursor. Search
     // never takes the viewport cache's mutex or evicts the rows on screen.
+    pub(super) fn visit_formula_rows(
+        &self,
+        stop: &AtomicBool,
+        mut visit: impl FnMut(Coord, &Cell) -> Result<()>,
+    ) -> Result<()> {
+        let tail = self.tail.get().context("工作表数据区不完整")?;
+        for &n in &tail.formula_rows {
+            ensure!(!stop.load(Relaxed), "已取消剪切");
+            let row = n as usize;
+            let entry = self.entry(row).context("找不到公式所在行")?;
+            for (col, cell) in self.decode(entry)?.cells {
+                if !cell.literal && cell.input.starts_with('=') {
+                    visit((row, col), &cell)?;
+                }
+            }
+        }
+        Ok(())
+    }
     pub(super) fn visit_cells(
         &self,
         stop: &AtomicBool,
@@ -311,9 +442,29 @@ impl Paged {
         &self,
         stop: &AtomicBool,
         keep: impl Fn(usize) -> bool,
+        visit: impl FnMut(Coord, &Cell) -> bool,
+    ) -> Result<bool> {
+        self.visit_range(0..ROWS, stop, keep, |_| true, visit)
+    }
+    pub(super) fn visit_range(
+        &self,
+        range: Range<usize>,
+        stop: &AtomicBool,
+        keep: impl Fn(usize) -> bool,
+        include: impl Fn(usize) -> bool,
         mut visit: impl FnMut(Coord, &Cell) -> bool,
     ) -> Result<bool> {
-        let mut i = 0;
+        if range.is_empty() {
+            return Ok(true);
+        }
+        if range.start > 0 {
+            self.ensure(range.start, stop)?;
+        }
+        let mut i = self
+            .rows
+            .read()
+            .unwrap()
+            .partition_point(|e| (e.number as usize) < range.start);
         let mut block = Vec::with_capacity(BATCH);
         loop {
             if stop.load(Relaxed) {
@@ -325,39 +476,49 @@ impl Paged {
             let entries = {
                 let rows = self.rows.read().unwrap();
                 let Some(first) = rows.get(i) else { break };
+                if first.number as usize >= range.end {
+                    break;
+                }
                 let limit = first.start.saturating_add(BATCH as u32);
-                let n = rows[i..].partition_point(|e| e.end <= limit).max(1);
+                let n = rows[i..]
+                    .partition_point(|e| e.end <= limit && (e.number as usize) < range.end)
+                    .max(1);
                 rows[i..i + n].to_vec()
             };
             let n = entries.len();
+            i += n;
+            let Some(first_selected) = entries.iter().position(|e| include(e.number as usize))
+            else {
+                continue;
+            };
+            let selected_end = entries
+                .iter()
+                .rposition(|e| include(e.number as usize))
+                .unwrap_or(first_selected)
+                + 1;
+            let entries = &entries[first_selected..selected_end];
             let first = entries[0];
-            let bytes = (entries[n - 1].end - first.start) as usize;
+            let bytes = (entries[entries.len() - 1].end - first.start) as usize;
             block.resize(bytes, 0);
             self.file.read_exact_at(&mut block, first.start as u64)?;
             let mut values = Vec::new();
             for entry in entries {
                 let r = entry.number as usize;
+                if !include(r) {
+                    continue;
+                }
                 let raw = &block
                     [(entry.start - first.start) as usize..(entry.end - first.start) as usize];
                 values.clear();
-                if plain::read(raw, |v| values.push(v))
-                    .is_some_and(|row| row.number == r && row.len == raw.len())
+                if plain::projected(raw, |v| {
+                    if keep(v.col) {
+                        values.push(v)
+                    }
+                })
+                .is_some_and(|row| row.number == r && row.len == raw.len())
                 {
                     for value in &values {
-                        if !keep(value.col) {
-                            continue;
-                        }
-                        let input = if value.shared {
-                            self.shared.get(value.raw.parse()?)?
-                        } else {
-                            value.raw.to_owned()
-                        };
-                        let cell = Cell {
-                            input,
-                            style: value.style,
-                            literal: value.shared,
-                            ..Default::default()
-                        };
+                        let cell = value.cell(&self.shared)?;
                         if !visit((r, value.col), &cell) {
                             return Ok(false);
                         }
@@ -382,7 +543,6 @@ impl Paged {
                     }
                 }
             }
-            i += n;
         }
         Ok(true)
     }
@@ -411,7 +571,7 @@ impl Paged {
     pub(super) fn write(
         &self,
         sheet: &Sheet,
-        ids: &BTreeMap<Coord, usize>,
+        (ids, palette, selected): WriteStyles<'_>,
         output: &mut dyn Write,
         book: &Book,
         index: usize,
@@ -422,7 +582,11 @@ impl Paged {
         let rows = self.rows.read().unwrap();
         if tail.data.is_empty() {
             output.write_all(
-                drawings::attach(sheet.xml(&tail.envelope, ids, book, index)?, drawing)?.as_bytes(),
+                drawings::attach(
+                    sheet.xml(&tail.envelope, (ids, palette, selected), book, index)?,
+                    drawing,
+                )?
+                .as_bytes(),
             )?;
             return Ok(());
         }
@@ -430,7 +594,8 @@ impl Paged {
         let root = doc.root_element();
         let data = child(root, "sheetData").context("没有工作表数据区")?;
         let mut edits = vec![];
-        if !sheet.resized.is_empty() {
+        edits.extend(sheet.view.edit(root, data, selected));
+        if !sheet.resized.is_empty() || !sheet.sizing.columns.is_empty() {
             edits.push(sheet.column_edit(root, data)?);
         }
         if let Some(dim) = child(root, "dimension") {
@@ -445,7 +610,7 @@ impl Paged {
         let prefix = patch(&tail.envelope[..tail.data.start as usize], edits)?;
         output.write_all(prefix.as_bytes())?;
         let mut edits = sheet.changed_rows().into_iter().peekable();
-        let refresh = if sheet.edits.is_empty() {
+        let refresh = if !sheet.values_changed() {
             &[][..]
         } else {
             tail.formula_rows.as_slice()
@@ -482,16 +647,12 @@ impl Paged {
                 ensure!(row.error.is_none(), "无法读取公式行");
                 for (col, cell) in &row.cells {
                     let at = (r, *col);
-                    if cell.cache.is_some()
-                        && !cell.protected
-                        && sheet.is_formula(at)
-                        && cache_value(&mut calc, at).is_some()
-                    {
+                    if cell.cache.is_some() && !cell.protected && sheet.is_formula(at) {
                         cols.insert(*col);
                     }
                 }
             }
-            if cols.is_empty() {
+            if cols.is_empty() && !sheet.sizing.rows.contains_key(&r) {
                 continue;
             }
             let rendered = match rows.binary_search_by_key(&(r as u32), |x| x.number) {
@@ -502,13 +663,13 @@ impl Paged {
                     let doc = Document::parse(&text)?;
                     let row = desc(doc.root_element(), "row").context("行结构异常")?;
                     pos = entry.end as u64;
-                    sheet.render_row(r, Some(row), &cols, ids, !sheet.edits.is_empty(), &mut calc)
+                    sheet.render_row(r, Some(row), &cols, ids, sheet.values_changed(), &mut calc)
                 }
                 Err(i) => {
                     let next = rows.get(i).map_or(tail.data.end, |e| e.start as u64);
                     copy_until(pos, next, output)?;
                     pos = next;
-                    sheet.render_row(r, None, &cols, ids, !sheet.edits.is_empty(), &mut calc)
+                    sheet.render_row(r, None, &cols, ids, sheet.values_changed(), &mut calc)
                 }
             };
             let fragment = format!("{}{}{}", self.row_prefix, rendered, self.row_suffix);
@@ -516,8 +677,17 @@ impl Paged {
             output.write_all(rendered.as_bytes())?;
         }
         copy_until(pos, tail.data.end, output)?;
-        if drawing.is_some() {
-            let envelope = drawings::attach(tail.envelope.clone(), drawing)?;
+        if drawing.is_some()
+            || sheet.merged.is_some()
+            || sheet.validations.is_some()
+            || sheet.conditional.is_some()
+        {
+            let mut edits = Vec::new();
+            edits.extend(sheet.merge_edit(root, data)?);
+            edits.extend(sheet.conditional_edits(root, data, palette)?);
+            edits.extend(sheet.validation_edit(root, data)?);
+            let updated = patch(&tail.envelope, edits)?;
+            let envelope = drawings::attach(updated, drawing)?;
             output.write_all(&envelope.as_bytes()[tail.data.start as usize..])?;
         } else {
             output.write_all(&tail.envelope.as_bytes()[tail.data.start as usize..])?;

@@ -24,11 +24,13 @@ pub struct Design {
     pub contours: Vec<Contour>,
     pub locked: bool,
 }
-/// Only internal navigation is actionable. Paths identify package parts,
-/// never OS files, URLs, program launches or macros.
+/// Native jumps use package parts, pending edits use stable slide identities.
+/// Web destinations require explicit confirmation in the desktop client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Jump {
     Part(String),
+    Slide(u64),
+    Web(String),
     Previous,
     Next,
     First,
@@ -359,6 +361,9 @@ pub struct Scene {
     pub theme: Option<String>,
     pub backdrop: Option<Shape>,
     pub underlay: Vec<Shape>,
+    /// When showMasterSp is false, keep inherited art out of every paint,
+    /// print and hit-test path while allowing the user to restore it.
+    pub suppressed_underlay: Option<Vec<Shape>>,
     /// Static package images for legacy controls outside the drawing tree.
     pub posters: Vec<Shape>,
     pub notes: String,
@@ -370,6 +375,25 @@ pub struct Scene {
 }
 
 impl Slide {
+    pub fn has_template_art(&self) -> bool {
+        !self.scene.underlay.is_empty()
+            || self
+                .scene
+                .suppressed_underlay
+                .as_ref()
+                .is_some_and(|a| !a.is_empty())
+    }
+    pub fn set_template_art_hidden(&mut self, hidden: bool) {
+        if self.scene.suppressed_underlay.is_some() == hidden {
+            return;
+        }
+        let scene = Arc::make_mut(&mut self.scene);
+        if hidden {
+            scene.suppressed_underlay = Some(std::mem::take(&mut scene.underlay));
+        } else {
+            scene.underlay = scene.suppressed_underlay.take().unwrap_or_default();
+        }
+    }
     pub(super) fn source_scene(&self) -> Option<&Scene> {
         self.original
             .as_ref()
@@ -382,12 +406,6 @@ impl Slide {
             .map(|o| o.background)
             .or_else(|| self.template.as_ref()?.backdrop.as_ref()?.fill)
             .unwrap_or(0xffffff)
-    }
-    pub fn backdrop(&self) -> Option<&Shape> {
-        if self.source_background() != self.background {
-            return None;
-        }
-        self.scene.backdrop.as_ref()
     }
     pub fn visual_objects(&self) -> impl Iterator<Item = &Shape> {
         self.backdrop()
@@ -438,8 +456,11 @@ impl Shape {
         object
     }
     pub fn can_fill(&self) -> bool {
+        !self.design.locked && self.can_store_fill()
+    }
+    pub(super) fn can_store_fill(&self) -> bool {
         self.editable
-            && !self.design.locked
+            && (!self.design.locked || self.object_locked())
             && self.geom != Geometry::Line
             && self.image.is_none()
             && self.media.is_none()
@@ -459,6 +480,27 @@ impl Shape {
     }
     pub fn shape_id(&self) -> u32 {
         self.design.id
+    }
+    pub fn can_edit_metadata(&self) -> bool {
+        !self.metadata_read_only && !self.design.locked && self.media.is_none()
+    }
+    pub fn set_object_hidden(&mut self, hidden: bool) -> bool {
+        if !self.can_toggle_visibility() || self.design.hidden == hidden {
+            return false;
+        }
+        Arc::make_mut(&mut self.design).hidden = hidden;
+        if let Some(stamp) = self.footer.as_mut() {
+            stamp.omit_first = false;
+            stamp.all = false;
+        }
+        true
+    }
+    pub(super) fn visibility_attr(&self) -> &'static str {
+        if self.design.hidden {
+            r#" hidden="1""#
+        } else {
+            ""
+        }
     }
     pub fn object_name(&self) -> &str {
         let m = &self.design;

@@ -459,30 +459,26 @@ impl Slide {
     pub(super) fn write_settings(&self, src: String) -> Result<String> {
         let before = self.source_scene();
         let hide_changed = before.is_some_and(|s| s.hidden) != self.scene.hidden;
+        let hide_art = self.scene.suppressed_underlay.is_some();
+        let art_changed = before.is_some_and(|s| s.suppressed_underlay.is_some()) != hide_art;
         let old = before.map_or_else(Transition::default, |s| s.transition.clone());
         let t = &self.scene.transition;
-        if !hide_changed && old == *t {
+        if !hide_changed && !art_changed && old == *t {
             return Ok(src);
         }
         let doc = Document::parse(&src)?;
         let root = doc.root_element();
         let mut edits = vec![];
-        if hide_changed {
+        if hide_changed || art_changed {
             let r = root.range().start;
-            edits.push((
-                r..r + opening(root).len(),
-                replace_attrs(
-                    root,
-                    &[(
-                        "show",
-                        if self.scene.hidden {
-                            "0".into()
-                        } else {
-                            "1".into()
-                        },
-                    )],
-                ),
-            ))
+            let mut fields = vec![];
+            if hide_changed {
+                fields.push(("show", (!self.scene.hidden as u8).to_string()));
+            }
+            if art_changed {
+                fields.push(("showMasterSp", (!hide_art as u8).to_string()));
+            }
+            edits.push((r..r + opening(root).len(), replace_attrs(root, &fields)))
         }
         if old != *t {
             let previous = root.children().find(|n| {

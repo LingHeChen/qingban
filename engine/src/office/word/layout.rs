@@ -3,6 +3,8 @@
 //! All positions in this module are in points, relative to the text area.
 use super::*;
 use std::collections::VecDeque;
+mod pagination;
+pub use pagination::{Pagination, ParagraphMeasure};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rule {
@@ -87,6 +89,7 @@ pub struct Column {
     edges: [Option<Rule>; 4],
     vertical: f32,
     grid_start: usize,
+    merged: bool,
     to_next: bool,
     from_above: bool,
     pub covered: bool,
@@ -158,15 +161,20 @@ impl Width {
 
 #[derive(Default)]
 pub(crate) struct TableFormat {
+    pub(super) first_paragraph: usize,
+    pub(super) ordinary: Option<[usize; 2]>,
+    pub(super) mixed: bool,
+    can_resize_columns: bool,
     width: Width,
     align: f32,
     indent: f32,
+    first_row: usize,
     rows: HashMap<usize, TableRow>,
     cells: HashMap<usize, TableCell>,
 }
 
 impl TableFormat {
-    pub(super) fn read(tbl: Node, styles: &Styles) -> Self {
+    pub(super) fn read(tbl: Node, styles: &Styles, first_paragraph: usize) -> Self {
         let pr = child(tbl, "tblPr");
         let property = |name| pr.and_then(|p| child(p, name));
         let grid: Vec<_> = child(tbl, "tblGrid")
@@ -201,7 +209,14 @@ impl TableFormat {
         if styles.legacy_indent {
             indent -= padding[3]
         }
+        let ordinary = table::ordinary_grid(tbl);
         let mut format = Self {
+            first_paragraph,
+            ordinary,
+            mixed: ordinary.is_none() && table::simple_structure(tbl, true),
+            can_resize_columns: ordinary.is_some_and(|[_, cols]| {
+                cols > 1 && grid.len() == cols && grid.iter().all(|w| *w > 0. && *w <= 1584.)
+            }),
             width,
             align,
             indent,
@@ -212,6 +227,9 @@ impl TableFormat {
         let mut previous = None;
         for (r, &row) in rows.iter().enumerate() {
             let key = row.range().start;
+            if r == 0 {
+                format.first_row = key;
+            }
             let tr = child(row, "trPr");
             let row_prop = |name| tr.and_then(|p| child(p, name));
             let cells: Vec<_> = row.children().filter(|&c| tag(c, "tc")).collect();
@@ -303,6 +321,7 @@ impl TableFormat {
                 result.columns.push(Column {
                     x: at as f32,
                     grid_start: at,
+                    merged: span > 1 || prop("vMerge").is_some(),
                     from_above,
                     to_next: false,
                     covered: false,
@@ -326,6 +345,46 @@ impl TableFormat {
 }
 
 impl Paragraph {
+    pub(super) fn raw_row_height(&self) -> Option<f32> {
+        let cell = self.cell?;
+        Some(self.table_format.as_ref()?.rows.get(&cell.row)?.min_height)
+    }
+    pub fn can_resize_columns(&self) -> bool {
+        self.table_format
+            .as_ref()
+            .is_some_and(|t| t.can_resize_columns)
+    }
+    pub fn regular_table(&self) -> bool {
+        self.table_format
+            .as_ref()
+            .is_some_and(|t| t.ordinary.is_some())
+    }
+    pub(super) fn plain_column(&self) -> Option<usize> {
+        self.cell_column()
+            .filter(|col| !col.merged)
+            .map(|col| col.grid_start)
+    }
+    pub fn merged_cell(&self) -> bool {
+        self.cell_column().is_some_and(|col| col.merged)
+    }
+    fn cell_column(&self) -> Option<&Column> {
+        let cell = self.cell?;
+        self.table_format
+            .as_ref()?
+            .rows
+            .get(&cell.row)?
+            .columns
+            .get(cell.col)
+    }
+    /// Row IDs are byte offsets in document.xml, not ordinal row indices.
+    pub fn first_row_header(&self) -> Option<bool> {
+        let table = self.table_format.as_ref()?;
+        let row = self.cell?.row;
+        if row != table.first_row {
+            return None;
+        }
+        Some(table.rows.get(&row)?.header)
+    }
     pub fn same_table(&self, other: &Self) -> bool {
         self.table_format
             .as_ref()
@@ -356,6 +415,7 @@ impl Paragraph {
                 }); 4],
                 vertical: 0.,
                 grid_start: 0,
+                merged: false,
                 from_above: false,
                 to_next: false,
                 covered: false,
@@ -409,6 +469,9 @@ pub struct RowPart<T> {
 }
 
 impl TableRow {
+    pub(super) fn minimum(&self) -> f32 {
+        self.min_height
+    }
     /// A vertically merged cell occupies the total height of its rows,
     /// not its content height plus every following row. First measure cells
     /// that do not span rows. Charge any deficit to the last spanned row.

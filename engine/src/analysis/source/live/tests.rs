@@ -83,18 +83,23 @@ fn paged_stream_overlays_edits_before_type_conversion() {
     let (t, stats) = read(&sh, &src, None);
     assert_eq!(t.len(), 2404);
     assert_eq!(
-        (stats.cached_formulas, stats.missing_formula_values),
-        (3, 2)
+        (
+            stats.cached_formulas,
+            stats.recalculated_formulas,
+            stats.missing_formula_values
+        ),
+        (0, 3, 0)
     );
     assert_eq!(t.columns[0].data.at(2), Value::Text("0007"));
     assert_eq!(t.columns[1].data.at(0), Value::Int(300));
     assert_eq!(t.columns[1].data.at(1), Value::Null);
-    assert_eq!(t.columns[1].data.at(3), Value::Null);
+    assert_eq!(t.columns[1].data.at(3), Value::Int(2));
     assert_eq!(t.columns[1].data.at(36), Value::Int(600));
     assert_eq!(t.columns[1].data.at(2398), Value::Int(900));
     assert_eq!(t.columns[1].data.at(2400), Value::Int(1200));
     assert_eq!(t.columns[1].data.at(2403), Value::Null);
     assert_eq!(t.columns[2].data.at(0), Value::Text("4"));
+    assert_eq!(t.columns[2].data.at(2), Value::Text("10"));
     assert_eq!(t.columns[2].data.at(3), Value::Text("=A2+1"));
     assert_eq!(t.columns[2].data.at(4), Value::Text("="));
     // The offline, stored-only entry must never silently discard patches.
@@ -193,6 +198,52 @@ fn cached(
     Ok((t, info, query.commit()?))
 }
 
+#[test]
+fn formula_reads_and_cached_columns_stay_inside_each_grant() {
+    let mut sh = updated();
+    sh.set((1, 0), "20".into());
+    sh.set((1, 1), "=A2*2".into());
+    sh.set((1, 2), "=SUMPRODUCT(A2:A3,B2:B3)".into());
+    let owner = Arc::default();
+    let cache = ColumnCache::default();
+    let mut spec = Source::new("selection".into());
+    spec.columns = vec!["B".into(), "C".into()];
+    let all = Window {
+        lo: (1, 0),
+        hi: (2401, 2),
+        visible: None,
+        columns: None,
+    };
+    let narrow = Window {
+        columns: Some(&[1, 2]),
+        ..all
+    };
+    let mut budget = 1_000_000;
+    let (t, stats, _) = cached(&cache, &owner, &sh, &spec, Some(all), &mut budget).unwrap();
+    assert_eq!(stats.missing_formula_values, 0);
+    assert_eq!(t.columns[0].data.at(0), Value::Int(40));
+    assert_eq!(t.columns[1].data.at(0), Value::Text("800"));
+    let (restricted, info, hits) =
+        cached(&cache, &owner, &sh, &spec, Some(narrow), &mut budget).unwrap();
+    assert_eq!(hits.hit_columns, 0);
+    assert_eq!(restricted.columns[0].data.at(0), Value::Null);
+    assert_eq!(restricted.columns[1].data.at(0), Value::Null);
+    assert!(info.missing_formula_values >= 2 && !info.import_warning.is_empty());
+    let stop = AtomicBool::default();
+    let mut reader = LiveValues::selection(
+        &sh,
+        Window {
+            lo: (0, 0),
+            hi: (1, 2),
+            visible: Some(&[4, 3]),
+            columns: None,
+        },
+        &stop,
+    )
+    .unwrap();
+    assert!(reader.get((1, 0)).is_err());
+    assert_eq!(reader.get((4, 1)).unwrap().state, FormulaState::Unavailable);
+}
 #[test]
 fn cache_misses_hits_partial_projection_and_raw_input_budget() {
     let sh = updated();

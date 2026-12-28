@@ -44,20 +44,28 @@ pub(super) struct RowHeights {
     // Store only row overrides. A cumulative sum keeps point-to-row queries
     // logarithmic without allocating for empty gaps or unindexed rows.
     entries: Vec<(u32, f32, f64)>,
+    pub(super) hidden: Vec<u32>,
 }
 
 impl RowHeights {
-    pub fn push(&mut self, row: usize, height: f32) {
-        let height = height.clamp(0.75, 409.5);
+    pub fn push(&mut self, row: usize, height: Option<f32>, hidden: bool) {
+        let height = height.map_or(0., |h| h.clamp(0.75, 409.5));
+        if hidden {
+            self.hidden.push(row as u32);
+        }
         let sum = self.entries.last().map_or(0., |v| v.2);
-        self.entries
-            .push((row as u32, height, sum + f64::from(height)));
+        self.entries.push((
+            row as u32,
+            height,
+            sum + if hidden { 0. } else { f64::from(height) },
+        ));
     }
-    fn get(&self, row: usize) -> Option<f32> {
+    pub(super) fn get(&self, row: usize) -> Option<f32> {
         self.entries
             .binary_search_by_key(&(row as u32), |v| v.0)
             .ok()
             .map(|i| self.entries[i].1)
+            .filter(|h| *h > 0.)
     }
     fn top(&self, row: usize, default: f32) -> f64 {
         let n = self.entries.partition_point(|v| (v.0 as usize) < row);
@@ -68,6 +76,7 @@ impl RowHeights {
 
 #[derive(Default)]
 pub(super) struct Merges {
+    pub(super) extent: Coord,
     horizontal: BTreeMap<Coord, usize>,
     // (start, end, maximum covered row up to here). A very tall merge
     // never expands into a million entries.
@@ -75,6 +84,8 @@ pub(super) struct Merges {
 }
 impl Merges {
     pub fn add(&mut self, start: Coord, end: Coord) {
+        self.extent.0 = self.extent.0.max(end.0);
+        self.extent.1 = self.extent.1.max(end.1);
         if start.0 == end.0 {
             self.horizontal.insert(start, end.1);
         } else {
@@ -88,6 +99,12 @@ impl Merges {
             last = last.max(end.0);
             *prefix = last;
         }
+    }
+    pub(super) fn ranges(&self) -> impl Iterator<Item = (Coord, Coord)> + '_ {
+        self.horizontal
+            .iter()
+            .map(|(&a, &c)| (a, (a.0, c)))
+            .chain(self.vertical.iter().map(|&(a, b, _)| (a, b)))
     }
     fn bounds(&self, at: Coord) -> (Coord, Coord) {
         if let Some((&start, &last)) = self.horizontal.range(..=at).next_back()
@@ -110,20 +127,21 @@ impl Merges {
 }
 
 impl Sheet {
+    pub(super) fn merges(&self) -> &Merges {
+        self.merged
+            .as_deref()
+            .unwrap_or_else(|| &self.layout().merges)
+    }
     pub fn merged_bounds(&self, at: Coord) -> (Coord, Coord) {
-        self.layout().merges.bounds(at)
+        self.merges().bounds(at)
     }
     pub(crate) fn vertical_merges(&self) -> impl Iterator<Item = (Coord, Coord)> + '_ {
-        self.layout()
-            .merges
-            .vertical
-            .iter()
-            .map(|&(a, b, _)| (a, b))
+        self.merges().vertical.iter().map(|&(a, b, _)| (a, b))
     }
     pub fn default_row_height(&self) -> Option<f32> {
         self.data().default_height
     }
-    fn with_heights<T>(&self, read: impl FnOnce(&RowHeights) -> T) -> T {
+    pub(super) fn with_heights<T>(&self, read: impl FnOnce(&RowHeights) -> T) -> T {
         let data = self.data();
         if let Some(p) = &data.paged
             && let Ok(h) = p.heights.read()
@@ -133,12 +151,138 @@ impl Sheet {
         read(&data.heights)
     }
     pub fn custom_row_height(&self, row: usize) -> Option<f32> {
-        self.with_heights(|h| h.get(row))
+        self.edited_height(row)
+            .unwrap_or_else(|| self.with_heights(|h| h.get(row)))
+    }
+    /// Physical coordinates. Filtering and sorting never change these flags.
+    pub fn row_hidden(&self, row: usize) -> bool {
+        self.with_hidden(|hidden| hidden.binary_search(&(row as u32)).is_ok())
+    }
+    pub fn has_hidden_rows(&self) -> bool {
+        self.with_hidden(|hidden| !hidden.is_empty())
+    }
+    /// An unfiltered selection spans physical coordinates, including any
+    /// collapsed rows in the middle. Keep a single shared, ordered map for
+    /// all its areas. A sheet without hidden rows needs no extra storage.
+    #[cfg(feature = "mcp")]
+    pub fn selection_rows(&self, last: usize, stop: &AtomicBool) -> Result<Option<Vec<usize>>> {
+        ensure!(last < ROWS, "选区行号越界");
+        self.index_layout(last, stop)?;
+        Ok(self.with_hidden(|hidden| {
+            let count = hidden.partition_point(|&x| (x as usize) <= last);
+            if count == 0 {
+                return None;
+            }
+            let mut rows = Vec::with_capacity(last + 1 - count);
+            let mut start = 0;
+            for &skip in &hidden[..count] {
+                rows.extend(start..skip as usize);
+                start = skip as usize + 1;
+            }
+            rows.extend(start..=last);
+            Some(rows)
+        }))
+    }
+    // Skip a whole run of collapsed rows in logarithmic time. Within one
+    // consecutive run, hidden[i] - i is constant.
+    pub fn visible_row(&self, row: usize, backwards: bool) -> Option<usize> {
+        self.with_hidden(|rows| {
+            let Ok(index) = rows.binary_search(&(row as u32)) else {
+                return Some(row);
+            };
+            let key = row - index;
+            let mut lo = if backwards { 0 } else { index + 1 };
+            let mut hi = if backwards { index } else { rows.len() };
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if rows[mid] as usize - mid < key + usize::from(!backwards) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            if backwards {
+                (key + lo).checked_sub(1)
+            } else {
+                (key + lo < ROWS).then_some(key + lo)
+            }
+        })
+    }
+    pub fn visible_rows(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = usize> + Clone + '_ {
+        let hide = self.has_hidden_rows();
+        let mut next = range.start;
+        std::iter::from_fn(move || {
+            if next >= range.end {
+                return None;
+            }
+            let row = if hide {
+                self.visible_row(next, false)?
+            } else {
+                next
+            };
+            next = row + 1;
+            (row < range.end).then_some(row)
+        })
+    }
+    pub fn column_hidden(&self, col: usize) -> bool {
+        self.sizing
+            .columns
+            .get(&col)
+            .copied()
+            .unwrap_or_else(|| self.data().hidden_columns.contains(&col))
+    }
+    pub fn has_hidden_columns(&self) -> bool {
+        self.sizing.columns.values().any(|&v| v)
+            || self
+                .data()
+                .hidden_columns
+                .iter()
+                .any(|c| !self.sizing.columns.contains_key(c))
+    }
+    pub fn cell_hidden(&self, at: Coord) -> bool {
+        self.column_hidden(at.1) || self.row_hidden(at.0)
+    }
+    pub fn visible_column(&self, mut col: usize, backwards: bool) -> Option<usize> {
+        while self.column_hidden(col) {
+            col = if backwards {
+                col.checked_sub(1)?
+            } else {
+                col + 1
+            };
+        }
+        (col < COLS).then_some(col)
+    }
+    pub fn prepare_visible(&self, range: std::ops::Range<usize>, stop: &AtomicBool) -> Result<()> {
+        if range.is_empty() || stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.index_layout(range.end - 1, stop)?;
+        if !self.has_hidden_rows() {
+            return self.prepare(range, stop);
+        }
+        for r in self.visible_rows(range) {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            self.prepare(r..r + 1, stop)?;
+        }
+        Ok(())
+    }
+    /// Index row metadata without decoding the cells. This is called only by
+    /// background consumers that need an exact layout through a given row.
+    pub(crate) fn index_layout(&self, last: usize, stop: &AtomicBool) -> Result<()> {
+        if let Some(p) = &self.load()?.paged {
+            p.ensure(last, stop)?;
+        }
+        Ok(())
     }
     pub fn row_top(&self, row: usize, default: f32) -> f64 {
-        self.with_heights(|h| h.top(row, default))
+        self.with_heights(|h| h.top(row, default)) + self.sizing.offset(row, default)
     }
     pub fn has_custom_heights(&self) -> bool {
-        self.with_heights(|h| !h.entries.is_empty())
+        !self.sizing.rows.is_empty() || self.with_heights(|h| !h.entries.is_empty())
     }
 }

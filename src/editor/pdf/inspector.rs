@@ -130,7 +130,7 @@ pub(super) fn bar(ui: &mut Pane, d: &mut Pdf, v: &mut View, area: &mut Rect) {
     }
 }
 
-fn swatches(ui: &mut Pane, color: &mut u32) {
+pub(super) fn swatches(ui: &mut Pane, color: &mut u32) {
     let colors = [
         0x20292c, 0x087a68, 0x3269cb, 0x8354c4, 0xd14141, 0xea732c, 0xffd546, 0xffffff,
     ];
@@ -314,8 +314,114 @@ enum Command {
     Apply,
     Style(Item),
     ReplaceImage,
+    CropImage,
     Deselect,
     Cancel,
+}
+
+fn typography(ui: &mut Pane, d: &Pdf, page: usize, draft: &content::Draft) {
+    let source = d.source_font(page, draft.item.id);
+    let metrics = draft.metrics();
+    if let Some(error) = draft.preview.error().or(match metrics {
+        Some(Err(e)) => Some(e.as_str()),
+        _ => None,
+    }) {
+        let hint = if draft.preview.issue.is_some_and(|p| p.conflict.is_some()) {
+            format!("{error}。红框标出冲突位置")
+        } else {
+            error.to_owned()
+        };
+        ui.add(Label::new(Caption::new(truncate(&hint, 52)).size(12.).color(RED)).wrap())
+            .on_hover_text(hint);
+        return;
+    }
+    let metrics = metrics.and_then(Result::ok);
+    let (mode, face) = match metrics {
+        Some(m) if m.original => (
+            if draft.dirty() {
+                "保留原字体"
+            } else {
+                "原字体"
+            },
+            source.unwrap_or_default().to_owned(),
+        ),
+        Some(m) => (
+            if source.is_some() {
+                "重新排版"
+            } else {
+                "嵌入字体"
+            },
+            m.fonts.join("、"),
+        ),
+        None => (
+            if matches!(draft.item.id, ItemId::Paragraph { .. }) {
+                "首行字体"
+            } else {
+                "原字体"
+            },
+            source.unwrap_or_default().to_owned(),
+        ),
+    };
+    if !face.is_empty() {
+        let full = if let Some(original) = source
+            && metrics.is_some_and(|m| !m.original)
+        {
+            format!("原字体  {original}\n嵌入字体  {face}")
+        } else {
+            format!("{mode}  {face}")
+        };
+        ui.label(
+            Caption::new(format!("{mode}  {}", truncate(&face, 21)))
+                .color(SUB)
+                .size(12.),
+        )
+        .on_hover_text(full);
+    }
+    if let Some(m) = metrics {
+        let [_, y, w, _] = draft.displayed_rect();
+        let overflow = m.width > w + 0.05 || y + m.height > d.pages[page].size()[1] + 0.05;
+        let hint = if overflow {
+            "文字超出可用范围，请缩小字号或加宽文本框".to_owned()
+        } else {
+            format!(
+                "{} 行  ·  宽 {:.1}  ×  高 {:.1} pt",
+                m.lines, m.width, m.height
+            )
+        };
+        let tooltip = if m.original {
+            format!("原文字符占用宽度 {:.1} pt", m.width)
+        } else {
+            format!(
+                "文本框宽 {w:.1} pt，最长行 {:.1} pt，字宽 {:.1}%",
+                m.width,
+                f32::from(m.width_per_mille) / 10.
+            )
+        };
+        ui.label(
+            Caption::new(hint)
+                .size(12.)
+                .color(if overflow { RED } else { SUB }),
+        )
+        .on_hover_text(tooltip);
+    }
+}
+
+pub(super) fn fit_controls(ui: &mut Pane, fit: &mut ImageFit) {
+    form::segments(
+        ui,
+        fit,
+        &[
+            (ImageFit::Contain, "等比适应"),
+            (ImageFit::Fill, "居中裁切"),
+            (ImageFit::Stretch, "拉伸"),
+        ],
+    );
+    let hint = match fit {
+        ImageFit::Contain => "等比缩放，完整保留新图片",
+        ImageFit::Fill => "等比填满原图框，裁去多余部分",
+        ImageFit::Stretch => "拉伸至原图框大小，比例可能改变",
+    };
+    ui.label(Caption::new(hint).size(12.).color(SUB));
 }
 
 fn properties(ui: &mut Pane, editor: &mut Editor, d: &Pdf, page: usize) -> Option<Command> {
@@ -400,10 +506,7 @@ fn properties(ui: &mut Pane, editor: &mut Editor, d: &Pdf, page: usize) -> Optio
                 ui.label(Caption::new(label).size(12.).color(ink));
             }
         });
-        if let Some(error) = draft.preview.error() {
-            ui.add(Label::new(Caption::new(truncate(error, 30)).size(12.).color(RED)).wrap())
-                .on_hover_text(error);
-        }
+        typography(ui, d, page, draft);
     } else if tool == Tool::Image {
         let [_, _, w, h] = draft.item.rect;
         if let Content::EmbeddedImage { width, height } = draft.item.content {
@@ -419,18 +522,15 @@ fn properties(ui: &mut Pane, editor: &mut Editor, d: &Pdf, page: usize) -> Optio
                 .color(SUB),
         );
         ui.add_space(3.);
-        form::segments(
-            ui,
-            &mut draft.fit,
-            &[
-                (ImageFit::Contain, "等比适应"),
-                (ImageFit::Fill, "居中裁切"),
-                (ImageFit::Stretch, "拉伸"),
-            ],
-        );
-        if action(ui, Some(Icon::Image), "替换图片…", true) {
-            command = Some(Command::ReplaceImage);
-        }
+        fit_controls(ui, &mut draft.fit);
+        ui.horizontal(|u| {
+            if action(u, None, "替换图片…", true) {
+                command = Some(Command::ReplaceImage);
+            }
+            if action(u, None, "裁切图片…", false) {
+                command = Some(Command::CropImage);
+            }
+        });
     } else {
         let (mut size, mut color) = (draft.item.size, draft.item.color);
         stroke_controls(ui, tool, &mut size, &mut color);
@@ -469,6 +569,7 @@ fn list(ui: &mut Pane, v: &mut View, d: &mut Pdf) {
         return;
     }
     let mut select = None;
+    let mut replace_image = false;
     let selected = v.pdf.editor.id();
     Scroller::vertical()
         .id_salt(("pdf-items", v.index))
@@ -511,6 +612,7 @@ fn list(ui: &mut Pane, v: &mut View, d: &mut Pdf) {
                 label(&p, tx, Align2::LEFT_CENTER, title, font(13.), ink);
                 if hit.on_hover_cursor(Cursor::PointingHand).clicked() {
                     select = Some(item.id);
+                    replace_image = tool == Tool::Image && hit.double_clicked();
                 }
             }
         });
@@ -526,6 +628,9 @@ fn list(ui: &mut Pane, v: &mut View, d: &mut Pdf) {
         }
         if let Some(draft) = &mut v.pdf.editor.draft {
             draft.focus = true;
+        }
+        if replace_image {
+            content::replace_image(v);
         }
         v.pdf.editor.reveal = true;
         ui.ctx().request_repaint();
@@ -562,6 +667,7 @@ pub(super) fn show(ui: &mut Pane, d: &mut Pdf, v: &mut View, area: &mut Rect) {
             Command::Copy => content::duplicate(d, v),
             Command::Paragraph => content::select_paragraph(d, v),
             Command::ReplaceImage => content::replace_image(v),
+            Command::CropImage => crop::start(ui.ctx(), d, v),
             Command::Style(item) => content::update(d, v, item),
             Command::Deselect => {
                 if content::flush(d, v) {

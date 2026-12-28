@@ -46,6 +46,7 @@ fn format(
     let stroke = Stroke::new((size * 0.05).max(0.5), color);
     TextFormat {
         font_id: face,
+        baseline_shift: 0.,
         color,
         italics: r.style.italic,
         underline: if r.style.underline {

@@ -23,6 +23,7 @@ pub(crate) struct Source {
     editable: bool,
     copyable: bool,
     printable: bool,
+    pub(crate) form_hint: bool,
 }
 impl Drop for Source {
     fn drop(&mut self) {
@@ -38,6 +39,7 @@ pub struct Page {
     pub(crate) turns: i32,
     pub(crate) items: crate::pdf_edit::Cache,
     pub(crate) preserve_content: bool,
+    pub(crate) merged: bool,
     pub notes: Vec<Note>,
     size: Rc<OnceCell<[f32; 2]>>,
     text: Rc<OnceCell<String>>,
@@ -60,15 +62,18 @@ impl Pdf {
             anyhow::bail!("无法打开空 PDF 或页数超过 5 万的 PDF");
         }
         let perms = unsafe { (api.FPDF_GetDocPermissions)(doc) };
+        let form_hint = unsafe { (api.FPDF_GetFormType)(doc) } > 0;
         let encrypted = unsafe { (api.FPDF_GetSecurityHandlerRevision)(doc) } != -1;
         drop(api);
         let preserve_content = crate::pdf_edit::has_objects(&data);
+        let editable = !encrypted && !crate::pdf_edit::signed_or_unreadable(&data);
         let src = Rc::new(Source {
             doc,
+            form_hint,
             len: data.len(),
             data,
             count: count as usize,
-            editable: !encrypted,
+            editable,
             copyable: perms & 16 != 0,
             printable: perms & 4 != 0,
         });
@@ -80,6 +85,7 @@ impl Pdf {
                     turns: 0,
                     items: Default::default(),
                     preserve_content,
+                    merged: false,
                     notes: vec![],
                     size: Rc::default(),
                     text: Rc::default(),
@@ -115,6 +121,17 @@ impl Pdf {
             return Ok(src.data.clone());
         }
         ensure!(self.editable(), "此 PDF 限制编辑");
+        if (!same
+            || (self.has_form_hint() || self.pages[0].merged)
+                && self.pages.iter().all(|p| p.notes.is_empty()))
+            && self.complete_source()
+        {
+            return self.reordered_bytes();
+        }
+        ensure!(
+            same || self.pages.iter().all(|p| !p.src.form_hint),
+            "无法拆分交互表单，已保留原件"
+        );
         let api = pdfium::lock()?;
         // Preserve outlines and document properties when page order is unchanged.
         let out = if same {
@@ -326,17 +343,44 @@ impl Page {
     pub fn render(&self, width: usize) -> Result<([usize; 2], Vec<u8>)> {
         self.bitmap(width, 0x01 | 0x10)
     }
+    // FPDF_ANNOT renders comments but skips interactive widgets. Draw their
+    // saved appearances only on an isolated rendering copy. Do not initialize
+    // a form-fill environment or execute PDF actions. Neither the original
+    // handle nor any bytes written to disk ever go through Flatten.
+    fn form_display(&self, api: &Api, doc: Ptr, print: bool) -> Result<Handle> {
+        let page = api.page(doc, self.index)?;
+        let widgets = unsafe {
+            (0..(api.FPDFPage_GetAnnotCount)(page.0).min(50_000)).any(|i| {
+                Handle::new((api.FPDFPage_GetAnnot)(page.0, i), api.FPDFPage_CloseAnnot)
+                    .is_ok_and(|a| (api.FPDFAnnot_GetSubtype)(a.0) == 20)
+            })
+        };
+        if !widgets {
+            return Ok(page);
+        }
+        api.finalize_annotations(page.0)?;
+        match unsafe { (api.FPDFPage_Flatten)(page.0, i32::from(print)) } {
+            1 => {
+                drop(page);
+                api.page(doc, self.index)
+            }
+            2 => Ok(page),
+            _ => anyhow::bail!("无法完整渲染此页的表单外观"),
+        }
+    }
     fn bitmap(&self, width: usize, flags: i32) -> Result<([usize; 2], Vec<u8>)> {
-        let [w, h] = self.size();
-        let scale = (width as f32 / w).min(4096. / w.max(h));
-        let width = (w * scale).round().max(1.) as usize;
-        let height = (h * scale).round().max(1.) as usize;
+        let [width, height] = self.render_size(width);
         let mut pixels = vec![255u8; width * height * 4];
         let api = pdfium::lock()?;
         // Draw a private page when previewing new annotations so undo, copies
         // and future saves never see mutations to the source.
         let private;
-        let (page, turns) = if self.notes.is_empty() {
+        let (page, turns) = if self.src.form_hint {
+            private = Handle::new(api.open(&self.src.data)?, api.FPDF_CloseDocument)?;
+            let page = self.form_display(&api, private.0, flags & 0x800 != 0)?;
+            self.apply(&api, page.0)?;
+            (page, 0)
+        } else if self.notes.is_empty() {
             (api.page(self.src.doc, self.index)?, self.turns)
         } else {
             private = api.blank()?;
@@ -445,7 +489,15 @@ impl Page {
             )
         };
         let api = pdfium::lock()?;
-        let page = api.page(self.src.doc, self.index)?;
+        let private;
+        let page = if self.src.form_hint {
+            private = Handle::new(api.open(&self.src.data)?, api.FPDF_CloseDocument)?;
+            let page = self.form_display(&api, private.0, true)?;
+            self.apply(&api, page.0)?;
+            page
+        } else {
+            api.page(self.src.doc, self.index)?
+        };
         let ok = unsafe {
             (api.FPDF_RenderPage)(
                 dc,

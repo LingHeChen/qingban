@@ -246,6 +246,38 @@ pub(super) fn measure(text: &str, size: f32, width: f32, style: TextStyle) -> Re
     Ok([l.width, l.height])
 }
 
+pub(in crate::pdf_edit) fn metrics(
+    text: &str,
+    size: f32,
+    width: f32,
+    style: TextStyle,
+) -> Result<crate::pdf_edit::TextMetrics> {
+    let l = layout(text, size, width, style, Detail::Measure, false)?;
+    let sources = fonts::sources(style);
+    let fonts = l
+        .fonts
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !f.codes.is_empty())
+        .filter_map(|(n, _)| {
+            let face = sources[n].get()?;
+            face.names().into_iter().find_map(|name| {
+                (name.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
+                    .then(|| name.to_string())
+                    .flatten()
+            })
+        })
+        .collect();
+    Ok(crate::pdf_edit::TextMetrics {
+        original: false,
+        lines: l.lines.len(),
+        width: l.width,
+        height: l.height,
+        width_per_mille: style.width_per_mille,
+        fonts,
+    })
+}
+
 pub(super) fn lines(
     text: &str,
     size: f32,

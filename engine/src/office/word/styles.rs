@@ -41,6 +41,7 @@ fn leading(font: Option<&'static str>) -> f32 {
 pub(super) struct TextMetrics {
     pub first: f32,
     pub first_chars: Option<f32>,
+    pub complex_indents: bool,
     pub right: f32,
     pub grid: Option<f32>,
     pub snap: Option<bool>,
@@ -125,21 +126,6 @@ impl Paragraph {
     pub fn widow_control(&self) -> bool {
         !self.metrics.allow_orphan
     }
-    pub fn following_height(lines: &[Self], i: usize) -> f32 {
-        let Some(next) = lines.get(i + 1) else {
-            return 0.;
-        };
-        if !lines[i].metrics.keep_next
-            || lines[i].break_after()
-            || next.page_break
-            || next.cell.is_some()
-        {
-            return 0.;
-        }
-        Self::spacing_at(lines, i).1
-            + Self::spacing_at(lines, i + 1).0
-            + next.line_height(next.style.size)
-    }
     /// By default a terminal w:br type="page" leaves its paragraph
     /// mark on this page. The compatibility flag moves the mark too.
     pub fn break_after(&self) -> bool {
@@ -217,10 +203,17 @@ pub(super) struct ParagraphStyle {
     pub bottom: Option<(Rule, f32)>,
     pub top: Option<(Rule, f32)>,
     pub page_break: bool,
+    pub outline: Option<u8>,
 }
 
 impl ParagraphStyle {
     pub fn apply(&mut self, pr: Node) {
+        if let Some(level) = child(pr, "outlineLvl")
+            .and_then(|n| attr(n, "val")?.parse::<u8>().ok())
+            .filter(|&level| level <= 9)
+        {
+            self.outline = Some(level);
+        }
         if let Some(tabs) = child(pr, "tabs") {
             for tab in tabs.children().filter(|&n| tag(n, "tab")).take(128) {
                 let Some(pos) = number(tab, "pos").map(|n| n / 20.) else {
@@ -287,7 +280,19 @@ impl ParagraphStyle {
                 }
             }
         }
+        self.metrics.complex_indents |= child(pr, "bidi").is_some_and(enabled)
+            || child(pr, "mirrorIndents").is_some_and(enabled);
         if let Some(ind) = child(pr, "ind") {
+            // A physical ruler cannot round-trip character-based side indents,
+            // negative margins or an extension it does not understand.
+            self.metrics.complex_indents |= ind.attributes().any(|a| {
+                let limit = match a.name() {
+                    "left" | "right" | "start" | "end" | "firstLine" | "hanging" => 14_400,
+                    "firstLineChars" | "hangingChars" => 10_000,
+                    _ => return true,
+                };
+                !a.value().parse::<u32>().is_ok_and(|n| n <= limit)
+            }) || ind.children().any(|n| n.is_element());
             let delta = |a, b| number(ind, a).or_else(|| number(ind, b).map(|v| -v));
             if let Some(v) = delta("firstLine", "hanging") {
                 self.metrics.first = (v / 20.).clamp(-720., 720.);
@@ -339,6 +344,7 @@ struct Character {
     bold: bool,
     italic: bool,
     underline: Option<bool>,
+    effects: effects::Overrides,
     size: Option<f32>,
     color: Option<u32>,
     fonts: Fonts,
@@ -347,6 +353,7 @@ impl Character {
     fn read(&mut self, pr: Node, theme: &Theme) {
         self.bold ^= child(pr, "b").is_some_and(enabled);
         self.italic ^= child(pr, "i").is_some_and(enabled);
+        self.effects.read(pr);
         if let Some(u) = child(pr, "u") {
             self.underline = Some(enabled(u));
         }
@@ -363,6 +370,7 @@ impl Character {
         st.bold ^= self.bold;
         st.italic ^= self.italic;
         st.underline = self.underline.unwrap_or(st.underline);
+        self.effects.apply(&mut st.effects);
         st.size = self.size.unwrap_or(st.size);
         st.color = self.color.unwrap_or(st.color);
         fonts.overlay(self.fonts);

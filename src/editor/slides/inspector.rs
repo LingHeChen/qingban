@@ -5,6 +5,7 @@ use super::*;
 use animation::{Clock, Sample};
 use qingban::office::slides::{BuildKind, BuildStart, Change, Direction, TransitionKind as K};
 use std::sync::Arc;
+mod selection;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 enum Page {
@@ -20,16 +21,32 @@ enum Preview {
 }
 pub(in crate::editor) struct Inspector {
     open: bool,
+    pub(super) reuse: Option<Box<reuse::Chooser>>,
+    pub(super) layouts: Option<layout::Choices>,
+    pub(super) footer: Option<footers::Panel>,
+    pub(super) fonts: Option<Box<fonts::Panel>>,
+    pub(super) custom: Option<Box<custom::Panel>>,
+    pub(super) background: Option<background::Panel>,
+    pub(super) link: Option<links::Editor>,
     section: Page,
     preview: Option<Preview>,
     kind: BuildKind,
     timing: Timing,
     build: Option<usize>,
+    focus_notes: bool,
+    selection: selection::State,
 }
 impl Default for Inspector {
     fn default() -> Self {
         Self {
             open: false,
+            reuse: None,
+            layouts: None,
+            footer: None,
+            fonts: None,
+            custom: None,
+            background: None,
+            link: None,
             section: Page::default(),
             preview: None,
             kind: BuildKind::Fade,
@@ -39,24 +56,59 @@ impl Default for Inspector {
                 start: BuildStart::Click,
             },
             build: None,
+            focus_notes: false,
+            selection: Default::default(),
         }
     }
 }
 impl Inspector {
+    pub(super) fn accepts_picture_paste(&self) -> bool {
+        self.preview.is_none() && !(self.open && self.section == Page::Notes)
+    }
+
     pub(in crate::editor) fn layout(&self) -> (bool, u8, bool) {
         (self.open, self.section as u8, self.preview.is_some())
     }
     pub(in crate::editor) fn reset_preview(&mut self) {
+        self.custom = None;
+        self.fonts = None;
+        self.layouts = None;
+        self.footer = None;
+        self.background = None;
+        self.link = None;
         self.preview = None;
         self.build = None;
+        self.focus_notes = false;
+        self.selection = Default::default();
+    }
+    pub(super) fn open_notes(&mut self) {
+        self.reset_preview();
+        self.section = Page::Notes;
+        self.focus_notes = true;
+        self.open();
+    }
+    pub(super) fn open_effects(&mut self) {
+        self.reset_preview();
+        if !matches!(self.section, Page::Transition | Page::Animation) {
+            self.section = Page::Transition;
+        }
+        self.open();
     }
     pub(super) fn open(&mut self) {
+        self.custom = None;
+        self.fonts = None;
+        self.reuse = None;
+        self.layouts = None;
+        self.footer = None;
+        self.background = None;
+        self.link = None;
         self.open = true;
     }
     pub(in crate::editor) fn visible(&self) -> bool {
         self.open
     }
     pub(in crate::editor) fn toggle(&mut self) {
+        self.reuse = None;
         self.open = !self.open;
         self.reset_preview();
     }
@@ -661,18 +713,27 @@ pub(super) fn insert_shape(ui: &mut Pane, d: &mut Deck, v: &mut View) {
 }
 
 fn properties(ui: &mut Pane, o: &mut Object, v: &mut View, j: usize) {
-    if o.media.is_none() {
+    if o.can_edit_metadata() {
         field(ui, "名称", |u| {
             let mut name = o.design.name.clone();
             let w = (u.available_width() - 16.).max(60.);
+            let key = u.id().with(("rename", o.shape_id(), j, v.revision));
+            let focus = std::mem::take(&mut v.inspector.selection.focus_name);
+            if focus {
+                edit::focus(u, key, 0, name.chars().count());
+            }
             let f = TextField::singleline(&mut name)
-                .id(u.id().with(("rename", o.shape_id(), j, v.revision)))
+                .id(key)
                 .desired_width(w)
                 .min_size(vec2(w, 28.))
                 .hint_text("对象名称")
                 .font(font(13.))
                 .show(u);
             menus::text(&f, &name);
+            if focus {
+                f.response.request_focus();
+                u.scroll_to_rect(f.response.rect, None);
+            }
             if name != o.design.name {
                 Arc::make_mut(&mut o.design).name = name;
                 v.typing(7200000 + j as u64);
@@ -715,6 +776,156 @@ fn properties(ui: &mut Pane, o: &mut Object, v: &mut View, j: usize) {
                 v.edit();
             }
         });
+    }
+}
+
+pub(super) fn edit_group(v: &mut View, j: usize, path: Vec<usize>) {
+    objects::select(v, Some(j));
+    v.objects.child = path;
+    v.objects.focus_child = true;
+    v.inspector.section = Page::Layers;
+    v.inspector.open();
+}
+
+pub(super) fn open_picture(v: &mut View, j: usize) {
+    objects::select(v, Some(j));
+    open_layers(v);
+}
+
+pub(super) fn open_layers(v: &mut View) {
+    v.editing = false;
+    v.focus = None;
+    v.graphic.close();
+    v.inspector.reset_preview();
+    v.inspector.section = Page::Layers;
+    v.inspector.open();
+}
+
+// Use the same nested transforms as slide painting. A table or chart has a
+// generated display list, so descent stops unless this is a native group.
+pub(super) fn member_at(
+    obj: &Object,
+    bounds: geometry::Box2,
+    page: Rect,
+    point: Location,
+) -> Option<Vec<usize>> {
+    if !obj.is_group() || obj.design.locked || obj.design.hidden {
+        return None;
+    }
+    let group = obj.design.group.as_ref()?;
+    for (i, child) in group.objects.iter().enumerate().rev() {
+        let g = bounds.child(child, group.space, Default::default(), page);
+        if !g.contains(child.geom, &child.design, point) {
+            continue;
+        }
+        if child.editable_member_text() {
+            return Some(vec![i]);
+        }
+        if let Some(mut path) = member_at(child, g, page, point) {
+            path.insert(0, i);
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn group_text(ui: &mut Pane, obj: &mut Object, v: &mut View, j: usize) {
+    fn visit<'a>(
+        o: &'a Object,
+        path: &mut Vec<usize>,
+        f: &mut impl FnMut(&[usize], &'a Object) -> bool,
+    ) -> bool {
+        if !o.is_group() || o.design.locked || o.design.hidden {
+            return false;
+        }
+        let Some(group) = &o.design.group else {
+            return false;
+        };
+        for (i, child) in group.objects.iter().enumerate() {
+            path.push(i);
+            let done = child.editable_member_text() && f(path, child) || visit(child, path, f);
+            path.pop();
+            if done {
+                return true;
+            }
+        }
+        false
+    }
+    let path = &mut v.objects.child;
+    let member = |path: &[usize]| {
+        path.iter()
+            .try_fold(&*obj, |current, &i| {
+                current.design.group.as_ref()?.objects.get(i)
+            })
+            .filter(|o| o.editable_member_text())
+    };
+    if member(path).is_none() {
+        visit(obj, &mut vec![], &mut |p, child| {
+            if path.is_empty() || !child.text.is_empty() {
+                *path = p.to_vec();
+            }
+            !child.text.is_empty()
+        });
+    }
+    let Some(current) = member(path) else {
+        note(ui, "此组合没有可编辑的文字。");
+        v.objects.focus_child = false;
+        return;
+    };
+    let mut focus = std::mem::take(&mut v.objects.focus_child);
+    field(ui, "组内文字", |u| {
+        Choice::from_id_salt("member")
+            .width(u.available_width())
+            .height(245.)
+            .selected_text(short(&name(current), 11))
+            .show_ui(u, |u| {
+                let mut i = 0;
+                visit(obj, &mut vec![], &mut |p, child| {
+                    i += 1;
+                    if u.selectable_label(path == p, format!("{i}  {}", short(&name(child), 10)))
+                        .clicked()
+                    {
+                        *path = p.to_vec();
+                        focus = true;
+                        u.close();
+                    }
+                    false
+                });
+            });
+    });
+    let Some(target) = member(path) else {
+        return;
+    };
+    let mut value = target.text.clone();
+    let key = ui
+        .id()
+        .with(("member-text", v.index, j, &*path, v.revision));
+    if focus {
+        edit::focus(ui, key, 0, value.chars().count());
+    }
+    let width = ui.available_width();
+    let field = TextField::multiline(&mut value)
+        .id(key)
+        .font(font(14.))
+        .hint_text("输入组内文字")
+        .desired_rows(3)
+        .desired_width((width - 18.).max(40.))
+        .min_size(vec2(width, 78.))
+        .margin(Margin::symmetric(8, 7))
+        .show(ui);
+    menus::text(&field, &value);
+    if focus {
+        field.response.request_focus();
+        ui.scroll_to_rect(field.response.rect, None);
+    }
+    if value != target.text {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        ("member", v.index, j, &*path).hash(&mut h);
+        match obj.set_member_text(path, value) {
+            Ok(()) => v.typing(h.finish()),
+            Err(e) => v.message(e.to_string()),
+        }
     }
 }
 pub(super) fn dimensions(ui: &mut Pane, o: &mut Object, v: &mut View, j: usize, page: Delta) {
@@ -769,29 +980,19 @@ fn proportional(original: Delta, ratio: f32, page: Delta) -> Delta {
         .max(1.);
     original * ratio.clamp(lower, upper)
 }
-fn layers(ui: &mut Pane, d: &mut Deck, v: &mut View) {
-    ui.horizontal(|u| {
-        title(u, "对象顺序");
-        insert_shape(u, d, v);
-    });
+fn layer_properties(ui: &mut Pane, d: &mut Deck, v: &mut View) {
     let page = &mut d.slides[v.index];
-    note(ui, "上方对象在前，按住 Shift 可多选。");
-    if v.selection.is_some() {
-        let mut move_action = None;
-        ui.horizontal(|u| {
-            for (icon, tip, key) in [
-                (Icon::Up, "上移一层", objects::Action::Raise),
-                (Icon::Down, "下移一层", objects::Action::Lower),
-                (Icon::Duplicate, "复制所选对象", objects::Action::Duplicate),
-                (Icon::Trash, "删除所选对象", objects::Action::Delete),
-            ] {
-                if tool(u, icon, tip) {
-                    move_action = Some(key)
-                }
-            }
-        });
-        if let Some(action) = move_action {
-            objects::apply(d, v, action);
+    if v.selection.is_none() && !page.shapes.is_empty() {
+        note(
+            ui,
+            shortcut("拖动排序，双击改名。按住 ⌘ 点选多个，Shift 连选，⌘L 锁定。"),
+        );
+    }
+    if v.objects.multiple() && v.selection.is_some() {
+        let n = v.objects.selected_count();
+        title(ui, format!("已选 {n} 个对象"));
+        if let Some(action) = objects::alignment(ui, n, false) {
+            objects::apply(ui.ctx(), d, v, action);
             return;
         }
     }
@@ -799,6 +1000,12 @@ fn layers(ui: &mut Pane, d: &mut Deck, v: &mut View) {
         && !v.objects.multiple()
         && let Some(o) = page.shapes.get_mut(j).filter(|o| objects::selectable(o))
     {
+        if o.is_group() {
+            group_text(ui, o, v, j);
+        }
+        if o.can_crop_picture() {
+            picture::controls(ui, o, v, j);
+        }
         properties(ui, o, v, j);
         let mut angle = o.design.rotation;
         field(ui, "旋转", |u| {
@@ -839,47 +1046,13 @@ fn layers(ui: &mut Pane, d: &mut Deck, v: &mut View) {
             note(ui, "平滑切换会优先匹配相邻页的同名对象。")
         }
     }
-    rule(ui);
-    for (j, o) in page
-        .shapes
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, o)| !o.design.hidden)
-    {
-        let tag = if o.design.locked {
-            "只读"
-        } else if o.media.is_some() {
-            "媒体"
-        } else if o.image.is_some() {
-            "图片"
-        } else if o.design.group.is_some() {
-            "组合"
-        } else if !o.text.is_empty() {
-            "文字"
-        } else {
-            "图形"
-        };
-        let hit = row(ui, tag, &short(&name(o), 12), objects::selected(v, j));
-        if hit.on_hover_text(o.object_name()).clicked() && objects::selectable(o) {
-            if ui.input(|i| i.modifiers.shift || i.modifiers.command) {
-                objects::toggle(v, j)
-            } else {
-                objects::select(v, Some(j));
-            }
+    if page.has_template_art() {
+        let mut hide = page.scene.suppressed_underlay.is_some();
+        if ui.checkbox(&mut hide, "隐藏背景图形").changed() {
+            page.set_template_art_hidden(hide);
+            v.edit();
         }
-    }
-    if page.shapes.is_empty() {
-        note(ui, "此页没有独立对象。");
-    }
-    if !page.scene.underlay.is_empty() {
-        note(
-            ui,
-            format!(
-                "另有 {} 个母版和版式对象，编辑时受到保护。",
-                page.scene.underlay.len()
-            ),
-        )
+        note(ui, "仅影响此页继承的母版和版式图形，保留正文与背景色。")
     }
     if !page.scene.unsupported.is_empty() {
         note(
@@ -896,13 +1069,19 @@ fn notes(ui: &mut Pane, d: &mut Deck, v: &mut View) {
     title(ui, "演讲者备注");
     note(ui, "放映时按 P 打开演讲者视图。备注只显示在讲者窗口。");
     let width = ui.available_width();
+    let focus = std::mem::take(&mut v.inspector.focus_notes);
     if page.scene.notes_read_only {
         note(ui, "此页的备注结构较复杂，仅支持查看。");
         ui.add(crate::controls::Label::new(page.notes()).wrap());
     } else {
         let mut text = page.notes().to_owned();
+        let key = ui.id().with(("notes", v.index, v.revision));
+        if focus {
+            let end = text.chars().count();
+            edit::focus(ui, key, end, end);
+        }
         let field = TextField::multiline(&mut text)
-            .id(ui.id().with(("notes", v.index, v.revision)))
+            .id(key)
             .font(font(14.))
             .hint_text("写下这一页的讲解要点…")
             .desired_rows(8)
@@ -911,6 +1090,10 @@ fn notes(ui: &mut Pane, d: &mut Deck, v: &mut View) {
             .margin(Margin::symmetric(10, 9))
             .show(ui);
         menus::text(&field, &text);
+        if focus {
+            field.response.request_focus();
+            ui.scroll_to_rect(field.response.rect, None);
+        }
         if text != page.notes() {
             *page.notes_mut().unwrap() = text;
             v.typing(23000000 + v.index as u64)
@@ -939,7 +1122,23 @@ pub(super) fn show(ui: &mut Pane, d: &mut Deck, v: &mut View, area: &mut Rect) {
         ui.painter(),
         head.left_center(),
         Align2::LEFT_CENTER,
-        format!("第 {} 页", v.index + 1),
+        if v.inspector.reuse.is_some() {
+            format!("复用到第 {} 页之后", v.index + 1)
+        } else if v.inspector.layouts.is_some() {
+            format!("幻灯片版式 · 第 {} 页", v.index + 1)
+        } else if v.inspector.footer.is_some() {
+            format!("页脚与页码 · 第 {} 页", v.index + 1)
+        } else if v.inspector.fonts.is_some() {
+            "替换字体 · 整份文稿".into()
+        } else if v.inspector.custom.is_some() {
+            "自定义放映".into()
+        } else if v.inspector.background.is_some() {
+            format!("设置背景 · 第 {} 页", v.index + 1)
+        } else if v.inspector.link.is_some() {
+            format!("超链接 · 第 {} 页", v.index + 1)
+        } else {
+            format!("第 {} 页", v.index + 1)
+        },
         heavy(15.),
         TEXT,
     );
@@ -953,6 +1152,34 @@ pub(super) fn show(ui: &mut Pane, d: &mut Deck, v: &mut View, area: &mut Rect) {
         return;
     }
     r.min.y += 39.;
+    if let Some(editor) = v.inspector.link.take() {
+        editor.show(ui, r, d, v);
+        return;
+    }
+    if let Some(panel) = v.inspector.footer.take() {
+        panel.show(ui, r, d, v);
+        return;
+    }
+    if let Some(panel) = v.inspector.fonts.take() {
+        panel.show(ui, r, d, v);
+        return;
+    }
+    if let Some(panel) = v.inspector.custom.take() {
+        panel.show(ui, r, d, v);
+        return;
+    }
+    if let Some(panel) = v.inspector.background.take() {
+        panel.show(ui, r, d, v);
+        return;
+    }
+    if let Some(choices) = v.inspector.layouts.take() {
+        choices.show(ui, r, d, v);
+        return;
+    }
+    if let Some(chooser) = v.inspector.reuse.take() {
+        chooser.show(ui, r, d, v);
+        return;
+    }
     let mut header = sub(
         ui,
         Rect::from_min_size(r.min, vec2(r.width(), 32.)),
@@ -974,6 +1201,10 @@ pub(super) fn show(ui: &mut Pane, d: &mut Deck, v: &mut View, area: &mut Rect) {
         v.inspector.reset_preview();
     }
     r.min.y += 46.;
+    if section == Page::Layers {
+        selection::show(ui, r, d, v);
+        return;
+    }
     let mut panel = sub(ui, r, ("inspector", v.index, section));
     Scroller::vertical()
         .id_salt(("inspector-content", v.index, section))
@@ -984,7 +1215,7 @@ pub(super) fn show(ui: &mut Pane, d: &mut Deck, v: &mut View, area: &mut Rect) {
             match section {
                 Page::Transition => transition(u, d, v),
                 Page::Animation => animation(u, d, v),
-                Page::Layers => layers(u, d, v),
+                Page::Layers => unreachable!(),
                 Page::Notes => notes(u, d, v),
             }
             u.add_space(10.);

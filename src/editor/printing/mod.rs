@@ -1,12 +1,15 @@
 //! A print session is separate from the editor. It captures the current
 //! (including unsaved) document once and never writes print settings into it.
+use super::output_review::Decision;
 use super::*;
+use qingban::office::formula::FormulaReport;
 use qingban::printing::{
     PageChoice, Paper, Plan, Scale, Scope, Settings, SheetView, Source, page_numbers,
 };
 use std::sync::Arc;
 
 mod controls;
+mod images;
 mod paper;
 #[cfg(test)]
 mod tests;
@@ -21,9 +24,11 @@ enum Action {
     Cancel,
     Print,
     Export,
+    Images,
 }
 
 pub(super) struct Preview {
+    tab_id: usize,
     name: String,
     kind: Kind,
     export_mode: bool,
@@ -47,6 +52,8 @@ pub(super) struct Preview {
     raster: Option<(usize, PictureHandle)>,
     rendered: Option<native::Page>,
     job: Option<Job>,
+    review: Option<(Target, Vec<u8>, FormulaReport)>,
+    images: Option<Box<pdf::ImageDialog>>,
     refresh: Option<Instant>,
     error: Option<String>,
     message: Option<(String, bool)>,
@@ -64,6 +71,10 @@ impl Preview {
         let (mut original, mut source) = (None, None);
         let mut view = SheetView::default();
         let excerpt = if let Body::Word(doc) = &t.body
+            && let Some(lines) = t.view.word_selection.print_excerpt(doc)
+        {
+            Some(Arc::new(Source::Text(lines)))
+        } else if let Body::Word(doc) = &t.body
             && let Some((i, range)) = &t.view.word_range
             && *i == index
             && let Some(p) = doc
@@ -128,6 +139,7 @@ impl Preview {
             PageChoice::All
         };
         Ok(Self {
+            tab_id: t.id,
             name: t.name.clone(),
             kind,
             export_mode,
@@ -151,6 +163,8 @@ impl Preview {
             raster: None,
             rendered: None,
             job: None,
+            review: None,
+            images: None,
             refresh: (kind != Kind::Pdf).then(Instant::now),
             error: None,
             message: None,
@@ -181,7 +195,9 @@ impl Preview {
             .or(self.rendered.as_ref())
     }
     fn outputting(&self) -> bool {
-        self.job.as_ref().is_some_and(|j| j.progress().is_some())
+        self.review.is_some()
+            || self.images.is_some()
+            || self.job.as_ref().is_some_and(|j| j.progress().is_some())
     }
     #[cfg(test)]
     pub(super) fn capturable(&self) -> bool {
@@ -190,6 +206,8 @@ impl Preview {
     fn ready(&self) -> bool {
         self.error.is_none()
             && self.pdf_page().is_some()
+            && self.review.is_none()
+            && self.images.is_none()
             && self.job.is_none()
             && self.refresh.is_none()
     }
@@ -284,8 +302,14 @@ impl Preview {
     }
     fn finish(&mut self, app: &mut App, ready: Ready) -> Result<()> {
         match ready {
-            Ready::Page(plan, n, data) => {
+            Ready::Page(plan, n, data, report) => {
                 let pdf = native::Pdf::read(&data)?;
+                if report.needs_review() {
+                    self.message = Some((
+                        format!("本页有 {} 处公式待核对", report.cached + report.unavailable),
+                        true,
+                    ));
+                }
                 self.rendered = pdf.pages.into_iter().next();
                 self.page = n;
                 self.page_entry = (n + 1).to_string();
@@ -300,8 +324,18 @@ impl Preview {
                 self.plan = Some(plan);
                 self.raster = None;
             }
+            Ready::Review(target, data, report) => {
+                self.review = Some((target, data, report));
+            }
             Ready::Output(target, data) => match target {
                 Target::Dialog => app.print(data, self.name.clone()),
+                Target::Images(pages) => {
+                    ensure!(
+                        self.original.is_none(),
+                        "请在 PDF 的「页面」菜单中选择「PDF 转图片」"
+                    );
+                    self.images = Some(pdf::ImageDialog::from_print(data, pages, self.page)?);
+                }
                 Target::File(path, modified) => {
                     app.check_target(&path, None)?;
                     ensure!(!app.io.pending(&path), "目标文件正在打开");
@@ -340,7 +374,14 @@ impl Preview {
                 result
             });
             return Ok(());
+        } else if action == Action::Images {
+            ensure!(
+                self.original.is_none() && self.plan.is_some(),
+                "请在 PDF 的「页面」菜单中选择「PDF 转图片」"
+            );
+            Target::Images(pages.clone())
         } else {
+            ensure!(action == Action::Print, "请选择输出方式");
             Target::Dialog
         };
         self.output(app, target, pages)
@@ -378,7 +419,8 @@ impl App {
         let escape = ctx.input(|i| i.key_pressed(Key::Escape)) && !Popup::is_any_open(ctx);
         let close =
             window_close || quit || ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W));
-        if close || escape && !session.outputting() {
+        let image_overlay = session.images.is_some() || self.io.split.is_some();
+        if !image_overlay && (close || escape && !session.outputting()) {
             Popup::close_all(ctx);
             if quit {
                 self.close_all(ctx)
@@ -386,7 +428,9 @@ impl App {
             ctx.request_repaint();
             return;
         }
-        let mut action = if escape {
+        let mut action = if image_overlay {
+            Action::None
+        } else if escape {
             Action::Cancel
         } else {
             session.keys(ctx)
@@ -396,18 +440,61 @@ impl App {
         let old_choice = (session.choice, session.range.clone());
         {
             let ui = &mut Pane::root(ctx);
+            if session.review.is_some() || image_overlay {
+                ui.disable();
+            }
             ui.painter().rect_filled(ui.max_rect(), 0, WHITE);
             let r = ui.max_rect();
             let side = if r.width() >= 960. { 292. } else { 272. };
             let top = Rect::from_min_size(r.min, vec2(r.width(), 43.));
             let left = Rect::from_min_max(top.left_bottom(), pos2(r.left() + side, r.bottom()));
             let right = Rect::from_min_max(left.right_top(), r.max);
-            if session.topbar(ui, top) {
-                action = Action::Back
-            }
+            session.topbar(ui, top, &mut action);
             session.sidebar(ui, left, &mut action);
             session.canvas(ui, right);
             line(ui.painter(), left.right_top(), left.right_bottom(), LINE);
+        }
+        if image_overlay {
+            session.image_overlay(self, ctx, close || escape);
+            self.preview = Some(session);
+            return;
+        }
+        if let Some((target, _, report)) = &session.review {
+            let submit = match target {
+                Target::Dialog => "仍然打印",
+                Target::File(..) => "仍然导出 PDF",
+                Target::Images(_) => "仍然导出图片",
+            };
+            let answer = if escape {
+                Some(Decision::Cancel)
+            } else {
+                output_review::confirm(ctx, report, submit, true)
+            };
+            if let Some(decision) = answer {
+                let (target, data, report) = session.review.take().unwrap();
+                ctx.request_repaint();
+                match decision {
+                    Decision::Locate => {
+                        if let Some(i) = self.tabs.iter().position(|t| t.id == session.tab_id) {
+                            self.review_formula(i, &report);
+                        } else {
+                            self.say("已取消输出，来源工作簿已关闭", false);
+                        }
+                        return;
+                    }
+                    Decision::Submit => {
+                        session.message = None;
+                        if let Err(e) = session.finish(self, Ready::Output(target, data)) {
+                            session.report_error(format!("{e:#}"));
+                        }
+                    }
+                    Decision::Cancel => {
+                        session.message = Some(("已取消输出".into(), false));
+                    }
+                }
+            }
+            self.preview = Some(session);
+            return;
         }
         if action == Action::Back {
             Popup::close_all(ctx);
@@ -433,7 +520,9 @@ impl App {
             }
             session.message = Some(("已取消输出".to_owned(), false));
             ctx.request_repaint();
-        } else if matches!(action, Action::Print | Action::Export) && session.ready() {
+        } else if matches!(action, Action::Print | Action::Export | Action::Images)
+            && session.ready()
+        {
             if let Err(e) = session.submit(self, action) {
                 session.message = Some((format!("{e:#}"), true))
             }
@@ -478,7 +567,7 @@ impl Preview {
         Action::None
     }
 
-    fn topbar(&self, ui: &mut Pane, r: Rect) -> bool {
+    fn topbar(&self, ui: &mut Pane, r: Rect, action: &mut Action) {
         let p = ui.painter().clone();
         p.rect_filled(r, 0, PALE);
         line(&p, r.left_bottom(), r.right_bottom(), LINE);
@@ -511,8 +600,27 @@ impl Preview {
             heavy(15.),
             INK,
         );
-        let close = resp.on_hover_text("返回编辑   Esc").clicked();
-        let end = r.right();
+        if resp.on_hover_text("返回编辑   Esc").clicked() {
+            *action = Action::Back;
+        }
+        // Leave both primary actions and the settings scroll area unchanged
+        // on narrow windows. Exclude the new button from the drag region.
+        let end = if self.original.is_none() {
+            let button = Rect::from_center_size(pos2(r.right() - 74., y), vec2(114., 31.));
+            if controls::flat_button(
+                ui,
+                button,
+                Some(Icon::Image),
+                "导出图片",
+                false,
+                self.ready() && self.selection().is_ok(),
+            ) {
+                *action = Action::Images;
+            }
+            button.left() - 3.
+        } else {
+            r.right()
+        };
         label(
             &p.with_clip_rect(Rect::from_min_max(r.min, pos2(end - 16., r.bottom()))),
             pos2(x + 189., y),
@@ -525,6 +633,5 @@ impl Preview {
             ui,
             Rect::from_min_max(pos2(back.right() + 2., r.top()), pos2(end, r.bottom())),
         );
-        close
     }
 }

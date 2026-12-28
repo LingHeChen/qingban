@@ -19,8 +19,11 @@ unsafe extern "C" {
     fn qb_pdf_open(p: *const u8, len: usize, count: *mut usize, flags: *mut i32) -> Ptr;
     fn qb_pdf_size(p: Ptr, i: usize, size: *mut f32);
     fn qb_pdf_notes(p: Ptr, i: usize) -> *mut c_char;
+    fn qb_pdf_links(p: Ptr, i: usize, turns: i32) -> *mut c_char;
+    fn qb_pdf_link_crop(p: Ptr, i: usize, turns: i32, out: *mut f32) -> i32;
     fn qb_pdf_text(p: Ptr, i: usize) -> *mut c_char;
     fn qb_pdf_compare_text(p: Ptr, i: usize) -> *mut c_char;
+    fn qb_pdf_character_rects(p: Ptr, i: usize, turns: i32, rects: *mut f32, length: usize) -> i32;
     fn qb_pdf_compare_rects(
         p: Ptr,
         i: usize,
@@ -128,6 +131,7 @@ pub(crate) struct Source {
     pub(crate) count: usize,
     pub(crate) len: usize,
     flags: i32,
+    pub(crate) form_hint: bool,
 }
 #[derive(Clone)]
 pub struct Page {
@@ -136,6 +140,7 @@ pub struct Page {
     pub(crate) turns: i32,
     pub(crate) items: crate::pdf_edit::Cache,
     pub(crate) preserve_content: bool,
+    pub(crate) merged: bool,
     pub notes: Vec<Note>,
     text: Rc<OnceCell<String>>,
     original_notes: Rc<OnceCell<Vec<String>>>,
@@ -180,6 +185,27 @@ impl Page {
         string(unsafe { qb_pdf_compare_text(self.src.handle.0, self.index) })
             .ok_or_else(|| anyhow::anyhow!("无法读取 PDF 页面文字"))
     }
+    pub(crate) fn character_rects(&self) -> Result<(String, Vec<[f32; 4]>, i32)> {
+        let text = self.comparison_text()?;
+        let n = text.encode_utf16().count();
+        ensure!(
+            n <= crate::pdf_edit::MAX_SELECTION_UNITS,
+            "单页文字过多，请使用复制本页文字"
+        );
+        let mut rects = vec![[0.; 4]; n];
+        // SAFETY: one rect (four floats) per UTF-16 unit, validated by PDFKit.
+        let turns = unsafe {
+            qb_pdf_character_rects(
+                self.src.handle.0,
+                self.index,
+                self.turns,
+                rects.as_mut_ptr().cast(),
+                n,
+            )
+        };
+        ensure!((0..4).contains(&turns), "无法定位本页文字");
+        Ok((text, rects, turns))
+    }
     pub(crate) fn comparison_rects(&self, range: std::ops::Range<usize>) -> Vec<[f32; 4]> {
         let mut rects = vec![[0.; 4]; 64];
         let n = unsafe {
@@ -203,6 +229,20 @@ impl Page {
                 .unwrap_or_default()
         })
     }
+    pub(crate) fn native_links(&self) -> Vec<crate::pdf_edit::navigation::NativeLink> {
+        string(unsafe { qb_pdf_links(self.src.handle.0, self.index, self.turns) })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+    pub fn destination_point(&self, point: [f32; 2]) -> Option<[f32; 2]> {
+        let mut crop = [0.; 4];
+        let rotation = unsafe {
+            qb_pdf_link_crop(self.src.handle.0, self.index, self.turns, crop.as_mut_ptr())
+        };
+        let space = crate::pdf_edit::Space { crop, rotation };
+        let xy = space.to_view(point);
+        (rotation >= 0 && xy.iter().all(|v| v.is_finite())).then_some(xy)
+    }
     pub fn rotate(&mut self) {
         self.turns = (self.turns + 1) % 4;
         self.items = Default::default();
@@ -217,10 +257,7 @@ impl Page {
         Some(c(&serde_json::to_string(&self.notes).unwrap_or_default()))
     }
     pub fn render(&self, width: usize) -> Result<([usize; 2], Vec<u8>)> {
-        let [w, h] = self.size();
-        let scale = (width as f32 / w).min(4096. / w.max(h));
-        let width = (w * scale).round().max(1.) as usize;
-        let height = (h * scale).round().max(1.) as usize;
+        let [width, height] = self.render_size(width);
         let mut pixels = vec![255; width * height * 4];
         let notes = self.notes_json();
         let ok = unsafe {
@@ -253,12 +290,16 @@ impl Pdf {
             "无法打开此 PDF，请检查密码保护或文件完整性"
         );
         ensure!(count <= 50000, "PDF 页数超过上限");
+        if flags & 1 != 0 && crate::pdf_edit::signed_or_unreadable(data) {
+            flags &= !1;
+        }
         let preserve_content = crate::pdf_edit::has_objects(data);
         let src = Rc::new(Source {
             handle,
             count,
             len: data.len(),
             flags,
+            form_hint: flags & 8 != 0,
         });
         Ok(Self {
             pages: (0..count)
@@ -268,6 +309,7 @@ impl Pdf {
                     turns: 0,
                     items: Default::default(),
                     preserve_content,
+                    merged: false,
                     notes: vec![],
                     text: Rc::default(),
                     original_notes: Rc::default(),
@@ -300,6 +342,17 @@ impl Pdf {
             return Ok(self.pages[0].source_bytes()?.to_vec());
         }
         ensure!(self.editable(), "此 PDF 限制编辑");
+        if (!same_pages
+            || (self.has_form_hint() || self.pages[0].merged)
+                && self.pages.iter().all(|p| p.notes.is_empty()))
+            && self.complete_source()
+        {
+            return self.reordered_bytes();
+        }
+        ensure!(
+            same_pages || self.pages.iter().all(|p| !p.src.form_hint),
+            "无法拆分交互表单，已保留原件"
+        );
         let original = if same_pages {
             src.handle.0
         } else {

@@ -1,18 +1,70 @@
 use super::*;
 mod borders;
+pub(super) mod catalog;
 mod clean;
+mod clipboard;
+mod combine;
+mod conditional;
+use clipboard::copy as clipboard;
+pub(super) use clipboard::{copied_extent, paste_special};
 mod context;
 mod fill;
 mod filter;
+mod formatting;
+mod functions;
 mod graphics;
 mod layout;
+mod merge;
+mod numbers;
+mod panes;
+mod pivot;
 mod prepare;
 mod recalc;
+mod reconcile;
+mod relocate;
 mod selection;
+mod sizing;
+mod snapshot;
+mod statistics;
+mod tabs;
 use fill::fill;
 pub(super) use selection::Area;
+mod validation;
+pub(super) use validation::commit_validation;
 mod viewport;
-pub(super) use prepare::poll as poll_edit;
+pub(super) struct NewWorkbook {
+    pub book: Book,
+    pub name: &'static str,
+    pub notice: &'static str,
+}
+pub(super) fn poll_edit(ctx: &CanvasContext, app: &mut App, index: usize) -> Option<NewWorkbook> {
+    if app.tabs[index].view.grid.snapshot.is_some() {
+        snapshot::poll(ctx, app, index);
+        return None;
+    }
+    if app.tabs[index].view.grid.reconcile.is_some() {
+        return reconcile::poll(ctx, app, index);
+    }
+    let tab = &mut app.tabs[index];
+    if tab.view.grid.combine.is_some() {
+        combine::poll(ctx, tab)
+    } else if tab.view.grid.details.is_some() {
+        pivot::detail::poll(ctx, tab).map(|book| NewWorkbook {
+            book,
+            name: "汇总明细.xlsx",
+            notice: "已打开独立的明细工作簿，第一列为原始行号",
+        })
+    } else if tab.view.grid.pivot.is_some() {
+        pivot::poll(ctx, tab).map(|book| NewWorkbook {
+            book,
+            name: "透视汇总.xlsx",
+            notice: "已生成独立汇总表，原 CSV 保持不变",
+        })
+    } else {
+        prepare::poll(ctx, tab);
+        None
+    }
+}
 pub(super) fn prepare_drawing(
     v: &mut View,
     sheet: &mut Sheet,
@@ -36,6 +88,19 @@ pub struct GridState {
     pending: Option<prepare::Pending>,
     structure: Option<prepare::Structure>,
     cleanup: Option<Box<clean::Dialog>>,
+    paste_special: Option<Box<clipboard::Dialog>>,
+    pivot: Option<Box<pivot::Dialog>>,
+    details: Option<Box<pivot::detail::Dialog>>,
+    reconcile: Option<Box<reconcile::Dialog>>,
+    combine: Option<Box<combine::Dialog>>,
+    snapshot: Option<Box<snapshot::Job>>,
+    validation: validation::State,
+    sheet_dialog: Option<tabs::Dialog>,
+    completion: functions::Completion,
+    functions: Option<Box<functions::picker::Picker>>,
+    ref_pick: Option<Box<functions::range::Pick>>,
+    fill_handle: fill::Handle,
+    brush: Option<Box<qingban::office::sheet::StyleBrush>>,
     highlights: Option<Box<clean::Highlight>>,
     inline: bool,
     expanded: bool,
@@ -44,13 +109,30 @@ pub struct GridState {
     old_ext: Option<Coord>,
     visible_at: Option<(usize, Coord, Delta)>,
     dragging: bool,
+    header_drag: Option<context::Target>,
+    header_selection: Option<context::Target>,
+    resizing: Option<sizing::Drag>,
+    relocation: Option<relocate::Drag>,
+    overwrite: Option<relocate::Candidate>,
+    drag_time: Option<f64>,
     location: Option<String>,
     filter: filter::Filter,
-    frozen: Option<bool>,
+    frozen: Option<Coord>,
+    grid_lines: Option<bool>,
     recalc: recalc::Recalc,
+    statistics: statistics::Statistics,
+    conditional: conditional::State,
     replacing: Option<fill::Replacement>,
 }
 impl GridState {
+    #[cfg(test)]
+    pub(super) fn pivot_finished(&self) -> bool {
+        self.pivot.as_deref().is_some_and(pivot::Dialog::finished)
+            || self
+                .details
+                .as_deref()
+                .is_some_and(pivot::detail::Dialog::finished)
+    }
     pub(super) fn layout_key(&self) -> impl Eq + use<> {
         (
             self.at,
@@ -60,7 +142,7 @@ impl GridState {
             self.expanded,
             self.filter.open,
             self.projected(),
-            self.frozen,
+            (self.frozen, self.filter.frozen, self.grid_lines),
             self.cleanup.is_some(),
             self.highlights.is_some(),
         )
@@ -77,7 +159,7 @@ impl GridState {
         if self.projected() {
             return usize::from(self.projected_header());
         }
-        if sh.initialized() && (sh.frozen_header() || self.frozen == Some(true)) {
+        if sh.initialized() && self.panes(sh).0 > 0 {
             return 1;
         }
         0
@@ -86,6 +168,10 @@ impl GridState {
         self.filter.stale && self.projected()
     }
     pub fn pause(&mut self) {
+        self.resizing = None;
+        self.relocation = None;
+        self.statistics = Default::default();
+        self.conditional = Default::default();
         self.viewport.cancel();
         self.recalc.cancel();
         if let Some(h) = &mut self.highlights {
@@ -93,6 +179,7 @@ impl GridState {
         }
     }
     pub fn invalidate_formulas(&mut self) {
+        self.statistics = Default::default();
         self.recalc = Default::default();
         self.replacing = None;
         if let Some(h) = &mut self.highlights {
@@ -100,6 +187,10 @@ impl GridState {
         }
     }
     pub fn reset(&mut self) {
+        self.header_drag = None;
+        self.header_selection = None;
+        self.resizing = None;
+        self.relocation = None;
         if self.viewport.edge.take().is_some() {
             self.viewport.cancel();
         }
@@ -107,9 +198,10 @@ impl GridState {
         self.inline = false;
         self.focus = false;
         self.original = None;
+        self.completion = Default::default();
+        self.ref_pick = None;
         self.old_ext = None
     }
-    #[cfg(feature = "mcp")]
     pub(super) fn editing_cell(&self) -> bool {
         self.original.is_some()
     }
@@ -137,7 +229,13 @@ impl GridState {
             r.saturating_add_signed(y).min(self.last(ROWS - 1)),
             c.saturating_add_signed(x).min(COLS - 1),
         );
-        self.at = self.merged(sh, to).0;
+        let r = if self.projected() {
+            to.0
+        } else {
+            sh.visible_row(to.0, y < 0).unwrap_or(self.at.0)
+        };
+        let c = sh.visible_column(to.1, x < 0).unwrap_or(self.at.1);
+        self.at = self.merged(sh, (r, c)).0;
         if !extend {
             self.clear_others();
             self.anchor = self.at
@@ -165,7 +263,7 @@ fn each(v: &mut View, sh: &mut Sheet, mut op: impl FnMut(&mut Sheet, Coord) -> b
             for r in a.lo.0..=a.hi.0 {
                 for c in a.lo.1..=a.hi.1 {
                     let at = v.grid.physical((r, c));
-                    if areas.len() == 1 || seen.insert(at) {
+                    if !sh.cell_hidden(at) && (areas.len() == 1 || seen.insert(at)) {
                         any |= op(sh, at);
                     }
                 }
@@ -232,17 +330,14 @@ pub fn toolbar(ui: &mut Pane, d: &mut Book, v: &mut View, cmd: &mut Command) {
         }
         let fmt = sheet.style(pos);
         let writable = !sheet.locked(pos);
-        if button(ui, Icon::Bold, "加粗   ⌘B", fmt.bold, writable)
-            || ui.is_enabled()
-                && writable
-                && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B))
-        {
-            each(v, sheet, move |s, at| {
-                let mut f = s.style(at);
-                f.bold = !fmt.bold;
-                s.set_style(at, f)
-            })
-        }
+        ui.add_enabled_ui(writable, |ui| {
+            edit::dropdown_width(ui, "数字格式", 192., |u| {
+                if let Some(choice) = numbers::menu(u, fmt) {
+                    numbers::apply(v, sheet, choice);
+                }
+            });
+        });
+        formatting::tools(ui, v, sheet, fmt, writable);
         let mut color = fmt.color;
         edit::color_picker(ui, &mut color, "文字颜色");
         if color != fmt.color {
@@ -297,6 +392,13 @@ pub fn toolbar(ui: &mut Pane, d: &mut Book, v: &mut View, cmd: &mut Command) {
         if button(ui, Icon::Wrap, "自动换行", fmt.wrap, writable) {
             set_wrap(v, sheet, !fmt.wrap);
         }
+        ui.add_enabled_ui(writable && !v.grid.multiple() && !v.grid.projected(), |u| {
+            edit::dropdown_width(u, "合并", 175., |u| {
+                if let Some(mode) = merge::choices(u, v.grid.region(), sheet) {
+                    merge::apply(v, sheet, mode);
+                }
+            });
+        });
         sep(ui);
         if !v.grid.projected() && !v.grid.multiple() && filter::compact(ui, None, "自动求和", false)
         {
@@ -320,7 +422,12 @@ pub fn toolbar(ui: &mut Pane, d: &mut Book, v: &mut View, cmd: &mut Command) {
                     v.message("求和结果下方的单元格已有内容");
                     return;
                 }
-                if sheet.set(target, format!("=SUM({}:{})", address(lo), address(hi))) {
+                let formula = format!("=SUM({}:{})", address(lo), address(hi));
+                if let Err(e) = sheet.validate_input(target, &formula) {
+                    v.message(e.to_string());
+                    return;
+                }
+                if sheet.set(target, formula) {
                     v.grid.select(target);
                     v.edit();
                     v.jump = true
@@ -332,44 +439,7 @@ pub fn toolbar(ui: &mut Pane, d: &mut Book, v: &mut View, cmd: &mut Command) {
         clipboard(ui, v, sheet, before, after, false)
     }
     if tool(ui, Icon::Trash, "清空选区   Delete") {
-        each(v, sheet, |s, at| s.set(at, String::new()))
-    }
-}
-fn clipboard(
-    ui: &Pane,
-    v: &mut View,
-    sh: &mut Sheet,
-    before: &[Sheet],
-    after: &[Sheet],
-    cut: bool,
-) {
-    let areas = v.grid.areas();
-    if areas.iter().map(|a| region_size(a.lo, a.hi)).sum::<usize>() > 100_000 {
-        v.message("选区过大，请分批复制");
-        return;
-    }
-    if cut && v.grid.multiple() {
-        v.message("剪切前请先选中一个连续区域");
-        return;
-    }
-    let parts = areas
-        .iter()
-        .map(|a| v.grid.copy(sh, before, after, a.lo, a.hi))
-        .collect::<Vec<_>>();
-    ui.ctx().copy_text(parts.join("\n\n"));
-    if cut {
-        let (lo, hi) = v.grid.region();
-        prepare::change(v, sh, move |v, sh| {
-            let locked =
-                (lo.0..=hi.0).any(|r| (lo.1..=hi.1).any(|c| sh.locked(v.grid.physical((r, c)))));
-            if locked {
-                v.message("选区包含受保护的单元格，只复制了内容");
-                return;
-            }
-            each(v, sh, |s, at| s.set(at, String::new()));
-        });
-    } else {
-        v.message("选区已复制");
+        validation::clear(v, sheet)
     }
 }
 fn key_input(ui: &Pane, sh: &mut Sheet, before: &[Sheet], after: &[Sheet], v: &mut View) {
@@ -448,7 +518,7 @@ fn key_input(ui: &Pane, sh: &mut Sheet, before: &[Sheet], after: &[Sheet], v: &m
         return;
     }
     if ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
-        each(v, sh, |s, at| s.set(at, String::new()));
+        validation::clear(v, sh);
         return;
     }
     let at = v.grid.physical(v.grid.at);
@@ -463,20 +533,10 @@ fn key_input(ui: &Pane, sh: &mut Sheet, before: &[Sheet], after: &[Sheet], v: &m
                 clipboard(ui, v, sh, before, after, matches!(event, Event::Cut));
             }
             Event::Paste(_) if v.grid.multiple() => v.message("粘贴前请先选中一个连续区域"),
-            Event::Paste(text) => prepare::change(v, sh, move |v, sh| {
-                match sh.paste_mapped(
-                    v.grid.at,
-                    &text,
-                    v.grid.rows().as_deref().map(Vec::as_slice),
-                ) {
-                    Ok(true) => {
-                        v.edit();
-                        v.grid.old_ext = None
-                    }
-                    Err(e) => v.message(e.to_string()),
-                    _ => (),
-                }
-            }),
+            Event::Paste(text) => {
+                clipboard::paste(ui, v, sh, before, after, text);
+                return;
+            }
             Event::Text(text)
                 if !text.is_empty() && !sh.locked(at) && !ui.input(|i| i.modifiers.command) =>
             {
@@ -489,12 +549,19 @@ fn key_input(ui: &Pane, sh: &mut Sheet, before: &[Sheet], after: &[Sheet], v: &m
         }
     }
 }
-fn fitted_width(header: &Brush, sh: &Sheet, calc: &mut Calc<'_>, used: Coord, c: usize) -> f32 {
+fn fitted_width(
+    header: &Brush,
+    sh: &Sheet,
+    calc: &mut Calc<'_>,
+    used: Coord,
+    c: usize,
+    samples: usize,
+) -> f32 {
     let mut width = 46.0_f32;
     for at in (0..=used.0.min(4095))
         .map(|row| (row, c))
         .filter(|&at| sh.ready(at.0) && !sh.input(at).is_empty() && sh.visible_span(at).1 == c)
-        .take(1024)
+        .take(samples)
     {
         let f = sh.style(at);
         let size = f.size * 1.23;
@@ -507,29 +574,32 @@ fn fitted_width(header: &Brush, sh: &Sheet, calc: &mut Calc<'_>, used: Coord, c:
     }
     width
 }
-fn resize_column(v: &mut View, sh: &mut Sheet, col: usize, width: f32) {
-    prepare::change(v, sh, move |v, sh| {
-        if sh.set_width(col, width) && !sh.is_csv() {
-            v.typing((1 << 60) + col as u64);
-        }
-    });
-}
 fn group(at: Coord) -> u64 {
     (at.0 * COLS + at.1) as u64
+}
+fn field_id(ui: &Pane, v: &View, inline: bool) -> Id {
+    ui.id().with((
+        "cell",
+        v.grid.physical(v.grid.at),
+        v.index,
+        inline,
+        v.grid.expanded && !inline,
+        v.revision,
+    ))
 }
 fn input(ui: &mut Pane, r: Rect, sh: &mut Sheet, v: &mut View, inline: bool) {
     let at = v.grid.physical(v.grid.at);
     let expanded = v.grid.expanded && !inline;
-    let id = ui
-        .id()
-        .with(("cell", at, v.index, inline, expanded, v.revision));
-    let mut val = sh.input(at).into_owned();
+    let id = field_id(ui, v, inline);
+    let mut val = validation::text(v, sh, at);
     let mut u = sub(ui, r, "edit-field");
     if (inline || expanded && !v.grid.inline) && v.grid.focus {
         let end = val.chars().count();
         edit::focus(&mut u, id, end, end);
         v.grid.focus = false
     }
+    let completed =
+        !sh.is_csv() && !sh.locked(at) && v.grid.completion.before(&mut u, id, &mut val);
     let active = ui.memory(|m| m.has_focus(id));
     let tab = active && ui.input(|i| i.key_pressed(Key::Tab));
     let esc = (active || ui.memory(|m| m.had_focus_last_frame(id)))
@@ -564,9 +634,16 @@ fn input(ui: &mut Pane, r: Rect, sh: &mut Sheet, v: &mut View, inline: bool) {
     };
     if !sh.locked(at) {
         menus::text(&out, &val);
+        if !sh.is_csv() {
+            v.grid.completion.draw(ui, r, id, &val, &out);
+        }
     }
     let resp = out.response;
     if finish {
+        if resp.changed() || completed {
+            prepare::text(v, sh, val);
+        }
+        validation::finish(v, sh);
         v.grid.expanded = false;
         resp.surrender_focus();
         v.grid.reset();
@@ -577,6 +654,7 @@ fn input(ui: &mut Pane, r: Rect, sh: &mut Sheet, v: &mut View, inline: bool) {
         v.grid.inline = false
     }
     if esc {
+        v.grid.validation.discard();
         if let Some(old) = v.grid.original.take()
             && sh.complete()
             && sh.set(at, old)
@@ -588,7 +666,7 @@ fn input(ui: &mut Pane, r: Rect, sh: &mut Sheet, v: &mut View, inline: bool) {
         resp.surrender_focus();
         return;
     }
-    if resp.changed() {
+    if resp.changed() || completed {
         prepare::text(v, sh, val);
         if v.grid.preparing() {
             ui.input_mut(|i| {
@@ -598,6 +676,11 @@ fn input(ui: &mut Pane, r: Rect, sh: &mut Sheet, v: &mut View, inline: bool) {
         }
     }
     if (resp.lost_focus() && !resp.context_menu_opened() && !resp.has_focus()) || tab {
+        if !validation::finish(v, sh) {
+            v.grid.reset();
+            resp.surrender_focus();
+            return;
+        }
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
         if enter || tab {
             let delta = if ui.input(|i| i.modifiers.shift) {
@@ -693,13 +776,36 @@ fn formula_bar(ui: &mut Pane, sh: &mut Sheet, v: &mut View, r: Rect) {
         r.left_bottom() + vec2(98., -6.),
         LINE,
     );
+    let fx = Rect::from_min_size(r.min + vec2(103., 3.), vec2(36., 30.));
+    let cell = v.grid.physical(v.grid.at);
+    let mut active = false;
+    if ui.is_enabled()
+        && !sh.is_csv()
+        && sh.ready(cell.0)
+        && !sh.locked(cell)
+        && !v.grid.multiple()
+        && !v.grid.preparing()
+        && !Popup::is_any_open(ui.ctx())
+    {
+        let btn = ui
+            .interact(fx, ui.id().with("functions"), Interaction::click())
+            .on_hover_cursor(Cursor::PointingHand)
+            .on_hover_text("插入函数 · 搜索与试算   Shift F3");
+        active = btn.hovered();
+        if active {
+            p.rect_filled(fx, 4, PALE);
+        }
+        if btn.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F3)) {
+            functions::picker::open(ui.ctx(), v, sh);
+        }
+    }
     label(
         p,
-        r.left_center() + vec2(121., 0.),
+        fx.center(),
         Align2::CENTER_CENTER,
         "ƒx",
         font(16.),
-        SUB,
+        if active { GREEN } else { SUB },
     );
     if !sh.ready(v.grid.physical(v.grid.at).0) {
         label(
@@ -734,97 +840,6 @@ fn formula_bar(ui: &mut Pane, sh: &mut Sheet, v: &mut View, r: Rect) {
         false,
     )
 }
-fn sheet_tabs(ui: &mut Pane, book: &mut Book, v: &mut View, r: Rect, cmd: &mut Command) {
-    ui.painter().rect_filled(r, 0, PALE);
-    line(ui.painter(), r.left_top(), r.right_top(), LINE);
-
-    let mut btn = strip(
-        ui,
-        Rect::from_min_max(r.min + vec2(10., 0.), r.left_bottom() + vec2(47., 0.)),
-        "addsheet",
-    );
-    let mut add = tool(&mut btn, Icon::Plus, "新建工作表");
-    let mut tabs = sub(
-        ui,
-        Rect::from_min_max(r.min + vec2(51., 0.), r.max),
-        "sheets",
-    );
-    Scroller::horizontal().hide_bars().show(&mut tabs, |u| {
-        u.horizontal(|u| {
-            for (i, sh) in book.sheets.iter().enumerate().filter(|(_, s)| !s.hidden) {
-                let current = i == v.index;
-                let w = u
-                    .painter()
-                    .layout_no_wrap(sh.name.clone(), font(13.5), TEXT)
-                    .size()
-                    .x;
-                let (rect, resp) =
-                    u.allocate_exact_size(vec2(w + 38., r.height()), Interaction::click());
-                if current || resp.hovered() {
-                    u.painter().rect_filled(rect, 0, WHITE);
-                }
-                if current {
-                    u.painter().rect_filled(
-                        Rect::from_min_size(
-                            rect.left_bottom() - vec2(0., 2.),
-                            vec2(rect.width(), 2.),
-                        ),
-                        0,
-                        GREEN,
-                    );
-                    if v.jump {
-                        u.scroll_to_rect(rect, None)
-                    }
-                }
-                label(
-                    u.painter(),
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    &sh.name,
-                    if current { heavy(13.5) } else { font(13.5) },
-                    if current { GREEN } else { SUB },
-                );
-                let mut switch = false;
-                menus::show(&resp, |u| {
-                    if menus::item(u, "新建工作表", "", true) {
-                        add = true;
-                    }
-                    if menus::item(u, "复制工作表名称", "", true) {
-                        u.ctx().copy_text(sh.name.clone());
-                    }
-                    if menus::item(
-                        u,
-                        if current && v.grid.projected() {
-                            "导出筛选结果 CSV…"
-                        } else {
-                            "导出此表 CSV…"
-                        },
-                        "",
-                        true,
-                    ) {
-                        switch = true;
-                        *cmd = Command::ExportCsv;
-                    }
-                });
-                if (resp.on_hover_cursor(Cursor::PointingHand).clicked() || switch) && !current {
-                    v.index = i;
-                    v.find.pause();
-                    v.find.stale = true;
-                    v.grid = Default::default();
-                    v.jump = true
-                }
-            }
-        });
-    });
-    if add {
-        v.index = book.add_sheet();
-        v.grid = Default::default();
-        v.find.pause();
-        v.find.stale = true;
-        v.jump = true;
-        v.edit();
-    }
-}
 pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> String {
     clean::refresh(ui.ctx(), b, v);
     let mut area = ui.max_rect();
@@ -834,13 +849,13 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
         vec2(area.width(), tab_height),
     );
     if tab_height > 0. {
-        sheet_tabs(ui, b, v, tabs, cmd);
+        tabs::show(ui, b, v, tabs, cmd);
     }
-    fill::poll(ui, v, &mut b.sheets[v.index]);
     if b.sheets[v.index].initialized() {
         filter::panel(ui, &mut area, b, v, cmd);
     }
     if v.grid.empty_projection() {
+        v.grid.statistics = Default::default();
         label(
             ui.painter(),
             area.center(),
@@ -852,7 +867,8 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
         return "当前筛选结果为空".into();
     }
     v.grid.recalc.poll(ui.ctx());
-    let can_shift = filter::can_shift(v, b);
+    conditional::update(ui.ctx(), b, v);
+    let can_shift = filter::can_shift(v);
     let (before, rest) = b.sheets.split_at_mut(v.index);
     let (sh, after) = rest.split_first_mut().unwrap();
     v.grid.viewport.poll(ui.ctx(), v.index);
@@ -911,17 +927,42 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
         && !v.grid.inline
         && v.grid.location.is_none()
     {
+        clipboard::cancel(ui.ctx(), v);
+        v.grid.brush = None;
         v.grid.viewport.cancel();
         v.grid.viewport.edge = None;
         v.grid.clear_others();
+        v.grid.header_drag = None;
+        v.grid.relocation = None;
         if !sh.ready(v.grid.physical(v.grid.at).0) {
             v.grid.select((0, 0));
             v.jump = true;
         }
     }
-    key_input(ui, sh, before, after, v);
-    formula_bar(ui, sh, v, formula);
+    if sh.cell_hidden(v.grid.physical(v.grid.at)) && v.grid.original.is_none() {
+        let (r, c) = v.grid.at;
+        let row = if v.grid.projected() {
+            Some(r)
+        } else {
+            sh.visible_row(r, false).or_else(|| sh.visible_row(r, true))
+        };
+        let col = sh
+            .visible_column(c, false)
+            .or_else(|| sh.visible_column(c, true));
+        if let (Some(row), Some(col)) = (row, col) {
+            v.grid.select((row, col));
+        }
+    }
     let grid = Rect::from_min_max(formula.left_bottom(), pos2(area.right(), tabs.top()));
+    if v.grid.resizing.is_some() {
+        ui.input_mut(|i| i.scroll = Delta::ZERO);
+    }
+    functions::range::begin(ui, grid, sh, v);
+    if v.grid.ref_pick.is_none() && v.grid.resizing.is_none() && v.grid.relocation.is_none() {
+        key_input(ui, sh, before, after, v);
+    }
+    formula_bar(ui, sh, v, formula);
+    v.gesture(ui, grid);
     ui.painter().rect_filled(grid, 0, WHITE);
     let z = v.zoom;
     let mut u = sub(ui, grid, ("grid", v.index));
@@ -941,15 +982,11 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
     let heads = vec2(if extent.0 >= 99_999 { 68. } else { 50. }, 27.);
     let rows = v.grid.rows();
     let real = |at| filter::mapped(rows.as_deref().map(Vec::as_slice), at);
-    let frozen = v
-        .grid
-        .frozen
-        .unwrap_or_else(|| sh.frozen_header() || v.grid.projected_header());
+    let frozen = v.grid.panes(sh);
     let mut measured = std::mem::take(&mut v.grid.measured);
     measured.prepare(sh, v, &rows);
     let axis = layout::Axis::new(sh, &measured, z);
     let mut adjustments = Vec::new();
-    let pinned = if frozen { axis.height(0) } else { 0. };
     // Leave room for new data, without a viewport full of blank rows at
     // the end of the scrollbar on long sheets.
     let mut col_count = if sh.paged() && sh.has_dimension() {
@@ -966,23 +1003,45 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
         (extent.0 + 250).clamp(2000, ROWS)
     };
     let mut menu = context::Menu::new(ui.ctx(), v, used, can_shift, frozen);
-    let mut resize = None;
+    let mut auto_fit = None;
+    let mut drop_intent = None;
+    let mut filter_col = None;
+    let can_drag = can_shift
+        && areas.len() == 1
+        && v.grid.header_selection.is_none()
+        && v.grid.brush.is_none()
+        && v.grid.ref_pick.is_none()
+        && v.grid.original.is_none()
+        && v.graphic.target.is_none()
+        && !ui.ctx().wants_keyboard_input()
+        && (!sh.complete() || !sh.readonly())
+        && region_size(areas[0].lo, areas[0].hi) <= 100_000;
     let mut xs = Vec::with_capacity(col_count + 1);
     xs.push(0.);
+    let column_width = |c| {
+        if sh.column_hidden(c) {
+            0.
+        } else {
+            sh.column_width(c) * z
+        }
+    };
     for c in 0..col_count {
-        xs.push(xs[c] + sh.column_width(c) * z)
+        xs.push(xs[c] + column_width(c))
     }
     // A long, narrow sheet may have only a few columns. The remainder of
     // the viewport must still accept clicks, including at reduced zoom.
     while col_count < COLS && xs[col_count] < grid.width() - heads.x {
-        xs.push(xs[col_count] + sh.column_width(col_count) * z);
+        xs.push(xs[col_count] + column_width(col_count));
         col_count += 1;
     }
     let mut edit_rect = None;
+    let mut validation_pick = None;
     let computed = std::mem::take(&mut v.grid.recalc.values);
     let mut pending_cells = vec![];
     let mut calc = Calc::grid(sh, before, after, &computed);
     let mut selection = None;
+    let mut filling = None;
+    let mut brush_gesture = v.grid.dragging;
     let mut missing = false;
     // Keep a visible selection in view as a search bar opens or the window
     // shrinks. A manual scroll away from the selection must stay put.
@@ -995,6 +1054,7 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
     }
     let moving = v.jump;
     Scroller::both()
+        .zoom_anchor(z, heads)
         .auto_shrink([false, false])
         .show_viewport(&mut u, |u, vp| {
             let origin = u.min_rect().min;
@@ -1004,66 +1064,77 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
             ));
             let start = origin + heads;
             let cells = Rect::from_min_max(grid.min + heads, grid.max);
-            let scrolling = Rect::from_min_max(cells.min + vec2(0., pinned), cells.max);
-            let row_y = |r: usize| {
-                if frozen && r == 0 {
-                    cells.top()
-                } else {
-                    (start.y as f64 + axis.top(r)) as f32
-                }
+            let panes = panes::Panes::new(cells, start, frozen, &xs, &axis, row_count);
+            let (pin_rows, pin_cols) = panes.fixed;
+            let coordinate = |pos: Location| {
+                let origin = panes.at(pos);
+                (
+                    axis.row(pos.y as f64 - origin.y as f64, row_count)
+                        .min(row_count - 1),
+                    xs.partition_point(|x| *x <= pos.x - origin.x)
+                        .saturating_sub(1)
+                        .min(col_count - 1),
+                )
             };
+            let row_y = |r| (panes.origin(panes.part((r, 0))).y as f64 + axis.top(r)) as f32;
             let bounds = |at| layout::bounds(sh, at, rows.as_deref().map(Vec::as_slice));
-            let area_rect = |a: Coord, b: Coord| {
+            let area_rect = |part, a: Coord, b: Coord| {
+                let origin = panes.origin(part);
                 Rect::from_min_size(
-                    pos2(start.x + xs[a.1], row_y(a.0)),
+                    pos2(origin.x + xs[a.1], (origin.y as f64 + axis.top(a.0)) as f32),
                     vec2(
                         xs[b.1 + 1] - xs[a.1],
                         (axis.top(b.0 + 1) - axis.top(a.0)) as f32,
                     ),
                 )
             };
-            let cell = |at: Coord| {
+            let cell = |part, at: Coord| {
                 let (a, b) = bounds(at);
-                area_rect(a, b)
+                area_rect(part, a, b)
             };
-            let selected = cell(v.grid.at);
-            let visible_area = if v.grid.at.0 == 0 { cells } else { scrolling };
+            let part = panes.part(v.grid.at);
+            let selected = cell(part, v.grid.at);
+            let visible_area = panes.clip(part);
             v.grid.visible_at = visible_area.contains(selected.center()).then_some((
                 v.index,
                 v.grid.at,
                 grid.size(),
             ));
             if v.jump {
-                let mut r = selected;
-                // A jump to A1 also returns the scrolled body to the top.
-                if v.grid.at.0 == 0 {
-                    r = r.translate(vec2(0., start.y - r.top()));
-                }
-                r.min -= heads + vec2(0., if v.grid.at.0 == 0 { 0. } else { pinned });
-                r.max += Delta::splat(9.);
-                u.scroll_to_rect(r, None);
-                v.jump = false
+                u.scroll_to_rect(panes.reveal(selected, v.grid.at, heads), None);
+                v.jump = false;
             }
             let first = axis
-                .row(f64::from(vp.top()), row_count)
-                .max(usize::from(frozen))
+                .row(f64::from(vp.top()) + f64::from(panes.size.y), row_count)
+                .max(pin_rows)
                 .min(row_count);
             let last = (axis.row(f64::from(vp.bottom()), row_count) + 2).min(row_count);
-            let left = xs.partition_point(|x| *x < vp.left()).saturating_sub(1);
+            let left = xs
+                .partition_point(|x| *x <= vp.left() + panes.size.x)
+                .saturating_sub(1)
+                .max(pin_cols);
             let right = xs.partition_point(|x| *x < vp.right()).min(col_count);
-            let visible = (first..last).chain(frozen.then_some(0));
+            let visible = |range: std::ops::Range<usize>| {
+                if rows.is_none() && sh.has_hidden_rows() {
+                    sh.visible_rows(range).collect::<Vec<_>>()
+                } else {
+                    range.collect::<Vec<_>>()
+                }
+            };
+            let body = visible(first..last);
+            let fixed = visible(0..pin_rows);
+            let visible = body.iter().chain(&fixed).copied();
             if let Some(rows) = &rows {
                 v.grid
                     .viewport
-                    .projected(u.ctx(), sh, rows, first..last, v.grid.at.0, frozen);
+                    .projected(u.ctx(), sh, rows, first..last, v.grid.at.0, pin_rows);
             } else {
                 v.grid
                     .viewport
-                    .update(u.ctx(), sh, first..last, v.grid.at.0, moving, frozen);
+                    .update(u.ctx(), sh, first..last, v.grid.at.0, moving, pin_rows);
             }
-            let show_grid = sh.show_grid_lines();
-            let mut rules = BorderLines::default();
-            let mut pinned_rules = BorderLines::default();
+            let show_grid = v.grid.grid_lines.unwrap_or_else(|| sh.show_grid_lines());
+            let mut rules: [BorderLines; 4] = std::array::from_fn(|_| BorderLines::default());
             for view_row in visible.clone() {
                 let physical = real((view_row, 0)).0;
                 let mut needed = 0_f32;
@@ -1071,171 +1142,216 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                     missing = true;
                     continue;
                 }
-                let clip = if view_row == 0 { cells } else { scrolling };
-                let p = u.painter().with_clip_rect(clip);
-                let mut next = left;
-                while next < right {
-                    let ((r, c), end) = bounds((view_row, next));
-                    next = end.1 + 1;
-                    // Paint one complete, clipped rectangle, even when its
-                    // anchor has scrolled out of view.
-                    if r != view_row && (view_row != first || frozen && r == 0) {
+                let first_visible = if view_row < pin_rows {
+                    fixed.first()
+                } else {
+                    body.first()
+                };
+                for (mut next, right) in [(left, right), (0, pin_cols)] {
+                    if next >= right {
                         continue;
                     }
-                    let at = real((r, c));
-                    if r != view_row && !sh.ready(at.0) {
-                        v.grid.viewport.request(u.ctx(), sh, at.0..at.0 + 1, at.0);
-                        missing = true;
-                        continue;
-                    }
-                    let rect = area_rect((r, c), end);
-                    let clipped = rect.intersect(clip);
-                    if !clipped.is_positive() {
-                        continue;
-                    }
-                    let f = sh.display_style(at);
-                    if f.borders != Default::default() {
-                        let edges = if frozen && r == 0 {
-                            &mut pinned_rules
-                        } else {
-                            &mut rules
-                        };
-                        edges.add(borders::bounds(rect), f.borders);
-                    }
-                    if let Some(col) = f.fill {
-                        p.rect_filled(rect, 0, rgb(col));
-                    }
-                    let duplicate = v.grid.highlights.as_ref().is_some_and(|h| h.contains(at));
-                    if duplicate {
-                        p.rect_filled(rect, 0, rgb(0xffded8));
-                    }
-                    if let Some(a) = areas.iter().rev().find(|a| a.contains((r, c)))
-                        && (a.lo != a.hi || a.slot != 0)
-                    {
-                        p.rect_filled(rect, 0, a.tint());
-                    }
-                    if show_grid && f.borders.bottom.is_none() {
-                        line(&p, rect.left_bottom(), rect.right_bottom(), LINE);
-                    }
-                    if show_grid && f.borders.right.is_none() {
-                        line(&p, rect.right_top(), rect.right_bottom(), LINE);
-                    }
-                    let s = calc.display(at);
-                    let warning = if sh.is_formula(at) {
-                        match calc.value(at) {
-                            Err(CalcError::Pending) => {
-                                pending_cells.push(at);
-                                Some("后台重算中，当前值可能已过期")
+                    let part = panes.part((view_row, next));
+                    let clip = panes.clip(part);
+                    let p = u.painter().with_clip_rect(clip);
+                    while next < right {
+                        if sh.column_hidden(next) {
+                            next += 1;
+                            continue;
+                        }
+                        let ((r, c), end) = bounds((view_row, next));
+                        next = end.1 + 1;
+                        // Paint one complete, clipped rectangle, even when its
+                        // anchor has scrolled out of view.
+                        if r != view_row
+                            && Some(&view_row) != first_visible
+                            && !(sh.row_hidden(r) && sh.visible_row(r, false) == Some(view_row))
+                        {
+                            continue;
+                        }
+                        let at = real((r, c));
+                        if r != view_row && !sh.ready(at.0) {
+                            v.grid.viewport.request(u.ctx(), sh, at.0..at.0 + 1, at.0);
+                            missing = true;
+                            continue;
+                        }
+                        let rect = area_rect(part, (r, c), end);
+                        let clipped = rect.intersect(clip);
+                        if !clipped.is_positive() {
+                            continue;
+                        }
+                        let mut f = sh.display_style(at);
+                        let bar = v.grid.conditional.apply(sh, at, &mut calc, &mut f);
+                        if f.borders != Default::default() {
+                            rules[part].add(borders::bounds(rect), f.borders);
+                        }
+                        if let Some(col) = f.fill {
+                            p.rect_filled(rect, 0, rgb(col));
+                        }
+                        if let Some(bar) = bar {
+                            conditional::bar(&p, rect, bar);
+                        }
+                        let duplicate = v.grid.highlights.as_ref().is_some_and(|h| h.contains(at));
+                        if duplicate {
+                            p.rect_filled(rect, 0, rgb(0xffded8));
+                        }
+                        if let Some(a) = areas.iter().rev().find(|a| a.contains((r, c)))
+                            && (a.lo != a.hi || a.slot != 0)
+                        {
+                            p.rect_filled(rect, 0, a.tint());
+                        }
+                        if show_grid && f.borders.bottom.is_none() {
+                            line(&p, rect.left_bottom(), rect.right_bottom(), LINE);
+                        }
+                        if show_grid && f.borders.right.is_none() {
+                            line(&p, rect.right_top(), rect.right_bottom(), LINE);
+                        }
+                        if v.find.cell_hit(v.index, r, c) {
+                            p.rect_filled(rect.shrink(1.), 0, rgb(0xffc441).fade(0.22));
+                        }
+                        let s = calc.display(at);
+                        let warning = if sh.is_formula(at) {
+                            match calc.value(at) {
+                                Err(CalcError::Pending) => {
+                                    pending_cells.push(at);
+                                    Some("后台重算中，当前值可能已过期")
+                                }
+                                Err(CalcError::Unsupported | CalcError::Limit) => {
+                                    Some("未重算，可能显示文件中的旧缓存")
+                                }
+                                _ => None,
                             }
-                            Err(CalcError::Unsupported | CalcError::Limit) => {
-                                Some("未重算，可能显示文件中的旧缓存")
-                            }
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    if warning.is_some() {
-                        p.circle_filled(rect.right_top() + vec2(-5., 5.), 2.6, rgb(0xd89628));
-                    }
-                    let mut overflow = false;
-                    let direct = (r, c) == v.grid.at
-                        && !v.grid.inline
-                        && u.is_enabled()
-                        && !sh.locked(at)
-                        && !u.ctx().wants_keyboard_input()
-                        && !Popup::is_any_open(u.ctx());
-                    let mark = if direct {
-                        u.input(|i| i.preedit.clone())
-                    } else {
-                        None
-                    };
-                    if let Some(mark) = mark {
-                        // Direct input will replace this cell. Draw only the
-                        // provisional text here and leave the formula bar intact.
-                        let inset = (6. * z).min(clipped.width() * 0.4);
-                        let box_ = clipped.shrink2(vec2(inset, 0.));
-                        let brush = p.with_clip_rect(box_);
-                        let block = brush.layout_no_wrap(
-                            mark.text.to_string(),
-                            font((14. * z).max(9.)),
-                            INK,
-                        );
-                        let cursor = mark.cursor(&block, 0);
-                        let scroll = (cursor.right() - box_.width()).max(0.);
-                        let origin = box_.left_center() - vec2(scroll, block.size().y * 0.5);
-                        mark.paint(&brush, origin, &block, 0);
-                        brush.paragraph(origin, block);
-                        u.ctx().set_ime_fallback(cursor.translate(origin.to_vec2()));
-                    } else if !s.is_empty() {
-                        let color = if duplicate {
-                            rgb(0x9e2e25)
-                        } else if s.starts_with('#') {
-                            RED
                         } else {
-                            rgb(f.color)
+                            None
                         };
-                        let numeric = !sh.is_literal(at)
-                            && (s.parse::<f64>().is_ok() || sh.input(at).parse::<f64>().is_ok());
-                        let (cropped, height) = layout::CellText {
-                            value: &s,
-                            format: f,
-                            numeric,
-                            color,
-                            zoom: z,
+                        if warning.is_some() {
+                            p.circle_filled(rect.right_top() + vec2(-5., 5.), 2.6, rgb(0xd89628));
                         }
-                        .paint(u, &p, rect);
-                        overflow = cropped;
-                        if r == end.0 {
-                            needed = needed.max(height);
+                        let mut overflow = false;
+                        let direct = (r, c) == v.grid.at
+                            && !v.grid.inline
+                            && u.is_enabled()
+                            && !sh.locked(at)
+                            && !u.ctx().wants_keyboard_input()
+                            && !Popup::is_any_open(u.ctx());
+                        let mark = if direct {
+                            u.input(|i| i.preedit.clone())
+                        } else {
+                            None
+                        };
+                        if let Some(mark) = mark {
+                            // Direct input will replace this cell. Draw only the
+                            // provisional text here and leave the formula bar intact.
+                            let inset = (6. * z).min(clipped.width() * 0.4);
+                            let box_ = clipped.shrink2(vec2(inset, 0.));
+                            let brush = p.with_clip_rect(box_);
+                            let block = brush.layout_no_wrap(
+                                mark.text.to_string(),
+                                font((14. * z).max(9.)),
+                                INK,
+                            );
+                            let cursor = mark.cursor(&block, 0);
+                            let scroll = (cursor.right() - box_.width()).max(0.);
+                            let origin = box_.left_center() - vec2(scroll, block.size().y * 0.5);
+                            mark.paint(&brush, origin, &block, 0);
+                            brush.paragraph(origin, block);
+                            u.ctx().set_ime_fallback(cursor.translate(origin.to_vec2()));
+                        } else if !s.is_empty() {
+                            let color = if duplicate {
+                                rgb(0x9e2e25)
+                            } else if s.starts_with('#') {
+                                RED
+                            } else {
+                                rgb(f.color)
+                            };
+                            let numeric = !sh.is_literal(at)
+                                && (s.parse::<f64>().is_ok()
+                                    || sh.input(at).parse::<f64>().is_ok());
+                            let (cropped, height) = layout::CellText {
+                                value: &s,
+                                format: f,
+                                numeric,
+                                color,
+                                zoom: z,
+                            }
+                            .paint(u, &p, rect);
+                            overflow = cropped;
+                            if r == end.0 {
+                                needed = needed.max(height);
+                            }
                         }
-                    }
-                    if direct {
-                        // A cell selected by the keyboard can be far from the
-                        // mouse. Keep the first IME candidate at the selection.
-                        let inset = (6. * z).min(clipped.width() * 0.5);
-                        let height = (20. * z).min(clipped.height());
-                        u.ctx().set_ime_fallback(Rect::from_min_size(
-                            pos2(clipped.left() + inset, clipped.center().y - height * 0.5),
-                            vec2(1., height),
-                        ));
-                    }
-                    if (r, c) == v.grid.at && v.grid.inline {
-                        edit_rect = Some(clipped);
-                    } else {
-                        let resp = u
-                            .interact(clipped, u.id().with(at), Interaction::click_and_drag())
-                            .on_hover_cursor(Cursor::Cell);
-                        menu.show(&resp, (r, c), context::Target::Cell, sh, at);
-                        let drag = resp.drag_started_by(PointerButton::Primary);
-                        if resp.clicked() || drag {
-                            selection = Some((
-                                (r, c),
-                                resp.double_clicked(),
-                                drag,
-                                u.input(|i| i.modifiers),
+                        if direct {
+                            // A cell selected by the keyboard can be far from the
+                            // mouse. Keep the first IME candidate at the selection.
+                            let inset = (6. * z).min(clipped.width() * 0.5);
+                            let height = (20. * z).min(clipped.height());
+                            u.ctx().set_ime_fallback(Rect::from_min_size(
+                                pos2(clipped.left() + inset, clipped.center().y - height * 0.5),
+                                vec2(1., height),
                             ));
                         }
-                        if let Some(note) = warning {
-                            resp.on_hover_text(format!("{}\n{note}", truncate(&s, 1500)));
-                        } else if overflow && resp.hovered() {
-                            resp.on_hover_text(truncate(&s, 1500));
-                        } else if areas.len() > 1
-                            && resp.hovered()
-                            && areas.iter().any(|a| a.contains((r, c)))
-                        {
-                            resp.on_hover_ui(|ui| {
-                                for &a in areas.iter().filter(|a| a.contains((r, c))) {
-                                    let caption = a.caption(rows.as_deref().map(Vec::as_slice));
-                                    ui.label(
-                                        Caption::new(format!(
-                                            "{caption}   #{:06X}",
-                                            a.swatch().rgb
-                                        ))
-                                        .color(a.color()),
-                                    );
-                                }
-                            });
+                        if (r, c) == v.grid.at && v.grid.inline && panes.part((r, c)) == part {
+                            edit_rect = Some(clipped);
+                        } else {
+                            let resp = u
+                                .interact(
+                                    clipped,
+                                    u.id().with((part, at)),
+                                    Interaction::click_and_drag(),
+                                )
+                                .on_hover_cursor(Cursor::Cell);
+                            menu.show(&resp, (r, c), context::Target::Cell, sh, at);
+                            let drag = resp.primary_drag_began();
+                            let grip = can_drag
+                                && resp.drag_origin().or_else(|| resp.hover_pos()).is_some_and(
+                                    |pos| {
+                                        relocate::Drag::near(
+                                            area_rect(part, areas[0].lo, areas[0].hi),
+                                            pos,
+                                        )
+                                    },
+                                );
+                            if grip && let Some(press) = resp.drag_origin() {
+                                v.grid.relocation = Some(relocate::Drag::start(
+                                    areas[0],
+                                    press,
+                                    coordinate(press),
+                                    |at| cell(panes.part(at), at),
+                                    u.input(|i| i.modifiers.command),
+                                ));
+                                v.grid.drag_time = None;
+                            } else if resp.clicked() || drag {
+                                selection = Some((
+                                    (r, c),
+                                    resp.double_clicked(),
+                                    drag,
+                                    u.input(|i| i.modifiers),
+                                ));
+                            }
+                            if grip {
+                                resp.on_hover_cursor(Cursor::Grab)
+                                    .on_hover_text(shortcut("拖动选区边框移动，按住 ⌘ 拖动复制"));
+                            } else if let Some(note) = warning {
+                                resp.on_hover_text(format!("{}\n{note}", truncate(&s, 1500)));
+                            } else if overflow && resp.hovered() {
+                                resp.on_hover_text(truncate(&s, 1500));
+                            } else if areas.len() > 1
+                                && resp.hovered()
+                                && areas.iter().any(|a| a.contains((r, c)))
+                            {
+                                resp.on_hover_ui(|ui| {
+                                    for &a in areas.iter().filter(|a| a.contains((r, c))) {
+                                        let caption = a.caption(rows.as_deref().map(Vec::as_slice));
+                                        ui.label(
+                                            Caption::new(format!(
+                                                "{caption}   #{:06X}",
+                                                a.swatch().rgb
+                                            ))
+                                            .color(a.color()),
+                                        );
+                                    }
+                                });
+                            }
                         }
                     }
                 }
@@ -1243,11 +1359,34 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                     adjustments.push((view_row, delta));
                 }
             }
-            borders::paint(u.painter(), &rules, scrolling, z);
-            if frozen {
-                borders::paint(u.painter(), &pinned_rules, cells, z);
+            let cut = clipboard::source(u.ctx(), sh, v)
+                .filter(|(_, hi)| hi.1 < col_count && hi.0 < row_count);
+            for (part, edges) in rules.iter().enumerate() {
+                let clip = panes.clip(part);
+                if !clip.is_positive() {
+                    continue;
+                }
+                borders::paint(u.painter(), edges, clip, z);
+                if let Some((lo, hi)) = cut {
+                    u.painter().with_clip_rect(clip).rect_stroke(
+                        area_rect(part, lo, hi).shrink(2.),
+                        0,
+                        Stroke::new(1.5, rgb(0xc35a14)),
+                        StrokeKind::Inside,
+                    );
+                }
+            }
+            if let Some(pick) = v.grid.ref_pick.as_mut()
+                && let Some((at, _, _, _)) = selection.take()
+            {
+                pick.start = Some(at);
+                pick.end = at;
+                v.grid.inline = false;
+                edit_rect = None;
+                u.ctx().request_repaint();
             }
             if let Some((at, dbl, drag, mods)) = selection {
+                brush_gesture = true;
                 v.graphic.close();
                 let append = mods.command && !mods.shift;
                 let ok = if mods.shift {
@@ -1257,30 +1396,69 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                     v.grid.pick(at, at, append, !drag)
                 };
                 v.grid.dragging = ok && drag;
+                v.grid.drag_time = None;
                 if !ok {
                     v.message(format!("最多同时选择 {} 个区域", selection::MAX_AREAS));
-                } else if dbl && !append && !mods.shift && !sh.locked(real(at)) {
+                } else if dbl
+                    && v.grid.brush.is_none()
+                    && !append
+                    && !mods.shift
+                    && !sh.locked(real(at))
+                {
                     v.grid.edit(sh)
                 }
                 u.ctx().request_repaint();
             }
-            if v.grid.dragging {
+            let handle = if v.grid.brush.is_none()
+                && areas.len() == 1
+                && selection.is_none()
+                && v.grid.ref_pick.is_none()
+                && !v.grid.dragging
+                && v.grid.header_drag.is_none()
+                && !v.grid.preparing()
+                && !v.grid.inline
+                && !v.grid.expanded
+                && v.graphic.target.is_none()
+                // Protection may follow a million rows. Just drawing the fill
+                // handle must not complete that index on the UI thread. Its
+                // command uses the same cancellable edit check as typing.
+                && (!sh.complete() || !sh.readonly())
+                && !u.ctx().wants_keyboard_input()
+            {
+                let a = areas[0];
+                let part = panes.part(a.hi);
+                v.grid
+                    .fill_handle
+                    .interact(u, cell(part, a.hi).max, panes.clip(part))
+            } else {
+                None
+            };
+            if handle.as_ref().is_some_and(Hit::primary_drag_began) {
+                v.grid.drag_time = None;
+            }
+            if handle.is_some()
+                || v.grid.dragging
+                || v.grid.ref_pick.as_ref().is_some_and(|r| r.start.is_some())
+            {
                 if let Some(pos) = u.input(|i| i.pointer.interact_pos())
-                    && cells.contains(pos)
+                    && cells.is_positive()
                 {
-                    let to = (
-                        if frozen && pos.y < scrolling.top() {
-                            0
-                        } else {
-                            axis.row(pos.y as f64 - start.y as f64, row_count)
-                                .min(row_count - 1)
-                        },
-                        xs.partition_point(|x| *x <= pos.x - start.x)
-                            .saturating_sub(1)
-                            .min(col_count - 1),
-                    );
-                    let to = bounds(to).0;
-                    if to != v.grid.at {
+                    let pos = panes.drag_point(u, grid, pos, &mut v.grid.drag_time);
+                    let to = bounds(coordinate(pos)).0;
+                    if let Some(hit) = &handle {
+                        let a = areas[0];
+                        let part = panes.part(a.hi);
+                        filling = fill::Gesture::new(
+                            hit,
+                            u,
+                            a,
+                            to,
+                            pos,
+                            cell(part, a.lo).union(cell(part, a.hi)),
+                        );
+                    } else if let Some(pick) = v.grid.ref_pick.as_mut() {
+                        pick.end = to;
+                    } else if to != v.grid.at {
                         v.grid.at = to;
                         v.grid.inline = false;
                         u.ctx().request_repaint();
@@ -1290,51 +1468,114 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                     v.grid.dragging = false
                 }
             }
-            for (i, &a) in areas.iter().enumerate() {
-                let active = i + 1 == areas.len();
-                let p = u
-                    .painter()
-                    .with_clip_rect(if a.lo.0 == 0 { cells } else { scrolling });
-                let mut rr = cell(a.lo).union(cell(a.hi));
-                if frozen && a.lo.0 == 0 {
-                    rr.min.y = cells.top();
-                }
-                let color = a.color();
-                p.rect_stroke(
-                    rr,
-                    0,
-                    Stroke::new(if active { 2.4_f32 } else { 2. }, color),
-                    StrokeKind::Inside,
-                );
-                if active {
-                    p.rect_filled(Rect::from_center_size(rr.max, Delta::splat(6.)), 0, color);
+            let mut preview = None;
+            if let Some(mut drag) = v.grid.relocation.take()
+                && can_drag
+                && selection.is_none()
+                && u.is_enabled()
+                && cells.is_positive()
+                && let Some(pos) = u.input(|i| i.pointer.interact_pos())
+                && !u.input(|i| i.key_pressed(Key::Escape))
+            {
+                let held = u.input(|i| i.pointer.primary_down());
+                let cursor = panes.drag_point(u, grid, pos, &mut v.grid.drag_time);
+                let intent = drag.update(u, cursor, coordinate);
+                if held {
+                    v.grid.relocation = Some(drag);
+                    u.ctx().set_cursor_icon(Cursor::Grabbing);
+                    preview = intent.map(|item| (item, cursor));
+                } else if u.input(|i| i.pointer.any_released()) && cells.contains(pos) {
+                    drop_intent = intent;
                 }
             }
-            graphics::Canvas {
-                start,
-                xs: &xs,
-                axis: &axis,
-                scale: z / 0.75,
-                clip: scrolling,
+            for part in 0..4 {
+                let clip = panes.clip(part);
+                if !clip.is_positive() {
+                    continue;
+                }
+                let p = u.painter().with_clip_rect(clip);
+                if let Some((intent, _)) = preview {
+                    let a = intent.to;
+                    let hi = (a.hi.0.min(row_count - 1), a.hi.1.min(col_count - 1));
+                    intent.outline(&p, area_rect(part, a.lo, hi));
+                }
+                if let Some(gesture) = filling {
+                    let a = gesture.range();
+                    let rr = cell(part, a.lo).union(cell(part, a.hi));
+                    p.rect_filled(rr, 0, GREEN.fade(0.06));
+                    p.rect_stroke(rr, 0, Stroke::new(1.5, GREEN), StrokeKind::Inside);
+                }
+                if let Some(pick) = v.grid.ref_pick.as_ref()
+                    && let Some(a) = pick.start
+                {
+                    let rr = cell(part, a).union(cell(part, pick.end));
+                    p.rect_filled(rr, 0, rgb(0x1764d9).fade(0.09));
+                    p.rect_stroke(rr, 0, Stroke::new(2., rgb(0x1764d9)), StrokeKind::Inside);
+                }
+                for (i, &a) in areas.iter().enumerate() {
+                    let active = i + 1 == areas.len();
+                    let rr = cell(part, a.lo).union(cell(part, a.hi));
+                    let color = a.color();
+                    p.rect_stroke(
+                        rr,
+                        0,
+                        Stroke::new(if active { 2.4_f32 } else { 2. }, color),
+                        StrokeKind::Inside,
+                    );
+                    if active {
+                        p.rect_filled(Rect::from_center_size(rr.max, Delta::splat(6.)), 0, color);
+                    }
+                }
+                graphics::Canvas {
+                    start: panes.origin(part),
+                    xs: &xs,
+                    axis: &axis,
+                    scale: z / 0.75,
+                    clip,
+                }
+                .draw(u, v, drawings, part);
             }
-            .draw(u, v, drawings);
+            if let Some((intent, pos)) = preview {
+                intent.hint(u, cells, pos);
+            }
             let header = u.painter().with_clip_rect(grid);
-            for c in left..right {
+            for c in (left..right).chain(0..pin_cols) {
+                if sh.column_hidden(c) {
+                    continue;
+                }
+                let part = panes.part((0, c));
+                let mut strip = panes.clip(part);
+                strip.min.y = grid.top();
+                strip.max.y = cells.top();
+                let header = header.with_clip_rect(strip);
                 let r = Rect::from_min_size(
-                    pos2(start.x + xs[c], grid.top()),
+                    pos2(panes.origin(part).x + xs[c], grid.top()),
                     vec2(xs[c + 1] - xs[c], heads.y),
                 );
-                let mut hitbox = r.shrink2(vec2(4.5, 0.)).intersect(grid);
-                hitbox.min.x = hitbox.left().max(cells.left());
+                let hitbox = r.shrink2(vec2(4.5, 0.)).intersect(strip);
                 if hitbox.is_positive() {
                     let resp = u
-                        .interact(hitbox, u.id().with(("col-menu", c)), Interaction::click())
+                        .interact(
+                            hitbox,
+                            u.id().with(("col-menu", c)),
+                            Interaction::click_and_drag(),
+                        )
                         .on_hover_cursor(Cursor::PointingHand);
                     menu.show(&resp, (0, c), context::Target::Column, sh, real((0, c)));
                 }
                 selection::paint_header(&header, r, column(c), &areas, c, false);
-                if (!sh.complete() || !sh.readonly()) && r.right() > grid.left() + heads.x + 2. {
-                    let handle = Rect::from_center_size(r.right_center(), vec2(9., heads.y));
+                if v.grid
+                    .filter
+                    .header(u, &header, r, strip, c, areas.len() > 1)
+                {
+                    filter_col = Some(c);
+                }
+                if (!sh.complete() || !sh.readonly()) && r.right() > strip.left() + 2. {
+                    let handle = Rect::from_center_size(r.right_center(), vec2(9., heads.y))
+                        .intersect(strip.expand(3.));
+                    if !handle.is_positive() {
+                        continue;
+                    }
                     let resp = u
                         .interact(
                             handle,
@@ -1345,33 +1586,69 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                     if resp.hovered() || resp.dragged() {
                         line(&header, r.right_top(), r.max, GREEN);
                     }
-                    if resp.double_clicked() {
-                        let width = fitted_width(&header, sh, &mut calc, used, c);
-                        resize = Some((c, width));
-                    } else if resp.dragged()
-                        && let Some(pos) = resp.interact_pointer_pos()
-                    {
-                        resize = Some((c, (pos.x - r.left()) / z));
-                    }
+                    sizing::Divider::Column(c).interact(&resp, r, v, &mut auto_fit);
                 }
             }
             for r in visible {
-                let mut bounds = grid;
-                bounds.min.y = if r == 0 { cells.top() } else { scrolling.top() };
+                let mut bounds = panes.clip(panes.part((r, 0)));
+                bounds.min.x = grid.left();
+                bounds.max.x = cells.left();
                 let header = header.with_clip_rect(bounds);
                 let rect =
                     Rect::from_min_size(pos2(grid.left(), row_y(r)), vec2(heads.x, axis.height(r)));
-                let hitbox = rect.intersect(bounds);
+                let can_resize = !v.grid.projected() && (!sh.complete() || !sh.readonly());
+                let grip = (rect.height() * 0.24).min(4.5);
+                let hitbox = if can_resize {
+                    rect.shrink2(vec2(0., grip)).intersect(bounds)
+                } else {
+                    rect.intersect(bounds)
+                };
                 if hitbox.is_positive() {
                     let resp = u
-                        .interact(hitbox, u.id().with(("row-menu", r)), Interaction::click())
+                        .interact(
+                            hitbox,
+                            u.id().with(("row-menu", r)),
+                            Interaction::click_and_drag(),
+                        )
                         .on_hover_cursor(Cursor::PointingHand);
                     menu.show(&resp, (r, 0), context::Target::Row, sh, real((r, 0)));
                 }
                 selection::paint_header(&header, rect, real((r, 0)).0 + 1, &areas, r, true);
+                if can_resize && rect.bottom() > bounds.top() + 1. {
+                    let handle =
+                        Rect::from_center_size(rect.center_bottom(), vec2(heads.x, grip * 2.))
+                            .intersect(bounds.expand(2.));
+                    if !handle.is_positive() {
+                        continue;
+                    }
+                    let response = u
+                        .interact(
+                            handle,
+                            u.id().with(("resize-row", r)),
+                            Interaction::click_and_drag(),
+                        )
+                        .on_hover_cursor(Cursor::ResizeVertical);
+                    if response.hovered() || response.dragged() {
+                        line(&header, rect.left_bottom(), rect.right_bottom(), GREEN);
+                    }
+                    sizing::Divider::Row(r).interact(&response, rect, v, &mut auto_fit);
+                }
             }
-            frame(&header, Rect::from_min_size(grid.min, heads), 0, PALE, LINE)
+            frame(&header, Rect::from_min_size(grid.min, heads), 0, PALE, LINE);
+            panes.separators(&header, grid);
+            if cells.is_positive() {
+                menu.drag_header(u, v, grid, &panes, coordinate);
+            }
+            if selection.is_none() {
+                validation_pick = validation::arrow(u, v, sh, selected, visible_area);
+            }
         });
+    if v.grid.original.is_none() {
+        validation::finish(v, sh);
+    }
+    if let Some(choice) = validation_pick {
+        choice.apply(v, sh);
+    }
     if !adjustments.is_empty() {
         for (r, delta) in adjustments {
             measured.add(r, delta);
@@ -1380,9 +1657,35 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
         ui.ctx().request_repaint();
     }
     v.grid.measured = measured;
-    if let Some((col, width)) = resize {
-        resize_column(v, sh, col, width);
-        ui.ctx().request_repaint()
+    functions::range::release(ui, v, sh);
+    if brush_gesture
+        && v.grid.brush.is_some()
+        && !v.grid.dragging
+        && ui.input(|i| i.pointer.any_released())
+    {
+        formatting::paint(v, sh);
+    }
+    if let Some(gesture) = filling {
+        gesture.stop(v, sh);
+    }
+    if let Some(divider) = auto_fit {
+        divider.fit(ui, v, sh, before, after, used);
+    }
+    sizing::drag(ui, grid, v, sh);
+    if let Some(col) = filter_col {
+        filter::edit_header(v, col, ui.ctx());
+    }
+    if let Some(intent) = drop_intent {
+        let sheets = before
+            .iter()
+            .chain(std::iter::once(&*sh))
+            .chain(after.iter())
+            .cloned()
+            .collect();
+        if let Err(error) = prepare::drag_cells(v, sheets, intent) {
+            v.message(error.to_string());
+        }
+        ui.ctx().request_repaint();
     }
     if let Some(ok) = menu.select(&mut v.grid) {
         if !ok {
@@ -1404,6 +1707,10 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
     }
     let (lo, hi) = v.grid.region();
     let mut calc = Calc::grid(sh, before, after, &computed);
+    let multiple = v.grid.multiple();
+    if !multiple && lo == hi || missing || v.grid.viewport.edge.is_some() {
+        v.grid.statistics = Default::default();
+    }
     let summary = if missing || v.grid.viewport.edge.is_some() {
         let n = sh.indexed_through();
         let note = format!("按需读取中 · 已索引至第 {n} 行");
@@ -1418,14 +1725,23 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
             );
         }
         note
+    } else if multiple || lo != hi {
+        let selected = v.grid.areas();
+        v.grid
+            .statistics
+            .update(ui.ctx(), selected, rows.clone(), sh, &mut calc)
     } else if !sh.ready(v.grid.physical(v.grid.at).0) {
         "正在读取选中单元格…".into()
-    } else if v.grid.multiple() {
-        format!("{} 个选区", areas.len())
-    } else if lo == hi {
+    } else {
         let lo = real(lo);
         if sh.locked(lo) {
             "此单元格只读".into()
+        } else if let Some(rule) = sh.validation(lo) {
+            if rule.prompt.is_empty() {
+                rule.kind.description()
+            } else {
+                truncate(&rule.prompt, 48)
+            }
         } else if sh.is_formula(lo)
             && let Err(e @ (CalcError::Pending | CalcError::Unsupported | CalcError::Limit)) =
                 calc.value(lo)
@@ -1435,7 +1751,7 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                 CalcError::Limit => "公式超过计算上限",
                 _ => "未支持的公式",
             };
-            if sh.cached(lo).is_some_and(|s| !s.is_empty()) {
+            if calc.fallback(lo).is_some() {
                 format!("{reason}，显示文件中的缓存值")
             } else {
                 format!("{reason}，原式保留")
@@ -1443,42 +1759,24 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
         } else {
             "双击或直接输入以编辑".into()
         }
-    } else if region_size(lo, hi) <= 10000
-        && (!sh.paged() || (lo.0..=hi.0).all(|r| sh.ready(real((r, 0)).0)))
-    {
-        let mut n = 0;
-        let mut sum = 0.;
-        let mut pending = false;
-        for r in lo.0..=hi.0 {
-            for c in lo.1..=hi.1 {
-                if !sh.is_literal(real((r, c))) {
-                    match calc.number(real((r, c))) {
-                        Ok(x) => {
-                            sum += x;
-                            n += 1
-                        }
-                        Err(CalcError::Pending | CalcError::Unsupported | CalcError::Limit) => {
-                            pending = true
-                        }
-                        _ => (),
-                    }
-                }
-            }
-        }
-        if pending {
-            format!(
-                "选中 {} 格      有公式未重算，暂不合计",
-                region_size(lo, hi)
-            )
+    };
+    let cut = clipboard::source(ui.ctx(), sh, v);
+    let summary = if v.grid.brush.is_some() {
+        "格式刷  ·  点按或拖选目标区域，Esc 取消".to_owned()
+    } else if let Some(gesture) = filling {
+        gesture.status(rows.as_deref().map(Vec::as_slice))
+    } else if let Some((from, to)) = cut {
+        let a = address(real(from));
+        let origin = if from == to {
+            a
         } else {
-            format!(
-                "选中 {} 格      数值 {n}      合计 {}",
-                region_size(lo, hi),
-                decimal(sum)
-            )
-        }
+            format!("{a}:{}", address(real(to)))
+        };
+        format!("待移动 {origin} · 选择目标后粘贴，Esc 取消")
+    } else if sh.has_hidden_rows() || sh.has_hidden_columns() {
+        format!("含隐藏行列  ·  {summary}")
     } else {
-        format!("选中 {} 格", region_size(lo, hi))
+        summary
     };
     let summary = if let Some(h) = &v.grid.highlights {
         format!("{}      {summary}", h.summary())
@@ -1495,7 +1793,7 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
     }
     menu.apply(ui, b, v);
     if let Some(result) = filtered {
-        if lo == hi {
+        if lo == hi && !multiple && cut.is_none() {
             result
         } else {
             format!("{result}      {summary}")

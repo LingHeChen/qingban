@@ -95,43 +95,21 @@ fn catalog(
             inv.add(Category::Properties, name, Entry::new(value));
         }
     }
-    let mut stack = vec![];
-    if let Some(tree) = dict(doc, root, b"Outlines")
-        && let Ok(first) = tree.get(b"First")
-    {
-        stack.push((first, 1));
+    let outline =
+        crate::pdf_edit::navigation::collect(doc, order, stop, MAX_ITEMS.saturating_sub(inv.n))?;
+    if outline.partial {
+        inv.partial("部分 PDF 书签未能读取");
     }
-    let mut seen = HashSet::new();
-    while let Some((item, level)) = stack.pop() {
-        visual::check(stop)?;
-        if level > 64 || inv.n > MAX_ITEMS {
-            inv.partial("书签层级过深或条目过多");
-            break;
-        }
-        let Ok((id, obj)) = doc.dereference(item) else {
-            continue;
-        };
-        if id.is_some_and(|k| !seen.insert(k)) {
-            continue;
-        }
-        let Ok(d) = obj.as_dict() else { continue };
-        let title = get(doc, d, b"Title");
-        let (page, target) = destination(doc, d, order);
-        let key = fingerprint(title.trim());
-        let mut entry = Entry::new(format!("{level} 级 · {title}"))
+    for mark in outline.bookmarks {
+        let key = fingerprint(mark.title.trim());
+        let mut entry = Entry::new(format!("{} 级 · {}", mark.level, mark.title))
             .key(key)
-            .value((level as u8, key));
-        if page.is_none() && !target.is_empty() {
-            entry = entry.value((level, key, &target));
+            .value((mark.level, key));
+        if mark.page.is_none() && !mark.unresolved.is_empty() {
+            entry = entry.value((mark.level, key, &mark.unresolved));
         }
-        entry.page = page;
+        entry.page = mark.page;
         inv.add(Category::Outline, "大纲", entry);
-        if let Ok(next) = d.get(b"Next") {
-            stack.push((next, level));
-        }
-        if let Ok(child) = d.get(b"First") {
-            stack.push((child, level + 1));
-        }
     }
     if let Some(props) = dict(doc, root, b"OCProperties")
         && let Some(Object::Array(groups)) = val(doc, props, b"OCGs")

@@ -4,6 +4,7 @@ use super::*;
 #[derive(Debug)]
 pub(super) enum Expr {
     Constant(Scalar),
+    Error(CalcError),
     Reference(Reference),
     Unary(char, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
@@ -152,6 +153,15 @@ impl<'a> Parser<'a> {
         if self.rest().starts_with('"') {
             return Ok(Expr::Constant(Scalar::Text(self.quoted('"')?)));
         }
+        if self.rest().starts_with('#') {
+            for err in [Divide, Empty, Num, Ref, Value] {
+                if let Some(rest) = self.src.strip_prefix(err.label()) {
+                    self.src = rest;
+                    return Ok(Expr::Error(err));
+                }
+            }
+            return Err(Unsupported);
+        }
         if self
             .rest()
             .starts_with(|c: char| c.is_ascii_digit() || c == '.')
@@ -185,6 +195,7 @@ impl<'a> Parser<'a> {
             if self.take('(') {
                 let name = token.to_ascii_uppercase();
                 let name = name.strip_prefix("_XLFN.").unwrap_or(&name);
+                let name = name.strip_prefix("_XLWS.").unwrap_or(name);
                 let mut args = Vec::new();
                 if !self.take(')') {
                     loop {

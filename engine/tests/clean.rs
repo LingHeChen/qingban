@@ -1,6 +1,6 @@
 use qingban_engine::{
     Body, Kind,
-    clean::{Delimiter, Operation, Request, Split},
+    clean::{Delimiter, Fill, Operation, Request, Split},
     office::{
         Package,
         formula::Calc,
@@ -25,6 +25,7 @@ fn request(operation: Operation) -> Request {
         to: (99, 0),
         visible: None,
         through_end: true,
+        include_hidden: false,
         header: true,
         trim: false,
         ignore_case: false,
@@ -107,6 +108,14 @@ fn deleting_the_owner_or_splitting_into_an_array_or_shared_result_is_blocked() {
         row4.header = false;
         let error = row4.prepare(book.clone(), &off()).err().unwrap();
         assert!(format!("{error:#}").contains("B3:B4"));
+        let mut fill = request(Operation::Fill(Fill::Fixed {
+            value: "0".into(),
+            as_text: false,
+        }));
+        fill.from = (2, 1);
+        fill.to.1 = 1;
+        let error = fill.prepare(book.clone(), &off()).err().unwrap();
+        assert!(format!("{error:#}").contains("B3:B4"));
         row4.operation = Operation::Split(Split {
             append: true,
             ..Default::default()
@@ -133,6 +142,65 @@ fn indirect_references_are_rejected_but_quoted_words_and_deleted_normal_formulas
     );
     let out = dedup().prepare(b, &off()).unwrap().output.unwrap();
     assert_eq!(reload(&out).sheets[0].input((2, 0)), "002，乙");
+}
+
+#[test]
+fn fill_only_real_blanks_with_values_and_preserve_types_after_reopen() {
+    let mut b = xlsx();
+    let s = &mut b.sheets[0];
+    for (at, v) in [
+        ((0, 0), "编号"),
+        ((0, 1), "金额"),
+        ((0, 2), "来源"),
+        ((1, 1), "=2*3"),
+        ((1, 2), "乙"),
+        ((2, 0), "'0012"),
+        ((2, 2), "丁"),
+        ((3, 2), "己"),
+        ((4, 1), "=\"\""),
+        ((5, 2), "辛"),
+    ] {
+        assert!(s.set(at, v.into()));
+    }
+    s.set_rows_hidden(2..3, true).unwrap();
+    let mut r = request(Operation::Fill(Fill::Above));
+    r.to.1 = 1;
+    let p = r.prepare(b.clone(), &off()).unwrap();
+    assert_eq!(p.skipped_hidden, 1);
+    assert_eq!(p.affected, 1);
+    assert_eq!(p.examples[0].at, (3, 1));
+    assert_eq!(p.examples[0].matches, Some((1, 1)));
+    let out = reload(&p.output.unwrap());
+    let s = &out.sheets[0];
+    assert!(s.is_formula((1, 1)) && s.is_formula((4, 1)));
+    assert_eq!(s.input((3, 1)), "6");
+    assert!(!s.is_literal((3, 1)));
+    assert_eq!(s.input((2, 1)), "");
+    assert_eq!(s.input((5, 1)), "");
+    assert!(b.sheets[0].input((3, 1)).is_empty());
+    r.include_hidden = true;
+    let p = r.prepare(b.clone(), &off()).unwrap();
+    assert!(p.needs_confirmation());
+    let out = reload(&p.output.unwrap());
+    assert_eq!(out.sheets[0].literal_text((3, 0)), "0012");
+    assert!(out.sheets[0].is_literal((3, 0)));
+    r.operation = Operation::Fill(Fill::Fixed {
+        value: "=1+1".into(),
+        as_text: false,
+    });
+    let out = reload(&r.prepare(b, &off()).unwrap().output.unwrap());
+    assert!(!out.sheets[0].is_formula((1, 0)));
+    assert_eq!(out.sheets[0].literal_text((1, 0)), "=1+1");
+
+    let mut req = request(Operation::Fill(Fill::Below));
+    req.visible = Some(Arc::new(vec![0, 3, 1]));
+    let b = csv("编号,序号\n001,1\n002,2\n,3\n,4\n");
+    let p = req.prepare(b, &off()).unwrap();
+    assert_eq!(p.affected, 1);
+    assert_eq!(
+        p.output.unwrap().bytes().unwrap(),
+        "编号,序号\n001,1\n002,2\n001,3\n,4\n".as_bytes()
+    );
 }
 
 #[test]

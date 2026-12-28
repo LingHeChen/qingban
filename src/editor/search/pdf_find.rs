@@ -2,7 +2,9 @@
 //! PDF handles stay on the thread where they were created.
 use super::*;
 use native::Pdf;
-use qingban::pdf_edit::{ReplaceScope, SearchResults};
+use qingban::pdf_edit::{EditPage, LayoutIssue, ReplaceScope, SearchResults};
+
+mod review;
 
 struct Job {
     cancel: Arc<AtomicBool>,
@@ -38,6 +40,7 @@ pub(super) struct State {
     job: Option<Job>,
     resume: Option<usize>,
     error: Option<String>,
+    review: Option<review::Review>,
 }
 
 impl State {
@@ -52,6 +55,7 @@ impl State {
         self.reveal = false;
         self.error = None;
         self.resume = None;
+        self.review = None;
         active
     }
 
@@ -126,6 +130,7 @@ fn choice(ui: &mut Pane, text: &str, width: f32, on: bool, enabled: bool, hint: 
 }
 
 fn select(doc: &mut Pdf, v: &mut View) {
+    v.pdf.replacement_issue = None;
     let Some(hit) = v.find.pdf.results.hits.get(v.find.cursor) else {
         return;
     };
@@ -149,7 +154,7 @@ fn select(doc: &mut Pdf, v: &mut View) {
     v.find.pdf.reveal = true;
 }
 
-fn replace(doc: &mut Pdf, v: &mut View, scope: ReplaceScope, ctx: &CanvasContext) {
+fn replace(doc: &mut Pdf, v: &mut View, scope: ReplaceScope<'_>, ctx: &CanvasContext) {
     if v.pdf.has_pending() {
         match pdf::commit_pending(doc, v) {
             Ok(()) => {
@@ -198,7 +203,37 @@ fn replace(doc: &mut Pdf, v: &mut View, scope: ReplaceScope, ctx: &CanvasContext
             }
             v.message(msg);
         }
-        Err(e) => v.message(format!("未替换，{e:#}")),
+        Err(e) => {
+            // Nothing was committed. Keep the query and input intact so
+            // the user can shorten the replacement and retry in place.
+            if let Some(&EditPage(page)) = e.downcast_ref::<EditPage>() {
+                let issue = e.downcast_ref::<LayoutIssue>().copied();
+                let hits = &find.pdf.results.hits;
+                let target = hits
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, h)| h.page == page && h.editable() && scope.contains(*i, page))
+                    .min_by_key(|(i, h)| {
+                        use qingban::pdf_edit::Id;
+                        let exact = issue.is_some_and(|fault| match (h.object(), fault.source) {
+                            (Some(Id::Paragraph { first, last }), Id::Original(n)) => {
+                                (first..=last).contains(&n)
+                            }
+                            (id, source) => id == Some(source),
+                        });
+                        (!exact, i.abs_diff(find.cursor))
+                    });
+                if let Some((i, _)) = target {
+                    find.cursor = i;
+                    select(doc, v);
+                    v.pdf.replacement_issue = issue;
+                    let id = Id::new("replace-input");
+                    set_selection(ctx, id, 0, v.find.replacement.chars().count());
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+            }
+            v.message(format!("未替换，{e:#}"));
+        }
     }
     ctx.request_repaint()
 }
@@ -206,11 +241,8 @@ fn replace(doc: &mut Pdf, v: &mut View, scope: ReplaceScope, ctx: &CanvasContext
 pub(super) fn show(ui: &mut Pane, doc: &mut Pdf, v: &mut View) {
     let f = &mut v.find;
     let width = ui.available_width();
-    let field_width = if f.replace {
-        ((width - 516.) * 0.5).clamp(98., 220.)
-    } else {
-        228.
-    };
+    let replace_width = ((width - 585.) * 0.5).clamp(74., 220.);
+    let field_width = if f.replace { replace_width } else { 228. };
     let field = TextField::singleline(&mut f.query)
         .id(Id::new("search-input"))
         .hint_text("查找 PDF 文字")
@@ -230,6 +262,9 @@ pub(super) fn show(ui: &mut Pane, doc: &mut Pdf, v: &mut View) {
         f.pdf.case = !f.pdf.case;
     }
     let changed = input.changed() || toggle;
+    if changed {
+        v.pdf.replacement_issue = None;
+    }
     if changed || f.stale {
         let resume = if changed || focus { None } else { f.pdf.resume };
         f.pdf.clear();
@@ -302,15 +337,17 @@ pub(super) fn show(ui: &mut Pane, doc: &mut Pdf, v: &mut View) {
     }
     let toggled = choice(ui, "替换", 50., f.replace, doc.editable(), "展开或收起替换");
     if toggled {
+        v.pdf.replacement_issue = None;
         f.replace = !f.replace;
         if !f.replace {
+            f.pdf.review = None;
             input.request_focus()
         }
         ui.ctx().request_repaint();
     }
     let mut action = None;
     if f.replace && doc.editable() {
-        let field_width = ((width - 516.) * 0.5).clamp(98., 220.);
+        let field_width = replace_width;
         let field = TextField::singleline(&mut f.replacement)
             .id(Id::new("replace-input"))
             .hint_text("替换为，留空删除")
@@ -319,6 +356,9 @@ pub(super) fn show(ui: &mut Pane, doc: &mut Pdf, v: &mut View) {
             .min_size(vec2(field_width, 28.))
             .show(ui);
         menus::text(&field, &f.replacement);
+        if field.response.changed() {
+            v.pdf.replacement_issue = None;
+        }
         if toggled {
             field.response.request_focus()
         }
@@ -344,12 +384,28 @@ pub(super) fn show(ui: &mut Pane, doc: &mut Pdf, v: &mut View) {
         ) {
             action = Some(ReplaceScope::Page(v.index));
         }
+        let bulk = !limited && f.pdf.results.editable_count(None) > 0;
+        if choice(
+            ui,
+            "选择替换",
+            70.,
+            false,
+            bulk,
+            "查看上下文，只替换勾选的匹配项",
+        ) {
+            f.pdf
+                .review
+                .get_or_insert_with(|| review::Review::new(&f.pdf.results))
+                .visible = true;
+            ui.memory_mut(|m| m.stop_text_input());
+            ui.ctx().request_repaint();
+        }
         if choice(
             ui,
             "全部替换",
             72.,
             false,
-            !limited && f.pdf.results.editable_count(None) > 0,
+            bulk,
             "替换全文可编辑匹配项，可一次撤销",
         ) {
             action = Some(ReplaceScope::All);
@@ -363,6 +419,27 @@ pub(super) fn show(ui: &mut Pane, doc: &mut Pdf, v: &mut View) {
     if close {
         f.open = false;
         f.pause();
+        return;
+    }
+    if let Some(r) = &mut f.pdf.review
+        && r.visible
+    {
+        let result = r.show(ui.ctx(), &f.pdf.results, v.index, &f.replacement);
+        if let Some(choice) = result {
+            r.visible = false;
+            match choice {
+                review::Action::Apply => {
+                    let mask = r.mask.clone();
+                    replace(doc, v, ReplaceScope::Checked(&mask), ui.ctx());
+                }
+                review::Action::Locate(index) => {
+                    f.cursor = index;
+                    select(doc, v);
+                }
+                review::Action::Cancel => f.pdf.review = None,
+            }
+            ui.ctx().request_repaint();
+        }
         return;
     }
     if count > 0

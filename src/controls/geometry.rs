@@ -38,6 +38,9 @@ impl Delta {
     pub fn max(self, b: Self) -> Self {
         vec2(self.x.max(b.x), self.y.max(b.y))
     }
+    pub fn min(self, b: Self) -> Self {
+        vec2(self.x.min(b.x), self.y.min(b.y))
+    }
 }
 impl Sub for Location {
     type Output = Delta;

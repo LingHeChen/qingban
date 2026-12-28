@@ -2,7 +2,7 @@
 //! A draft owns its source and reply channel. Invalidating that channel makes
 //! late completions harmless, even after undo, closing a tab or changing pages.
 use super::*;
-use qingban::pdf_edit::{PreviewPage, PreviewSource};
+use qingban::pdf_edit::{EditPage, LayoutIssue, PreviewPage, PreviewSource, TextMetrics};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, TryRecvError},
@@ -31,12 +31,14 @@ impl Drop for Slot {
 
 struct Candidate {
     rect: [f32; 4],
+    metrics: TextMetrics,
     image: PictureHandle,
 }
 impl From<PreviewPage> for Candidate {
     fn from(page: PreviewPage) -> Self {
         Self {
             rect: page.rect,
+            metrics: page.metrics,
             image: PictureHandle::from_rgba(page.size, page.rgba),
         }
     }
@@ -47,7 +49,7 @@ enum Stage {
     #[default]
     Idle,
     Waiting(Instant),
-    Rendering(Receiver<Result<Candidate, String>>),
+    Rendering(Receiver<Result<Candidate>>),
     Ready,
     Failed(String),
 }
@@ -58,11 +60,13 @@ pub(super) struct Preview {
     stage: Stage,
     width: usize,
     candidate: Option<Candidate>,
+    pub(super) issue: Option<LayoutIssue>,
 }
 
 impl Preview {
     pub(super) fn invalidate(&mut self, keep_last: bool) {
         self.stage = Stage::Idle;
+        self.issue = None;
         if !keep_last {
             self.candidate = None;
         }
@@ -72,6 +76,12 @@ impl Preview {
     }
     pub(super) fn ready(&self) -> bool {
         matches!(self.stage, Stage::Ready)
+    }
+    pub(super) fn metrics(&self) -> Option<&TextMetrics> {
+        self.candidate
+            .as_ref()
+            .filter(|_| self.ready())
+            .map(|c| &c.metrics)
     }
     pub(super) fn error(&self) -> Option<&str> {
         match &self.stage {
@@ -96,10 +106,7 @@ impl Preview {
             .name("pdf-preview".into())
             .spawn(move || {
                 let _slot = slot;
-                let result = source
-                    .render(after, width)
-                    .map(Candidate::from)
-                    .map_err(|e| format!("{e:#}"));
+                let result = source.render(after, width).map(Candidate::from);
                 let _ = tx.send(result);
             })
             .map_err(|_| "无法启动预览任务".to_owned())?;
@@ -107,6 +114,7 @@ impl Preview {
     }
     fn poll(&mut self, ctx: &CanvasContext, d: &Pdf, index: usize, item: &Item, width: usize) {
         if matches!(self.stage, Stage::Idle) || width != self.width {
+            self.issue = None;
             self.width = width;
             self.stage = if matches!(&item.content, Content::Text(t) if t.trim().is_empty()) {
                 Stage::Failed("要移除整段文字，请点击删除".into())
@@ -124,7 +132,22 @@ impl Preview {
                     self.stage = Stage::Ready;
                     ctx.request_repaint();
                 }
-                Ok(Err(e)) => self.stage = Stage::Failed(e),
+                Ok(Err(e)) => {
+                    self.issue = e.downcast_ref::<LayoutIssue>().copied();
+                    // The preview transaction has a single isolated page.
+                    // Reporting its local page number would misidentify
+                    // the selected page in a multipage document.
+                    let message = if e.downcast_ref::<EditPage>().is_some() {
+                        e.chain()
+                            .skip(1)
+                            .map(|cause| cause.to_string())
+                            .collect::<Vec<_>>()
+                            .join("，")
+                    } else {
+                        format!("{e:#}")
+                    };
+                    self.stage = Stage::Failed(message);
+                }
                 Err(TryRecvError::Disconnected) => {
                     self.stage = Stage::Failed("预览任务中断".into())
                 }

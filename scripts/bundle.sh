@@ -54,8 +54,7 @@ if otool -L "$exe" | grep -q '@rpath/libavcodec'; then
   mkdir -p "$frameworks" "$res/FFmpeg"
   cp "$source_dir"/{COPYING.LGPLv2.1,LICENSE.md} "$res/FFmpeg/"
   cp "$QB_FFMPEG_BUILDER" "$res/FFmpeg/build_ffmpeg_minimal.sh"
-  # Keep the matching source next to the archive. It is included in the
-  # complete distribution, but need not live in every installed app.
+  # Publish the matching source alongside the DMG and include it in the full ZIP.
   source_file=FFmpeg-source.tar.xz
   if [[ -n ${QB_FFMPEG_ARCHIVE:-} ]]; then
     cp "$QB_FFMPEG_ARCHIVE" "$stage/$source_file"
@@ -74,12 +73,7 @@ with tarfile.open(archive, "r:xz") as tar:
 PY
   (cd "$stage" && shasum -a 256 "$source_file" > "$source_file.sha256")
   cp "$stage/$source_file.sha256" "$res/FFmpeg/"
-  cat > "$res/FFmpeg/README.txt" <<'EOF'
-轻办的媒体播放使用动态链接的 FFmpeg。配套源码为随发布提供的 FFmpeg-source.tar.xz。
-DMG 中的「许可与源码」文件夹或完整 ZIP 中附有源码和校验文件。此目录保留许可证、源码校验值和构建脚本。
-解压源码后，可在 Apple Silicon 上以源码目录和新的输出目录为参数运行 build_ffmpeg_minimal.sh。
-应用从 Contents/Frameworks 加载动态库。替换兼容动态库后，请重新签名本地应用副本。
-EOF
+  python3 -B scripts/release/package.py media-notice > "$res/FFmpeg/README.txt"
   # Preserve versioned install names and symlinks. Sign only the bundle copies.
   for name in avcodec avformat avutil swresample swscale; do
     cp -P "$lib_dir/lib$name".*.dylib "$lib_dir/lib$name.dylib" "$frameworks/"

@@ -20,9 +20,47 @@ pub struct PreviewSource {
 pub struct PreviewPage {
     /// Actual post-transaction selection in rotated, visible page points.
     pub rect: [f32; 4],
+    pub metrics: TextMetrics,
     /// Width and height of the rendered page, in pixels.
     pub size: [usize; 2],
     pub rgba: Vec<u8>,
+}
+
+/// Width is the longest measured line, not the width of its enclosing box.
+/// For a retained original line the source PDF defines the advance.
+#[derive(Debug, Clone)]
+pub struct TextMetrics {
+    pub original: bool,
+    pub lines: usize,
+    pub width: f32,
+    pub height: f32,
+    pub width_per_mille: u16,
+    pub fonts: Vec<String>,
+}
+
+impl Item {
+    /// Measure an editable text box using the same glyphs and breaks that
+    /// will be embedded in the PDF. Never estimate original glyph advances
+    /// with the UI font.
+    pub fn text_metrics(&self) -> Result<TextMetrics> {
+        let Content::Text(text) = &self.content else {
+            anyhow::bail!("仅支持文字排版")
+        };
+        match self.id {
+            Id::Original(_) => Ok(TextMetrics {
+                original: true,
+                lines: 1,
+                width: self.rect[2],
+                height: self.rect[3],
+                width_per_mille: self.style.width_per_mille,
+                fonts: Vec::new(),
+            }),
+            Id::New | Id::Added(_) => {
+                super::objects::text_metrics(text, self.size, self.rect[2], self.style)
+            }
+            _ => anyhow::bail!("请选择已排版的文字"),
+        }
+    }
 }
 
 impl Pdf {
@@ -68,14 +106,23 @@ impl PreviewSource {
         let id = local
             .apply_item(0, Some(after.id), Some(after))?
             .context("预览文字为空")?;
-        let rect = local
+        let item = local
             .items(0)?
             .iter()
             .find(|item| item.id == id)
-            .context("无法定位替换后的文字")?
-            .rect;
+            .context("无法定位替换后的文字")?;
+        let rect = item.rect;
+        let mut metrics = item.text_metrics()?;
+        if let Some(name) = local.source_font(0, id) {
+            metrics.fonts.push(name.to_owned());
+        }
         let (size, rgba) = local.pages[0].render(width)?;
-        Ok(PreviewPage { rect, size, rgba })
+        Ok(PreviewPage {
+            rect,
+            metrics,
+            size,
+            rgba,
+        })
     }
 }
 
@@ -97,6 +144,9 @@ mod tests {
         let actual = saved.items(index)?.iter().find(|it| it.id == id).unwrap();
         let (size, pixels) = saved.pages[index].render(490)?;
         assert_eq!(page.rect, actual.rect);
+        assert_eq!(page.metrics.original, matches!(id, Id::Original(_)));
+        assert!(page.metrics.lines >= 1 && page.metrics.width <= page.rect[2] + 0.05);
+        assert!(!page.metrics.fonts.is_empty());
         assert_eq!(page.size, size);
         assert!(page.rgba == pixels, "preview differs from the applied edit");
         Ok((saved, id))

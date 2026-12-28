@@ -19,6 +19,7 @@ struct PageKey {
     page: usize,
     ordinal: usize,
     turns: i32,
+    copyable: bool,
     notes: Vec<crate::native::Note>,
 }
 struct Input {
@@ -29,6 +30,76 @@ struct Input {
 pub struct SearchSource {
     sources: Vec<Input>,
     editable: bool,
+}
+
+impl SearchSource {
+    /// Reuse one bounded snapshot for the entire review pane. Parse each
+    /// underlying PDF just once even when the user has reordered pages.
+    pub fn reviews(self, stop: &AtomicBool) -> Result<ReviewList> {
+        let mut list = ReviewList::default();
+        for source in self.sources {
+            ensure!(!stop.load(Ordering::Relaxed), "已取消");
+            let doc = Document::load_mem_with_options(
+                &source.bytes,
+                lopdf::LoadOptions::with_max_decompressed_size(64 * 1024 * 1024),
+            )
+            .context("无法读取 PDF 批注")?;
+            ensure!(
+                !doc.is_encrypted() && doc.encryption_state.is_none(),
+                "加密 PDF 暂不支持批注列表"
+            );
+            let ids = doc.page_iter().take(50_001).collect::<Vec<_>>();
+            let scan = review::Reader::new(&doc, self.editable);
+            for key in source.pages {
+                ensure!(!stop.load(Ordering::Relaxed), "已取消");
+                let Some(&id) = ids.get(key.ordinal).filter(|_| key.copyable) else {
+                    list.partial = true;
+                    continue;
+                };
+                scan.page(&mut list, key.page, id, key.turns, key.notes);
+                if list.full() {
+                    break;
+                }
+            }
+            if list.full() {
+                break;
+            }
+        }
+        list.entries.sort_by_key(|it| it.page);
+        Ok(list)
+    }
+
+    /// Share the bounded, thread-safe source snapshot used by PDF search.
+    pub fn outline(self, stop: &AtomicBool) -> Result<Outline> {
+        let mut result = Outline::default();
+        for source in self.sources {
+            ensure!(!stop.load(Ordering::Relaxed), "已取消");
+            let doc = Document::load_mem_with_options(
+                &source.bytes,
+                lopdf::LoadOptions::with_max_decompressed_size(64 * 1024 * 1024),
+            )
+            .context("无法读取 PDF 书签")?;
+            ensure!(
+                !doc.is_encrypted() && doc.encryption_state.is_none(),
+                "加密 PDF 暂不支持书签导航"
+            );
+            let ids = doc.page_iter().take(50_001).collect::<Vec<_>>();
+            let mut order = HashMap::new();
+            for key in &source.pages {
+                if let Some(&id) = ids.get(key.ordinal) {
+                    order.entry(id).or_insert(key.page);
+                }
+            }
+            let remaining = navigation::LIMIT - result.bookmarks.len();
+            let outline = navigation::collect(&doc, &order, stop, remaining)?;
+            result.partial |= outline.partial;
+            result.bookmarks.extend(outline.bookmarks);
+            if result.bookmarks.len() == navigation::LIMIT {
+                break;
+            }
+        }
+        Ok(result)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +120,19 @@ impl SearchHit {
     pub fn start(&self) -> usize {
         self.range.start
     }
+
+    /// The three slices share the original text object. In particular the
+    /// highlighted text is the actual PDF spelling, not the folded query.
+    pub fn context(&self) -> Option<(&str, &str, &str)> {
+        let Content::Text(text) = &self.item.as_ref()?.content else {
+            return None;
+        };
+        Some((
+            text.get(..self.range.start)?,
+            text.get(self.range.clone())?,
+            text.get(self.range.end..)?,
+        ))
+    }
 }
 
 #[derive(Default, Debug)]
@@ -58,10 +142,22 @@ pub struct SearchResults {
 }
 
 #[derive(Copy, Clone, Debug)]
-pub enum ReplaceScope {
+pub enum ReplaceScope<'a> {
     One(usize),
     Page(usize),
     All,
+    Checked(&'a [bool]),
+}
+
+impl ReplaceScope<'_> {
+    pub fn contains(self, index: usize, page: usize) -> bool {
+        match self {
+            Self::One(i) => i == index,
+            Self::Page(p) => p == page,
+            Self::All => true,
+            Self::Checked(selected) => selected.get(index) == Some(&true),
+        }
+    }
 }
 
 #[derive(Default, Debug)]
@@ -431,6 +527,7 @@ impl Pdf {
                 page,
                 ordinal: p.ordinal(),
                 turns: p.turns,
+                copyable: p.copyable(),
                 notes: p.notes.clone(),
             });
         }
@@ -452,7 +549,7 @@ impl Pdf {
     pub fn replace_text(
         &mut self,
         results: &SearchResults,
-        scope: ReplaceScope,
+        scope: ReplaceScope<'_>,
         replacement: &str,
     ) -> Result<ReplaceReport> {
         ensure!(self.editable(), "此 PDF 限制编辑");
@@ -470,16 +567,22 @@ impl Pdf {
                 "当前结果是只读内容，无法直接替换"
             );
         }
+        if let ReplaceScope::Checked(mask) = scope {
+            ensure!(mask.len() == results.hits.len(), "结果已变化，请重新选择");
+            ensure!(mask.contains(&true), "请选择要替换的内容");
+            ensure!(
+                mask.iter()
+                    .zip(&results.hits)
+                    .all(|(&yes, hit)| !yes || hit.editable()),
+                "所选结果含只读内容，无法替换"
+            );
+        }
         let mut report = ReplaceReport::default();
         let mut pages = BTreeMap::<usize, Vec<Replacements>>::new();
         let mut slots = HashMap::new();
         let mut budget = 32 * 1024 * 1024usize;
         for (index, hit) in results.hits.iter().enumerate() {
-            if !match scope {
-                ReplaceScope::One(i) => i == index,
-                ReplaceScope::Page(page) => page == hit.page,
-                ReplaceScope::All => true,
-            } {
+            if !scope.contains(index, hit.page) {
                 continue;
             }
             let Some(item) = &hit.item else {
@@ -489,14 +592,18 @@ impl Pdf {
             let Content::Text(text) = &item.content else {
                 bail!("目标文字已变化，请重新查找")
             };
-            let old = text.get(hit.range.clone()).context("查找范围已变化")?;
+            let old = text
+                .get(hit.range.clone())
+                .context("查找范围已变化")
+                .context(EditPage(hit.page))?;
             if old == replacement {
                 report.unchanged += 1;
                 continue;
             }
             budget = budget
                 .checked_sub(replacement.len())
-                .context("替换后的数据量过大，请缩小查找范围")?;
+                .context("替换后的数据量过大，请缩小查找范围")
+                .context(EditPage(hit.page))?;
             let page = pages.entry(hit.page).or_default();
             let slot = *slots.entry((hit.page, item.id)).or_insert_with(|| {
                 page.push(Replacements {
@@ -526,11 +633,9 @@ impl Pdf {
                     output.push_str(&text[pos..range.start]);
                     output.push_str(replacement);
                     pos = range.end;
-                    ensure!(
-                        output.len() <= 256 * 1024,
-                        "第 {} 页替换后的文字过长",
-                        page + 1
-                    );
+                    if output.len() > 256 * 1024 {
+                        return Err(anyhow::anyhow!("替换后的文字过长")).context(EditPage(page));
+                    }
                 }
                 output.push_str(&text[pos..]);
                 let after = (!output.trim().is_empty()).then(|| Item {

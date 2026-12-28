@@ -3,7 +3,10 @@
 use super::*;
 use crate::{
     Picture,
-    office::word::{Drawing, Exclusions, Graphic, ListState, NoteArea, PlacedImage, TableRow},
+    office::word::{
+        Drawing, Exclusions, Graphic, ListState, NoteArea, Pagination, ParagraphMeasure,
+        PlacedImage, TableRow,
+    },
 };
 use anyhow::Context;
 use std::collections::{HashMap, VecDeque};
@@ -84,7 +87,8 @@ struct Metrics {
     cache: HashMap<(String, u32, u8, Option<&'static str>), f32>,
 }
 impl Metrics {
-    fn width(&mut self, text: &str, st: Style) -> f32 {
+    fn width(&mut self, text: &str, mut st: Style) -> f32 {
+        st.size = st.effects.script.metrics(st.size).0;
         if text.len() > 24 {
             return self.font.advance(text, st);
         }
@@ -222,20 +226,55 @@ impl Wrapper<'_> {
                 x += part.width;
                 continue;
             }
+            // Scripts shrink individual glyphs, never the containing line.
+            // Use the same nominal line metrics for editing, PDF and printing.
+            let source_size = part.style.size;
+            let effects = part.style.effects;
+            let (drawn, shift) = effects.script.metrics(source_size);
             let style = Style {
                 align: Align::Left,
+                size: drawn,
                 ..part.style
             };
-            let dy = if baseline.is_some() {
-                0.
+            let top = (size - source_size).max(0.) + (height - size * 1.26).max(0.) * 0.35;
+            let origin = baseline.unwrap_or(top + source_size) + shift;
+            let baseline = if shift == 0. {
+                baseline
             } else {
-                (size - style.size).max(0.) + (height - size * 1.26).max(0.) * 0.35
+                Some(origin.max(0.))
             };
-            let w = (part.width + style.size * 0.22).min(self.width + self.indent - x);
+            let dy = if baseline.is_some() { 0. } else { top };
+            let remaining = (self.width + self.indent - x).max(0.1);
+            let w = (part.width + drawn * 0.22).min(remaining);
+            let run_width = part.width.min(remaining);
+            if let Some(color) = effects.highlight.rgb() {
+                let y = (origin - drawn).max(0.);
+                let h = (origin + drawn * 0.25).min(height) - y;
+                if h > 0. {
+                    pieces.push(Placed {
+                        rect: [x, y, run_width, h],
+                        content: Ink::Fill(color),
+                    });
+                }
+            }
             pieces.push(Placed {
                 rect: [x, dy, w.max(0.1), height - dy],
                 content: Ink::Text(part.text, style, baseline),
             });
+            let lines: &[f32] = match effects.strike {
+                crate::Strike::None => &[],
+                crate::Strike::Single => &[0.33],
+                crate::Strike::Double => &[0.27, 0.4],
+            };
+            for delta in lines {
+                let y = origin - drawn * delta;
+                if (0.0..height).contains(&y) {
+                    pieces.push(Placed {
+                        rect: [x, y, run_width, (drawn * 0.055).max(0.45).min(height - y)],
+                        content: Ink::Fill(style.color),
+                    });
+                }
+            }
             x += part.width;
         }
         self.lines.push(Line {
@@ -594,6 +633,7 @@ fn wrap(
 }
 
 struct Flow<'a> {
+    pagination: Pagination,
     f: Frame,
     column: usize,
     columns: usize,
@@ -723,22 +763,30 @@ impl Flow<'_> {
             Ok((images, has_cuts, lines))
         };
         let (mut added, has_cuts, mut lines) = prepare(self)?;
-        let next = Paragraph::following_height(all, i);
-        let keep = if p.keep_lines() || next > 0. {
-            lines.len()
-        } else {
-            1 + usize::from(p.widow_control())
-        };
         let notes = NoteArea::collect(std::slice::from_ref(p), self.f.w, false);
-        let start_height = next
-            + notes.height().min(self.f.h * 0.6)
-            + lines
-                .iter()
-                .take(keep)
-                .take_while(|l| !l.page_break)
-                .map(|l| l.height)
-                .sum::<f32>();
-        if self.space() + 0.01 < before + start_height && before + start_height <= self.f.h {
+        let note_height = notes.height().min(self.f.h * 0.6);
+        let start = self.pagination.required(
+            all,
+            i,
+            [self.f.w, self.f.h - note_height],
+            ParagraphMeasure::read(lines.iter().map(|l| (l.height, l.page_break))),
+            |j, width| {
+                let preview = wrap(
+                    &all[j],
+                    String::new(),
+                    width,
+                    self.f.h,
+                    Exclusions::default(),
+                    &mut self.metrics,
+                    stop,
+                )
+                .ok()?;
+                Some(ParagraphMeasure::read(
+                    preview.iter().map(|l| (l.height, l.page_break)),
+                ))
+            },
+        );
+        if start > 0. && self.space() + 0.01 < start + note_height {
             self.next(false)?;
             if has_cuts || !added.is_empty() || !self.floating.is_empty() {
                 (added, _, lines) = prepare(self)?;
@@ -763,8 +811,7 @@ impl Flow<'_> {
                 && lines.len() == 1
                 && lines.peek().is_some_and(|l| {
                     !l.page_break
-                        && remaining < line.height + l.height
-                        && line.height + l.height <= self.f.h
+                        && Pagination::move_pair(remaining, self.f.h, line.height, l.height)
                 });
             if line.page_break || line.height > remaining + 0.01 || orphan {
                 self.next(line.page_break)?
@@ -916,6 +963,7 @@ pub(super) fn paginate_columns(
 ) -> Result<Document> {
     f.w = width;
     let mut flow = Flow {
+        pagination: Pagination::default(),
         f,
         column: 0,
         columns,
@@ -976,4 +1024,105 @@ pub(super) fn paginate_columns(
     }
     flow.finish_notes(NoteArea::collect(endnotes, width, true), stop)?;
     Ok(flow.doc)
+}
+
+#[cfg(test)]
+#[test]
+fn word_effects_pdf_keeps_colored_text_and_script_baselines() -> Result<()> {
+    use crate::{FontScript, Highlight, Kind, Strike, native::Pdf};
+    let mut body = Body::read(Kind::Word, Kind::Word.template().to_vec())?;
+    let Body::Word(ref mut d) = body else {
+        unreachable!()
+    };
+    let p = &mut d.lines[0];
+    p.text = "H2O x9 Demo".into();
+    let size = p.style.size;
+    p.change_effects(1..2, |f| f.script = FontScript::Subscript);
+    p.change_effects(5..6, |f| f.script = FontScript::Superscript);
+    p.change_effects(7..11, |f| {
+        f.strike = Strike::Single;
+        f.highlight = Highlight::Yellow;
+    });
+    let stop = AtomicBool::new(false);
+    let plan = Plan::create(
+        Source::capture(&body, None, SheetView::default())?,
+        Settings::for_body(&body),
+        "Test".into(),
+        &stop,
+    )?;
+    let Layout::Text(layout) = &plan.layout else {
+        unreachable!()
+    };
+    let position = |target: &str| {
+        layout.0[0]
+            .iter()
+            .find_map(|piece| match &piece.content {
+                Ink::Text(s, st, baseline) if s == target => {
+                    Some((piece.rect[1] + baseline.unwrap_or(st.size), st.size))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (sub_y, small) = position("2");
+    let (super_y, _) = position("9");
+    assert!(super_y < position("H").0 && sub_y > position("H").0 && small < size);
+    let pdf = Pdf::read(&plan.render(&[0], &stop, |_| {})?)?;
+    let (_, rgba) = pdf.pages[0].render(900)?;
+    assert!(
+        rgba.chunks_exact(4)
+            .filter(|p| p[1] > 240 && p[0].max(p[2]) > 240 && p[0].min(p[2]) < 40)
+            .count()
+            > 50
+    );
+    assert!(pdf.pages[0].text().contains("Demo"));
+    Ok(())
+}
+
+#[test]
+fn word_formatting_keeps_titles_with_widow_control_and_table_on_printed_page() -> Result<()> {
+    use crate::{Kind, office::word::LineSpacing};
+    let p = |text: &str, keep: bool| {
+        let mut p = Paragraph::default();
+        p.text = text.into();
+        p.set_keep_next(keep);
+        p.set_widow_control(true);
+        p.set_line_rule(LineSpacing::Exactly(16.));
+        p.before = 0.;
+        p.after = 0.;
+        p
+    };
+    let frame = Frame {
+        x: 0.,
+        y: 0.,
+        w: 300.,
+        h: 88.,
+    };
+    let stop = &AtomicBool::new(false);
+    let mut lines = vec![
+        p("a\nb", false),
+        p("Heading", true),
+        p("Subtitle", true),
+        p("One\nTwo\nThree", false),
+    ];
+    let doc = paginate(&lines, frame, stop)?;
+    assert_eq!(doc.1, [0, 1, 1, 1]);
+    assert_eq!(doc.0.len(), 2);
+    lines[3].set_widow_control(false);
+    assert_eq!(paginate(&lines, frame, stop)?.1, [0, 0, 0, 0]);
+    lines[3].set_keep_lines(true);
+    assert_eq!(paginate(&lines, frame, stop)?.1, [0, 1, 1, 1]);
+    lines[3].page_break = true;
+    assert_eq!(paginate(&lines, frame, stop)?.1, [0, 0, 0, 1]);
+
+    let Body::Word(mut word) = Body::read(Kind::Word, Kind::Word.template().to_vec())? else {
+        unreachable!()
+    };
+    word.insert_table_from_text(0, "A\tB\nC\tD")?;
+    lines.truncate(2);
+    lines[0] = p("a\nb\nc\nd", false);
+    lines.extend(word.lines.iter().filter(|p| p.cell.is_some()).cloned());
+    let doc = paginate(&lines, frame, stop)?;
+    assert_eq!(doc.1[..4], [0, 1, 1, 1]);
+    Ok(())
 }

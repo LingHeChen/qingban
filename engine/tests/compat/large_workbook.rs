@@ -217,7 +217,7 @@ fn large_sheet_filtered_projection() -> Result<()> {
             op: Op::NonEmpty,
             value: String::new(),
         }],
-        sort: Some((1, true)),
+        sort: vec![(1, true)],
         total: Some(3),
     };
     let projection = sh.project(&query, &Progress::default())?;

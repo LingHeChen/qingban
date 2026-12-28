@@ -2,7 +2,7 @@
 //! Swapping a prepared snapshot is a single atomic edit. The workbook never
 //! receives intermediate output while typing a separator or cancelling a job.
 use super::*;
-use qingban::clean::{Delimiter, Marks, Operation, Preview, Request, Split};
+use qingban::clean::{Delimiter, Fill, Marks, Operation, Preview, Request, Split};
 use std::{
     sync::{
         Arc,
@@ -15,11 +15,13 @@ mod dialog;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Tool {
     Split,
+    Fill,
     Dedup,
     Highlight,
 }
-pub(super) const TOOLS: [(Tool, &str); 3] = [
+pub(super) const TOOLS: [(Tool, &str); 4] = [
     (Tool::Split, "数据分列…"),
+    (Tool::Fill, "填充空白…"),
     (Tool::Dedup, "数据去重…"),
     (Tool::Highlight, "重复项高亮…"),
 ];
@@ -147,19 +149,21 @@ pub(super) fn open(v: &mut View, sh: &Sheet, which: Tool) {
         } else {
             suggest_header(sh, lo.1, hi.1)
         };
-    let keys = (lo.1..=hi.1).collect();
+    let keys = (lo.1..=hi.1).filter(|&c| !sh.column_hidden(c)).collect();
     let req = Request {
         sheet: v.index,
         from: (first, lo.1),
         to: (if whole { end } else { hi.0 }, hi.1),
         visible: v.grid.rows(),
         through_end,
+        include_hidden: false,
         header,
         trim: false,
         ignore_case: false,
         keys,
         operation: match which {
             Tool::Split => Operation::Split(Split::default()),
+            Tool::Fill => Operation::Fill(Fill::Above),
             Tool::Dedup => Operation::Deduplicate { keep_last: false },
             Tool::Highlight => Operation::Highlight { by_row: false },
         },
@@ -287,7 +291,7 @@ impl Dialog {
             p.examples[0].at.0
         };
         let frozen = v.grid.frozen;
-        let highlights = if self.which == Tool::Split {
+        let highlights = if matches!(self.which, Tool::Split | Tool::Fill) {
             v.grid.highlights.take()
         } else {
             None
@@ -300,7 +304,10 @@ impl Dialog {
             ..Default::default()
         };
         v.grid.select((r, col));
-        if self.which == Tool::Split {
+        if self.which == Tool::Fill {
+            v.grid.select(p.examples[0].at);
+            v.message(format!("已填充 {} 个空白单元格，可一次撤销", p.affected));
+        } else if self.which == Tool::Split {
             v.grid.anchor = (r, p.target.1);
             v.message(format!(
                 "已分列 {} 行，结果位于 {} 至 {} 列",

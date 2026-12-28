@@ -21,6 +21,8 @@ pub(super) struct Job {
     full: bool,
     areas: Vec<Area>,
     aligned: OnceLock<Vec<usize>>,
+    visible_rows: OnceLock<Option<Vec<usize>>>,
+    visible_cols: OnceLock<Vec<usize>>,
     active: Area,
     map: Option<Arc<Vec<usize>>>,
     sheets: Vec<Sheet>,
@@ -67,7 +69,7 @@ impl Job {
         } else if scope == Scope::Workbook {
             (book.sheets.clone(), i)
         } else {
-            (vec![book.sheets[i].clone()], 0)
+            (vec![book.selection_snapshot(i)], 0)
         };
         Ok(Self {
             call: req.call.clone(),
@@ -77,6 +79,8 @@ impl Job {
             full: grant.full && subset.is_none(),
             areas: subset.unwrap_or_else(|| grant.areas.clone()),
             aligned: OnceLock::new(),
+            visible_rows: OnceLock::new(),
+            visible_cols: OnceLock::new(),
             map: grant.target.rows.clone(),
             active: grant.target.active,
             sheets,
@@ -100,6 +104,57 @@ impl Job {
     fn rows(&self) -> Option<&[usize]> {
         self.map.as_deref().map(Vec::as_slice)
     }
+    /// Build the exact visible window off the UI thread. Filter projections
+    /// already exclude collapsed rows and must keep their sort order.
+    fn window<'a>(&'a self, area: Area, aligned: Option<&'a [usize]>) -> Result<Window<'a>> {
+        let sheet = &self.sheets[self.index];
+        let mut lo = area.lo;
+        let mut hi = area.hi;
+        let mut visible = self.rows();
+        if visible.is_none() {
+            if self.visible_rows.get().is_none() {
+                let last = self
+                    .areas
+                    .iter()
+                    .map(|a| a.hi.0)
+                    .max()
+                    .context("没有已授权选区")?;
+                let rows = sheet.selection_rows(last, &self.revoked)?;
+                self.check()?;
+                let _ = self.visible_rows.set(rows);
+            }
+            if let Some(Some(rows)) = self.visible_rows.get() {
+                lo.0 = rows.partition_point(|&r| r < area.lo.0);
+                let end = rows.partition_point(|&r| r <= area.hi.0);
+                ensure!(end > lo.0, "选区没有可见行");
+                hi.0 = end - 1;
+                visible = Some(rows);
+            }
+        }
+        let columns = if let Some(cols) = aligned {
+            Some(cols)
+        } else if sheet.has_hidden_columns() {
+            let cols = self.visible_cols.get_or_init(|| {
+                let last = self.areas.iter().map(|a| a.hi.1).max().unwrap_or(0);
+                (0..=last).filter(|&c| !sheet.column_hidden(c)).collect()
+            });
+            let first = cols.partition_point(|&c| c < lo.1);
+            let end = cols.partition_point(|&c| c <= hi.1);
+            Some(&cols[first..end])
+        } else {
+            None
+        };
+        if let Some(cols) = columns {
+            lo.1 = *cols.first().context("选区没有可见列")?;
+            hi.1 = *cols.last().unwrap();
+        }
+        Ok(Window {
+            lo,
+            hi,
+            visible,
+            columns,
+        })
+    }
     fn area(&self, name: Option<&str>) -> Result<Area> {
         ensure!(
             self.scope == Scope::Selection || self.full,
@@ -119,10 +174,13 @@ impl Job {
     fn cells(&self, name: Option<&str>, offset: usize, limit: usize) -> Result<Value> {
         let area = self.area(name)?;
         let sheet = &self.sheets[self.index];
-        let count = area.hi.0 + 1 - area.lo.0;
+        let window = self.window(area, None)?;
+        let count = window.hi.0 + 1 - window.lo.0;
         ensure!(offset <= count, "offset 超出选区");
         let end = (offset + limit).min(count);
-        let width = area.hi.1 + 1 - area.lo.1;
+        let width = window
+            .columns
+            .map_or(area.hi.1 + 1 - area.lo.1, <[usize]>::len);
         ensure!(
             width <= 256,
             "单次读取最多 256 列，请缩小选区或使用 run_analysis 指定列"
@@ -131,28 +189,43 @@ impl Job {
         let mut budget = 96 * 1024usize;
         let mut formulas = 0;
         let mut missing = 0;
+        let mut calculated = 0;
+        let mut reader = source::LiveValues::selection(sheet, window, &self.revoked)?;
+        let cols = window.columns.map_or_else(
+            || (area.lo.1..=area.hi.1).collect::<Vec<_>>(),
+            <[usize]>::to_vec,
+        );
+        let letters: Vec<_> = cols
+            .iter()
+            .copied()
+            .map(qingban::office::sheet::column)
+            .collect();
         for i in offset..end {
             self.check()?;
-            let v = area.lo.0 + i;
-            let r = self.rows().map_or(v, |map| map[v]);
+            let v = window.lo.0 + i;
+            let r = window.visible.map_or(v, |map| map[v]);
             if !sheet.ready(r) {
                 sheet.prepare(r..r + 1, &self.revoked)?;
             }
             let mut values = Vec::with_capacity(width);
-            for c in area.lo.1..=area.hi.1 {
-                let (cell, formula) = source::cell_value(sheet, (r, c));
+            for &c in &cols {
+                let cell = reader.get((r, c))?;
                 budget = budget
-                    .checked_sub(cell.len() + 4)
+                    .checked_sub(cell.value.len() + 4)
                     .context("结果过长，请减少 limit 或选区列数")?;
-                formulas += usize::from(formula);
-                missing += usize::from(formula && cell.is_empty());
-                values.push(cell.into_owned());
+                formulas += usize::from(cell.state != source::FormulaState::Plain);
+                missing += usize::from(cell.state == source::FormulaState::Unavailable);
+                calculated += usize::from(cell.state == source::FormulaState::Calculated);
+                values.push(cell.value.into_owned());
             }
             rows.push(json!({"row":r+1,"values":values}));
         }
         Ok(
             json!({"sheet":sheet.name,"selection":selection_json(area,self.active,self.rows()),"rows":rows,
-            "offset":offset,"next_offset":(end<count).then_some(end),"formula_cells":formulas,"missing_formula_values":missing}),
+            "visible_columns":letters,"visible_rows":count,
+            "offset":offset,"next_offset":(end<count).then_some(end),"formula_cells":formulas,
+            "cached_formulas":formulas-missing-calculated, "recalculated_formulas":calculated, "missing_formula_values":missing,
+            "warning": (missing>0).then_some("选区外引用或无法重算的公式按空值处理，请勿当作零。")}),
         )
     }
     fn bind<'a>(&'a self, spec: &Source) -> Result<(&'a Sheet, Option<Window<'a>>)> {
@@ -170,6 +243,7 @@ impl Job {
                         .areas
                         .iter()
                         .flat_map(|a| a.lo.1..=a.hi.1)
+                        .filter(|&col| !self.sheets[self.index].column_hidden(col))
                         .collect::<Vec<_>>();
                     cols.sort_unstable();
                     cols.dedup();
@@ -177,25 +251,12 @@ impl Job {
                 });
                 return Ok((
                     &self.sheets[self.index],
-                    Some(Window {
-                        lo: (first.lo.0, columns[0]),
-                        hi: (first.hi.0, *columns.last().unwrap()),
-                        visible: self.rows(),
-                        columns: Some(columns),
-                    }),
+                    Some(self.window(*first, Some(columns))?),
                 ));
             }
             let area = self.area(Some(&spec.input))?;
             ensure!(spec.sheet.is_none(), "选区授权不允许切换到其他工作表");
-            return Ok((
-                &self.sheets[self.index],
-                Some(Window {
-                    lo: area.lo,
-                    hi: area.hi,
-                    visible: self.rows(),
-                    columns: None,
-                }),
-            ));
+            return Ok((&self.sheets[self.index], Some(self.window(area, None)?)));
         }
         ensure!(
             spec.input == "data",
@@ -230,7 +291,9 @@ impl Job {
                 .collect::<Result<Vec<_>>>()?;
             match &mut cache {
                 Some(q) => q.read_views(&inputs, &mut budget),
-                None => source::read_views(&inputs, Some(1024), &self.revoked, &mut budget),
+                None => {
+                    source::inspect_views(&inputs, 1024, &self.revoked, &mut budget, &self.sheets)
+                }
             }
         })?;
         let mut reports = BTreeMap::new();

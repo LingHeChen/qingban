@@ -85,7 +85,13 @@ pub(super) fn frame_xml(shape: &Shape, id: u64, data: &str) -> String {
     };
     let rot = (shape.design.rotation.rem_euclid(360.) * 60000.).round() as i64;
     format!(
-        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{id}" name="{name}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm rot="{rot}"><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></p:xfrm><a:graphic>{data}</a:graphic></p:graphicFrame>"#,
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{id}" name="{name}"{}/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"{}/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm rot="{rot}"><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></p:xfrm><a:graphic>{data}</a:graphic></p:graphicFrame>"#,
+        shape.visibility_attr(),
+        if shape.object_locked() {
+            r#" noSelect="1""#
+        } else {
+            ""
+        },
         emu(shape.x),
         emu(shape.y),
         emu(shape.w).max(1),
@@ -115,6 +121,7 @@ pub(super) fn owners(deck: &Deck) -> HashMap<String, usize> {
         for s in slide
             .visual_objects()
             .chain(slide.shapes.iter().filter(|s| s.design.hidden))
+            .chain(slide.scene.suppressed_underlay.iter().flatten())
         {
             visit(s, &mut counts);
         }
@@ -143,15 +150,24 @@ pub(super) fn prepare(
     }
     let doc = Document::parse(src)?;
     let tree = desc(doc.root_element(), "spTree").context("缺少画布")?;
-    let nodes = drawing_nodes(tree).collect::<Vec<_>>();
+    let sources = slide.source_objects(tree)?;
     for (i, s) in slide.shapes.iter().enumerate() {
         let Some(graphic) = &s.design.graphic else {
             continue;
         };
-        let old = s
-            .origin
-            .and_then(|j| slide.original.as_ref()?.shapes.get(j));
-        let source = s.origin.and_then(|j| nodes.get(j)).copied();
+        let detached = s
+            .detached
+            .as_ref()
+            .map(|src| Document::parse(&src.xml))
+            .transpose()?;
+        let pair = s.origin.and_then(|j| sources.get(j)).copied().or_else(|| {
+            Some((
+                detached.as_ref()?.root_element(),
+                &s.detached.as_ref()?.original,
+            ))
+        });
+        let old = pair.map(|(_, shape)| shape);
+        let source = pair.map(|(node, _)| node);
         let resized = old.is_some_and(|o| o.w != s.w || o.h != s.h);
         let changed = old
             .and_then(|o| o.design.graphic.as_ref())

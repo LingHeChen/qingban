@@ -2,7 +2,7 @@
 # Source from the project root before invoking Cargo for compact artifacts.
 # Use encoded flags so a checkout under a path containing spaces works too.
 qingban_release_env() {
-  local root registry
+  local root registry prefix
   if [[ ${QB_BUILD_PROFILE:-compact} != compact ]]; then return; fi
   if [[ $(uname -s) == Darwin && $PATH != "$PWD/scripts/metal:"* ]]; then
     export PATH="$PWD/scripts/metal:$PATH"
@@ -14,6 +14,15 @@ qingban_release_env() {
     [[ -d $root ]] || continue
     registry=$(cd "$root" && pwd -P)
     CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"--remap-path-prefix=$registry=/cargo"
+    # rustc's remapping doesn't cover Luau's C++ __FILE__ strings. The
+    # vendored builder splits LUAU_CXXFLAGS on whitespace, even inside quotes.
+    if [[ $(uname -s) == Darwin ]]; then
+      prefix=$registry
+      while [[ $prefix == *[[:space:]]* ]]; do prefix=${prefix%/*}; done
+      if [[ -n $prefix ]]; then
+        export LUAU_CXXFLAGS="${LUAU_CXXFLAGS:+$LUAU_CXXFLAGS }-ffile-prefix-map=$prefix=/cargo"
+      fi
+    fi
   done
   export CARGO_ENCODED_RUSTFLAGS QB_DEFAULT_REMAP=1
 }

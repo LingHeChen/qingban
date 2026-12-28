@@ -19,6 +19,22 @@ static void *bytes(NSData *data, size_t *len) {
 }
 void qb_release(void *p) { if(p) CFRelease(p); }
 void qb_free(void *p) { free(p); }
+bool qb_word_range(const UniChar *text, int len, int at, int *bounds) {
+    if (at < 0 || at >= len) return false;
+    CFStringRef string = CFStringCreateWithCharacters(NULL, text, len);
+    if (!string) return false;
+    CFStringTokenizerRef tokenizer = CFStringTokenizerCreate(NULL, string,
+        CFRangeMake(0, len), kCFStringTokenizerUnitWord, NULL);
+    CFRelease(string);
+    if (!tokenizer) return false;
+    CFStringTokenizerGoToTokenAtIndex(tokenizer, at);
+    CFRange range = CFStringTokenizerGetCurrentTokenRange(tokenizer);
+    CFRelease(tokenizer);
+    if (range.location == kCFNotFound || range.length <= 0) return false;
+    bounds[0] = (int)range.location;
+    bounds[1] = (int)(range.location + range.length);
+    return true;
+}
 static NSArray<UTType*> *types(const char *list) {
     NSMutableArray *a=[NSMutableArray array];
     for(NSString *ext in [str(list) componentsSeparatedByString:@","]) {
@@ -100,6 +116,18 @@ void *qb_pdf_open(const uint8_t *p,size_t len,size_t *count,int *flags) {
             if(!s.pdf||s.pdf.isLocked||s.pdf.pageCount==0) return NULL;
             *count=s.pdf.pageCount;
             *flags=(s.pdf.allowsDocumentAssembly && s.pdf.allowsCommenting && !s.pdf.isEncrypted ? 1:0) | (s.pdf.allowsCopying ? 2:0) | (s.pdf.allowsPrinting ? 4:0);
+            // Follow indirect references in the catalog, including objects
+            // stored in compressed streams. Never run a document action.
+            CGPDFDocumentRef ref=s.pdf.documentRef;
+            CGPDFDictionaryRef catalog=ref ? CGPDFDocumentGetCatalog(ref) : NULL, form=NULL;
+            CGPDFArrayRef fields=NULL;
+            CGPDFObjectRef xfa=NULL;
+            if(catalog && CGPDFDictionaryGetDictionary(catalog,"AcroForm",&form)
+               && (CGPDFDictionaryGetObject(form,"XFA",&xfa)
+                   || !CGPDFDictionaryGetArray(form,"Fields",&fields)
+                   || CGPDFArrayGetCount(fields)>0)) {
+                *flags |= 8;
+            }
             return (__bridge_retained void*)s;
         } @catch(NSException *e){return NULL;}
     }
@@ -128,6 +156,39 @@ char *qb_pdf_compare_text(void *source, size_t i) {
         return strdup(utf8);
     } @catch(NSException *e) { return NULL; } }
 }
+// Both the reading selection and the comparison overlay use cropped,
+// rotated points. Never round to the current raster size or zoom here.
+static BOOL qb_pdf_view_rect(CGRect native, CGRect crop, int rotation, float *out) {
+    CGRect r = CGRectIntersection(native, crop);
+    if (CGRectIsEmpty(r)) return NO;
+    CGFloat left = CGRectGetMinX(r) - CGRectGetMinX(crop);
+    CGFloat top = CGRectGetMaxY(crop) - CGRectGetMaxY(r);
+    CGFloat w = r.size.width, h = r.size.height;
+    CGFloat width = crop.size.width, height = crop.size.height;
+    for (int angle = 0; angle < rotation; angle += 90) {
+        CGFloat x = left, cw = width, rw = w;
+        left = height - top - h; top = x;
+        width = height; height = cw;
+        w = h; h = rw;
+    }
+    out[0] = left; out[1] = top; out[2] = w; out[3] = h;
+    return YES;
+}
+int qb_pdf_character_rects(void *source, size_t i, int turns, float *rects, size_t length) {
+    @autoreleasepool { @try {
+        PDFPage *p = page(source, i);
+        if (!p || !p.document.allowsCopying || p.string.length != length) return -1;
+        CGRect crop = [p boundsForBox:kPDFDisplayBoxCropBox];
+        int rotation = (int)((p.rotation + 90 * turns) % 360 + 360) % 360;
+        if (rotation % 90) return -1;
+        // One entry per UTF-16 unit in p.string, including line separators.
+        // The caller initializes the buffer to zero for non-printing units.
+        for (size_t j = 0; j < length; ++j) {
+            qb_pdf_view_rect([p characterBoundsAtIndex:j], crop, rotation, rects + 4 * j);
+        }
+        return rotation / 90;
+    } @catch(NSException *e) { return -1; } }
+}
 size_t qb_pdf_compare_rects(void *source, size_t i, int turns, size_t start,
                             size_t len, float *rects, size_t capacity) {
     @autoreleasepool { @try {
@@ -140,23 +201,66 @@ size_t qb_pdf_compare_rects(void *source, size_t i, int turns, size_t start,
         size_t count = 0;
         for (PDFSelection *line in selection.selectionsByLine) {
             if (count >= capacity) break;
-            CGRect r = CGRectIntersection([line boundsForPage:p], crop);
-            if (CGRectIsEmpty(r)) continue;
-            CGFloat left = CGRectGetMinX(r) - CGRectGetMinX(crop);
-            CGFloat top = CGRectGetMaxY(crop) - CGRectGetMaxY(r);
-            CGFloat w = r.size.width, h = r.size.height;
-            CGFloat width = crop.size.width, height = crop.size.height;
-            for (int angle = 0; angle < rotation; angle += 90) {
-                CGFloat x = left, cw = width, rw = w;
-                left = height - top - h; top = x;
-                width = height; height = cw;
-                w = h; h = rw;
-            }
-            float *out = rects + 4 * count++;
-            out[0] = left; out[1] = top; out[2] = w; out[3] = h;
+            if (qb_pdf_view_rect([line boundsForPage:p], crop, rotation, rects + 4 * count)) ++count;
         }
         return count;
     } @catch(NSException *e) { return 0; } }
+}
+// Only inspect explicit Link annotations. Never dispatch actions, open files,
+// follow a /Next chain, or run a document's JavaScript from this bridge.
+char *qb_pdf_links(void *source,size_t i,int turns) {
+    @autoreleasepool { @try {
+        PDFPage *p=page(source,i);
+        if (!p) return NULL;
+        CGRect crop=[p boundsForBox:kPDFDisplayBoxCropBox];
+        int rotation=(int)((p.rotation+90*turns)%360+360)%360;
+        NSMutableArray *results=[NSMutableArray array];
+        NSUInteger seen=0, budget=1024*1024;
+        for (PDFAnnotation *a in p.annotations) {
+            if (++seen>50000 || results.count>=4096) break;
+            // PDFAnnotation.type omits the slash on current PDFKit versions,
+            // while PDFAnnotationSubtypeLink is the dictionary name "/Link".
+            if (!a.shouldDisplay || !([a.type isEqualToString:@"Link"] ||
+                                      [a.type isEqualToString:PDFAnnotationSubtypeLink])) continue;
+            float r[4];
+            if (!qb_pdf_view_rect(a.bounds,crop,rotation,r)) continue;
+            NSArray *rect=@[@(r[0]),@(r[1]),@(r[2]),@(r[3])];
+            PDFAction *action=a.action;
+            if ([action isKindOfClass:PDFActionGoTo.class] || !action) {
+                PDFDestination *dest=action ? [(PDFActionGoTo*)action destination] : a.destination;
+                if (!dest.page || dest.page.document!=p.document) continue;
+                NSUInteger index=[p.document indexForPage:dest.page];
+                if (index>=p.document.pageCount) continue;
+                NSMutableDictionary *entry=[@{@"rect":rect,@"page":@(index)} mutableCopy];
+                CGPoint pt=dest.point;
+                if (pt.y!=kPDFDestinationUnspecifiedValue && isfinite(pt.y)) {
+                    if (pt.x==kPDFDestinationUnspecifiedValue || !isfinite(pt.x)) pt.x=0;
+                    entry[@"point"]=@[@(pt.x),@(pt.y)];
+                }
+                [results addObject:entry];
+            } else if ([action isKindOfClass:PDFActionURL.class] && p.document.allowsCopying) {
+                NSURL *url=[(PDFActionURL*)action URL];
+                NSString *scheme=url.scheme.lowercaseString;
+                if (![scheme isEqualToString:@"https"] && ![scheme isEqualToString:@"http"]) continue;
+                NSString *address=url.absoluteString;
+                if (!address.length || address.length>4096 || address.length>budget) continue;
+                budget-=address.length;
+                [results addObject:@{@"rect":rect,@"url":address}];
+            }
+        }
+        NSData *data=[NSJSONSerialization dataWithJSONObject:results options:0 error:nil];
+        return data ? strdup([[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] UTF8String]) : NULL;
+    } @catch(NSException *e) {return NULL;} }
+}
+int qb_pdf_link_crop(void *source,size_t i,int turns,float *out) {
+    @autoreleasepool { @try {
+        PDFPage *p=page(source,i);
+        if (!p) return -1;
+        CGRect crop=[p boundsForBox:kPDFDisplayBoxCropBox];
+        out[0]=CGRectGetMinX(crop);out[1]=CGRectGetMinY(crop);
+        out[2]=CGRectGetMaxX(crop);out[3]=CGRectGetMaxY(crop);
+        return (int)((p.rotation+90*turns)%360+360)%360;
+    } @catch(NSException *e) {return -1;} }
 }
 void qb_pdf_size(void *source,size_t i,float *wh) {
     @autoreleasepool { @try {

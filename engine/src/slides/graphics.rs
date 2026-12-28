@@ -143,6 +143,7 @@ pub(super) fn cached_diagram(
         path,
         root,
         links: &links,
+        web: None,
     };
     let mut drawing = Canvas {
         pkg: parent.pkg,
