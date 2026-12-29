@@ -318,8 +318,12 @@ impl Pages {
             };
             let start = viewport.center() - canvas * 0.5 + self.pan;
             let paper = Rect::from_min_size(start, vec2(w, h) * scale);
-            q.rect_filled(paper.translate(vec2(0., 1.)).expand(1.), 0, rgb(0xdce3e4));
-            q.rect_filled(paper, 0, WHITE);
+            q.rect_filled(
+                paper.translate(vec2(0., 1.)).expand(1.),
+                0,
+                pair(0xdce3e4, 0x363e41),
+            );
+            q.rect_filled(paper, 0, PAPER);
             q.image(texture, paper);
             if whole && self.marks {
                 q.rect_stroke(paper, 0, Stroke::new(1.7_f32, accent), StrokeKind::Inside);
@@ -363,7 +367,12 @@ impl Pages {
                 }
             }
         }
-        line(&p, body.center_top(), body.center_bottom(), rgb(0xdce3e4));
+        line(
+            &p,
+            body.center_top(),
+            body.center_bottom(),
+            pair(0xdce3e4, 0x363e41),
+        );
         if let Some((zoom, pan)) = change {
             self.zoom = zoom;
             self.pan = pan;

@@ -5,10 +5,68 @@ use gpui::{
     Render, Rgba, SharedString, canvas, div, px, rgb, rgba, svg,
 };
 
-fn parse(s: &str) -> Rgba {
+// Resolve only Luau workspace tokens here. Colours in user files, swatches
+// inside editors, exports and the print renderer never go through this map.
+fn shell_color(s: &str, foreground: bool) -> Rgba {
     let hex = s.trim_start_matches('#');
     let n = u32::from_str_radix(hex, 16).unwrap_or_default();
-    if hex.len() == 8 { rgba(n) } else { rgb(n) }
+    if hex.len() == 8 {
+        return rgba(if crate::controls::dark() && n == 0x132a354f {
+            0x00000076
+        } else {
+            n
+        });
+    }
+    if !crate::controls::dark() {
+        return rgb(n);
+    }
+    rgb(match n {
+        0xffffff if !foreground => 0x202528,
+        0xedf2f2 => 0x171c1f,
+        0xf4f8f7 | 0xf5f7f7 | 0xf5f8f7 | 0xf5f8f8 | 0xfbfcfc | 0xf2f6f5 => 0x191e21,
+        0xe4ebeb | 0xe8eeee | 0xe2ebe9 => 0x394347,
+        0xf1f5f5 | 0xf3f6f6 | 0xe6edec | 0xe8efed | 0xe6efec => 0x2d363a,
+        0x172d32 | 0x20323a => 0xeff4f4,
+        0x394c50 | 0x405458 => 0xd8e1e2,
+        0x5c6b70 | 0x607378 => 0xa5b3b8,
+        0x88999d | 0x9caeae => 0x91a2a9,
+        0xbdc9cc => 0x56656a,
+        0x143d38 => 0xb8f2e4,
+        0x087a68 => 0x66d9bc,
+        0x087963 if foreground => 0x66d9bc,
+        0x087963 => 0x096e5d,
+        0x056452 => 0x0d806a,
+        0xe5f5ee | 0xdcf2e9 => 0x183f38,
+        0xd8f0e5 => 0x215247,
+        0xa04c31 | 0xa54126 | 0xb2493a | 0xbb5b50 | 0xbf433d => 0xff938c,
+        0xb4581c | 0xd99836 => 0xffbc70,
+        0xfff1e2 => 0x463523,
+        0x3675d2 => 0x85b8ff,
+        0xedf4ff => 0x22354e,
+        0xdfedff => 0x294568,
+        0x118062 => 0x74d8b0,
+        0xe6f6ed => 0x1c3c33,
+        0xd7efe3 => 0x255344,
+        0xd76b34 => 0xffac79,
+        0xfff1e5 => 0x463027,
+        0xffe7d4 => 0x593d30,
+        0xd34e57 => 0xff929d,
+        0xfeedef | 0xfff0ef => 0x482b33,
+        0xffe1e4 => 0x60343f,
+        0x695ab6 => 0xb9abff,
+        0xf1eefd => 0x332f4b,
+        0xe9e3fd => 0x463e64,
+        0x227e96 => 0x70cddd,
+        0xe5f5f8 => 0x203b44,
+        0xd8eef3 => 0x284d5a,
+        _ => n,
+    })
+}
+fn parse(s: &str) -> Rgba {
+    shell_color(s, false)
+}
+fn foreground(s: &str) -> Rgba {
+    shell_color(s, true)
 }
 
 struct Tip(SharedString);
@@ -188,7 +246,7 @@ impl View {
             });
         }
         if let Some(fg) = style.color.as_deref() {
-            d = d.text_color(parse(fg))
+            d = d.text_color(foreground(fg))
         }
         match node.kind.as_str() {
             "Image" => {
@@ -197,7 +255,7 @@ impl View {
                         svg()
                             .size_full()
                             .path(node.icon.clone())
-                            .text_color(parse(style.color.as_deref().unwrap_or("#5c6b70"))),
+                            .text_color(foreground(style.color.as_deref().unwrap_or("#5c6b70"))),
                     )
                     .into_any_element();
             }
@@ -253,7 +311,7 @@ impl View {
             }
             "Input" => {
                 return d
-                    .text_color(rgb(0x20323a))
+                    .text_color(foreground("#20323a"))
                     .text_size(px(13.))
                     .line_height(px(21.))
                     .child(self.search.clone())
@@ -313,7 +371,9 @@ impl View {
                             if tab.id == key {
                                 return style;
                             }
-                            let style = style.bg(rgb(0xdff4ed)).border_color(rgb(0x00806c));
+                            let style = style
+                                .bg(parse("#e5f5ee"))
+                                .border_color(foreground("#087963"));
                             if tab.slot < slot {
                                 style.border_r_2()
                             } else {
@@ -371,7 +431,16 @@ impl View {
 impl Render for View {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = w.viewport_size();
+        self.editor.system_appearance(matches!(
+            w.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        ));
         self.frame(w, cx);
+        if self.dark != crate::controls::dark() {
+            self.dark = crate::controls::dark();
+            self.parts.clear();
+            self.search.update(cx, |_, cx| cx.notify());
+        }
         self.sync_presenter(w, cx);
         let model = self.editor.model(
             f32::from(viewport.width) as u32,
@@ -380,7 +449,11 @@ impl Render for View {
         self.search
             .update(cx, |input, cx| input.sync(&model.filter, cx));
         if self.editor.take_search_focus() {
-            self.search.read(cx).focus_handle.focus(w);
+            if self.search.read(cx).focus_handle.is_focused(w) {
+                self.focus.focus(w);
+            } else {
+                self.search.read(cx).focus_handle.focus(w);
+            }
         } else if self.editor.editing() && self.search.read(cx).focus_handle.is_focused(w) {
             self.focus.focus(w);
         }
@@ -445,9 +518,9 @@ impl Render for View {
             .flex_col()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(0xffffff))
+            .bg(parse("#ffffff"))
             .font_family(".SystemUIFont")
-            .text_color(rgb(0x172d32))
+            .text_color(foreground("#172d32"))
             .text_size(px(14.))
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(|view, _, w, _| view.focus.focus(w)))

@@ -55,8 +55,8 @@ impl Page {
         let scale = (fit.width() / w).min(fit.height() / h);
         let image = Rect::from_center_size(fit.center(), vec2(w, h) * scale);
         let p = u.painter();
-        p.rect_filled(bounds, 6, rgb(0xe7ecee));
-        p.rect_filled(image, 0, WHITE);
+        p.rect_filled(bounds, 6, pair(0xe7ecee, 0x151b1f));
+        p.rect_filled(image, 0, PAPER);
         p.image(&self.image, image);
         if matches!(op, Some(PageTrim::Restore)) {
             p.rect_stroke(image, 0, Stroke::new(1., LINE), StrokeKind::Inside);
@@ -142,7 +142,7 @@ impl Page {
                 p,
                 Rect::from_center_size(c, Delta::splat(9.)),
                 2,
-                WHITE,
+                PAPER,
                 GREEN,
             );
         }

@@ -72,6 +72,11 @@ mod pdf;
 #[path = "pdf_windows.rs"]
 mod pdf;
 
+/// Shared vector backend for native print primitives, with no slide/page fill.
+pub(super) fn vector(out: &mut Writer, shape: &Shape, bounds: [f32; 4], scale: f32) {
+    pdf::geometry(out, shape, bounds, scale);
+}
+
 pub(crate) fn draw_slide(out: &mut Writer, slide: &Slide, box_rect: [f32; 4], scale: f32) {
     let [x, y, w, h] = box_rect;
     #[cfg(target_os = "macos")]

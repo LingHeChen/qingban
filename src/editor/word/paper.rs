@@ -89,7 +89,7 @@ impl Paper {
     pub(super) fn paint(&self, ui: &mut Pane, v: &mut View, d: &Word, page: usize, origin: Delta) {
         let sheet = &self.pages[page];
         let r = sheet.rect.translate(origin);
-        frame(ui.painter(), r, 1, WHITE, LINE);
+        frame(ui.painter(), r, 1, PAPER, LINE);
         let s = self.geometry[1];
         for image in &sheet.floating {
             edit::image(ui, v, &image.pic, scaled(r.min, image.rect, s));

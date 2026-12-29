@@ -1,11 +1,11 @@
 use super::*;
 use std::ops::{Range, RangeInclusive};
-pub(super) const INK: Ink = Ink(0x2b383cff);
-pub(super) const GREEN: Ink = Ink(0x087a68ff);
-const MUTED: Ink = Ink(0x707e85ff);
-const LINE: Ink = Ink(0xdce3e5ff);
-const HOVER: Ink = Ink(0xeff3f4ff);
-const MINT: Ink = Ink(0xe3f4efff);
+pub(super) const INK: Ink = Ink::pair(0x2b383c, 0xdce5e7);
+pub(super) const GREEN: Ink = Ink::pair(0x087a68, 0x66d9bc);
+const MUTED: Ink = Ink::pair(0x707e85, 0xa6b6bb);
+const LINE: Ink = Ink::pair(0xdce3e5, 0x3d474b);
+const HOVER: Ink = Ink::pair(0xeff3f4, 0x30383c);
+const MINT: Ink = Ink::pair(0xe3f4ef, 0x183f38);
 
 pub trait Widget {
     fn show_in(self, u: &mut Pane, size: Option<Delta>) -> Hit;
@@ -180,7 +180,7 @@ pub(super) fn selection(
         brush.rect_filled(
             Rect::from_min_size(origin + vec2(x, row.y), vec2(right - x, row.height)),
             1,
-            Ink(0xa6dcd487),
+            Ink::pair_rgba(0xa6dcd487, 0x36af986b),
         )
     }
 }
@@ -298,7 +298,8 @@ impl Pane {
             vec2(self.available_width(), 1.)
         };
         let r = self.reserve(size);
-        self.painter().rect_filled(r, 0, Ink(0xe7ecedff));
+        self.painter()
+            .rect_filled(r, 0, Ink::pair(0xe7eced, 0x343e42));
     }
     fn toggle(&mut self, selected: bool, radio: bool, s: impl Into<Caption>) -> Hit {
         let width = if self.layout.horizontal {
@@ -319,20 +320,20 @@ impl Pane {
         brush.rect(
             mark,
             if radio { 8 } else { 4 },
-            if selected { tint } else { Ink::WHITE },
+            if selected { tint } else { Ink::PANEL },
             Stroke::new(
                 1.,
                 if response.hovered() || selected {
                     tint
                 } else {
-                    Ink(0xb7c4c8ff)
+                    Ink::pair(0xb7c4c8, 0x63757a)
                 },
             ),
             StrokeKind::Inside,
         );
         if selected {
             if radio {
-                brush.circle_filled(mark.center(), 3., Ink::WHITE)
+                brush.circle_filled(mark.center(), 3., Ink::PANEL)
             } else {
                 brush.add(Primitive::line(
                     vec![
@@ -340,7 +341,7 @@ impl Pane {
                         mark.min + vec2(6.5, 10.5),
                         mark.min + vec2(12., 4.5),
                     ],
-                    Stroke::new(1.7, Ink::WHITE),
+                    Stroke::new(1.7, Ink::PANEL),
                 ))
             }
         }
@@ -586,7 +587,7 @@ impl<T: Number> Widget for DragValue<'_, T> {
             u.painter().rect(
                 r,
                 5,
-                if h.hovered() { HOVER } else { Ink::WHITE },
+                if h.hovered() { HOVER } else { Ink::PANEL },
                 Stroke::new(1., LINE),
                 StrokeKind::Inside,
             );

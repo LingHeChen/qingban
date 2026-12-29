@@ -260,38 +260,69 @@ impl Align2 {
     }
 }
 
-/// RGBA with straight alpha, stored in GPUI's native byte order.
+/// Document colors have one fixed RGBA. Interface colors carry their light
+/// and dark variants through layout, blending and clipping. Never infer a
+/// theme from a numeric color that may have come from the user's file.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash)]
-pub struct Ink(pub u32);
+pub struct Ink(pub u32, u32);
 impl Ink {
-    pub const WHITE: Self = Self(0xffff_ffff);
-    pub const BLACK: Self = Self(0x0000_00ff);
-    pub const TRANSPARENT: Self = Self(0);
+    pub const WHITE: Self = Self::fixed(0xffff_ffff);
+    pub const BLACK: Self = Self::fixed(0x0000_00ff);
+    pub const TRANSPARENT: Self = Self::fixed(0);
+    pub const PANEL: Self = Self::pair(0xffffff, 0x202528);
+    pub const fn fixed(rgba: u32) -> Self {
+        Self(rgba, rgba)
+    }
+    pub const fn pair(light: u32, dark: u32) -> Self {
+        Self((light << 8) | 255, (dark << 8) | 255)
+    }
+    pub const fn pair_rgba(light: u32, dark: u32) -> Self {
+        Self(light, dark)
+    }
     pub const fn from_rgb(r: u8, g: u8, b: u8) -> Self {
-        Self(u32::from_be_bytes([r, g, b, 255]))
+        Self::fixed(u32::from_be_bytes([r, g, b, 255]))
     }
     pub const fn from_black_alpha(a: u8) -> Self {
-        Self(a as u32)
+        Self::fixed(a as u32)
     }
     pub const fn from_white_alpha(a: u8) -> Self {
-        Self(0xffffff00 | a as u32)
+        Self::fixed(0xffffff00 | a as u32)
     }
     pub fn fade(self, alpha: f32) -> Self {
-        Self(self.0 & 0xffffff00 | (((self.0 & 255) as f32 * alpha).round() as u8) as u32)
+        let fade = |c: u32| c & 0xffffff00 | ((c & 255) as f32 * alpha).round() as u8 as u32;
+        Self(fade(self.0), fade(self.1))
     }
     pub fn mix(self, other: Self, f: f32) -> Self {
-        let mut a = self.0.to_be_bytes();
-        for (x, y) in a.iter_mut().zip(other.0.to_be_bytes()) {
-            *x = (*x as f32 * (1. - f) + y as f32 * f).round() as u8;
-        }
-        Self(u32::from_be_bytes(a))
+        let blend = |left: u32, right: u32| {
+            let mut a = left.to_be_bytes();
+            for (x, y) in a.iter_mut().zip(right.to_be_bytes()) {
+                *x = (*x as f32 * (1. - f) + y as f32 * f).round() as u8;
+            }
+            u32::from_be_bytes(a)
+        };
+        Self(blend(self.0, other.0), blend(self.1, other.1))
+    }
+    pub fn rgba(self) -> u32 {
+        if dark() { self.1 } else { self.0 }
     }
     pub fn native(self) -> gpui::Hsla {
-        gpui::rgba(self.0).into()
+        gpui::rgba(self.rgba()).into()
     }
     pub fn visible(self) -> bool {
-        self.0 & 255 != 0
+        self.rgba() & 255 != 0
     }
+}
+
+thread_local! {
+    // Only GPUI's UI thread shapes glyphs and paints. The application has
+    // one appearance shared by its native shell, editors and popovers.
+    static DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub(crate) fn dark() -> bool {
+    DARK.get()
+}
+pub(crate) fn set_dark(on: bool) -> bool {
+    DARK.replace(on) != on
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stroke {

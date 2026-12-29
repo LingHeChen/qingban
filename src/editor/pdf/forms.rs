@@ -540,7 +540,10 @@ pub(super) fn paint(ui: &mut Pane, paper: Rect, v: &mut View) {
         }
         let fill = rgb(0x397CC8);
         let p = ui.painter().with_clip_rect(rect);
-        p.rect_filled(rect, 1, WHITE);
+        // This overlay covers the original field on white PDF paper.
+        let text_color = rgb(0x20292c);
+        let accent = rgb(0x087a68);
+        p.rect_filled(rect, 1, PAPER);
         p.rect_filled(
             rect,
             1,
@@ -556,7 +559,12 @@ pub(super) fn paint(ui: &mut Pane, paper: Rect, v: &mut View) {
                 }
             );
             if multiline {
-                let layout = p.layout(s.to_owned(), font(size), INK, (rect.width() - 6.).max(1.));
+                let layout = p.layout(
+                    s.to_owned(),
+                    font(size),
+                    text_color,
+                    (rect.width() - 6.).max(1.),
+                );
                 p.paragraph(rect.min + vec2(3., 2.), layout);
             } else {
                 label(
@@ -565,15 +573,15 @@ pub(super) fn paint(ui: &mut Pane, paper: Rect, v: &mut View) {
                     Align2::LEFT_CENTER,
                     s,
                     font(size),
-                    INK,
+                    text_color,
                 );
             }
         } else if matches!(value,FormValue::Selected(Some(n)) if *n==w.option) {
             let side = rect.width().min(rect.height());
             if field.kind == FormKind::Radio {
-                p.circle_filled(rect.center(), side * 0.31, GREEN);
+                p.circle_filled(rect.center(), side * 0.31, accent);
             } else {
-                on_center(&p, Icon::Check, rect.center(), side, GREEN);
+                on_center(&p, Icon::Check, rect.center(), side, accent);
             }
         }
         ui.painter().rect_stroke(
@@ -581,7 +589,7 @@ pub(super) fn paint(ui: &mut Pane, paper: Rect, v: &mut View) {
             2,
             Stroke::new(
                 if active { 2. } else { 1. },
-                if active { GREEN } else { fill },
+                if active { accent } else { fill },
             ),
             StrokeKind::Inside,
         );

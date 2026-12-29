@@ -1,6 +1,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Library {
     pub(super) recent: Vec<PathBuf>,
     pub(super) stars: Vec<PathBuf>,
@@ -8,6 +9,8 @@ pub(super) struct Library {
     pub(super) page_swipes: PageSwipes,
     #[serde(default)]
     pub(super) recovery_off: bool,
+    #[serde(default, deserialize_with = "settings::read_preferences")]
+    pub(super) preferences: settings::Preferences,
 }
 pub(super) struct Home {
     pub(super) files: Library,
@@ -120,7 +123,7 @@ impl Home {
     }
     // Stable identities keep a popup attached to its file even when finishing
     // a background workbook load moves a different item to the top.
-    fn index(&mut self) {
+    pub(super) fn index(&mut self) {
         let old = std::mem::take(&mut self.keys);
         for path in self.files.recent.iter().chain(&self.files.stars) {
             self.keys.entry(path.clone()).or_insert_with(|| {
@@ -151,6 +154,9 @@ impl Home {
     }
     pub fn record(&mut self, p: &Path) {
         self.sizes.remove(p);
+        if self.files.preferences.private_recent {
+            return;
+        }
         self.files.recent.retain(|q| q != p);
         self.files.recent.insert(0, p.into());
         self.files.recent.truncate(60);

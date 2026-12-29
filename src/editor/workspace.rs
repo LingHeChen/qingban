@@ -194,6 +194,13 @@ impl App {
             self.home.sizes.extend(sizes);
         }
     }
+    pub(crate) fn new_dialog(&self) -> bool {
+        self.prompt == Some(Prompt::New)
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn settings_open(&self) -> bool {
+        self.prompt == Some(Prompt::Settings)
+    }
     pub fn has_dialog(&self) -> bool {
         matches!(
             self.prompt,
@@ -205,7 +212,7 @@ impl App {
             Prompt::New => ("new", String::new()),
             Prompt::Help => ("help", String::new()),
             Prompt::Updates => ("updates", String::new()),
-            Prompt::Recovery | Prompt::Palette => return None,
+            Prompt::Settings | Prompt::Recovery | Prompt::Palette => return None,
             Prompt::Close(i, _) => ("close", self.tabs[i].name.clone()),
             #[cfg(feature = "mcp")]
             Prompt::Agent | Prompt::Access => return None,
@@ -506,6 +513,7 @@ impl App {
             .cloned();
         let action = match cmd {
             "home" => Command::Home,
+            "settings" => Command::Settings,
             "open" => Command::Open,
             "menu" => Command::NewMenu,
             "palette" if self.current.is_some() => Command::Palette,
@@ -571,10 +579,7 @@ impl App {
             "find" => {
                 if let Some(i) = self.current {
                     let v = &mut self.tabs[i].view;
-                    v.find.pause();
-                    v.find.open = !v.find.open;
-                    v.find.focus = v.find.open;
-                    v.find.stale = true;
+                    v.find.toggle(ctx, false);
                 } else {
                     self.home.focus = true;
                 }

@@ -512,7 +512,16 @@ impl App {
                 session.page = 0;
                 session.initial = Some(0);
             }
-            session.change(true);
+            // A Markdown outline never changes the text or the pages. Keep the
+            // current page, selection and laid-out figures when possible.
+            let mut redraw = false;
+            if before.markdown_borders != session.settings.markdown_borders
+                && let Some(plan) = session.plan.as_mut().and_then(Arc::get_mut)
+            {
+                plan.set_markdown_borders(session.settings.markdown_borders);
+                redraw = plan.settings() == &session.settings;
+            }
+            session.change(!redraw);
             ctx.request_repaint();
         } else if action == Action::Cancel {
             if let Some(job) = &session.job {
@@ -541,8 +550,9 @@ impl Preview {
             return Action::None;
         }
         let key = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
+        // Repeating the preview shortcut must never submit a print job.
         if key(Modifiers::COMMAND, Key::P) {
-            return Action::Print;
+            return Action::Back;
         }
         if self.editable && key(Modifiers::COMMAND, Key::E) {
             return Action::Export;

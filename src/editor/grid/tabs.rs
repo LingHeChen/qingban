@@ -232,8 +232,15 @@ pub(super) fn show(ui: &mut Pane, book: &mut Book, v: &mut View, r: Rect, cmd: &
                     }
                 }
                 if current || resp.hovered() || moving {
-                    u.painter()
-                        .rect_filled(rect, 0, if moving { rgb(0xe0f4ee) } else { WHITE });
+                    u.painter().rect_filled(
+                        rect,
+                        0,
+                        if moving {
+                            pair(0xe0f4ee, 0x183f38)
+                        } else {
+                            WHITE
+                        },
+                    );
                 }
                 if current {
                     u.painter().rect_filled(

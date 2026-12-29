@@ -496,13 +496,16 @@ impl Session {
                     SUB,
                 )
             } else if self.mode == Mode::Text && !warning.is_empty() {
-                (warning, rgb(0xa26714))
+                (warning, pair(0xa26714, 0xffbb6c))
             } else if let Some(tab) = tabs
                 .into_iter()
                 .flatten()
                 .find(|t| !t.import_warning.is_empty())
             {
-                (format!("兼容模式 · {}", tab.import_warning), rgb(0xa26714))
+                (
+                    format!("兼容模式 · {}", tab.import_warning),
+                    pair(0xa26714, 0xffbb6c),
+                )
             } else if self.mode == Mode::Pages
                 && let Some(page) = self.pages.stats.get(self.pages.index)
             {

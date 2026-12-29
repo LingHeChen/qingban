@@ -54,7 +54,7 @@ pub(super) fn dialog(ctx: &CanvasContext, d: &Pdf, v: &mut View, cmd: &mut Comma
                     .size(13.)
                     .color(GREEN),
             ),
-            Err(e) => u.label(Caption::new(e.to_string()).size(13.).color(rgb(0xb6382c))),
+            Err(e) => u.label(Caption::new(e.to_string()).size(13.).color(RED)),
         };
         u.add_space(6.);
         let notice =

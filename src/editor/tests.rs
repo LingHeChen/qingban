@@ -9,6 +9,7 @@ mod office_workflow;
 mod pdf_content;
 mod presentation;
 mod runtime_bench;
+mod settings_page;
 mod trackpad;
 mod word_forms;
 use super::*;
@@ -2133,6 +2134,28 @@ fn print_preview_sheet_commands_and_invalid_page_range() {
     assert!(h.app.preview.is_none());
     assert_eq!(h.app.tabs.len(), 1);
     assert_eq!(h.sheet().input((119, 5)), "最后一行");
+}
+
+#[test]
+fn markdown_border_switches_keep_all_pages_and_source() {
+    let mut h = Harness::new();
+    h.size = vec2(830., 555.);
+    let input = format!(
+        "# Summary\n\nUse `run`.\n\n~~~rust\n{}~~~\n\nEnd\n",
+        "    run();\n".repeat(56)
+    );
+    let body = Body::read(Kind::Markdown, input.as_bytes().to_vec()).unwrap();
+    h.app.add("notes.md".into(), None, body);
+    h.key(Key::E, Modifiers::COMMAND);
+    h.wait_preview();
+    assert!(h.painted("已选 2 页 · 共 2 页", Rect::EVERYTHING).is_some());
+    for button in ["代码块边框", "Mermaid 边框", "重置"] {
+        h.print_button(button);
+        h.wait_preview();
+        assert!(h.painted("已选 2 页 · 共 2 页", Rect::EVERYTHING).is_some());
+    }
+    h.print_button("返回");
+    assert_eq!(h.tab().body.bytes().unwrap(), input.as_bytes());
 }
 
 #[test]

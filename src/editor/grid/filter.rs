@@ -891,7 +891,7 @@ pub(super) fn panel(ui: &mut Pane, area: &mut Rect, book: &Book, v: &mut View, c
     body.style_mut().spacing.interact_size.y = 32.;
     body.style_mut().spacing.button_padding = vec2(9., 5.);
     body.style_mut().radius = 5.;
-    body.style_mut().border = Stroke::new(1.0_f32, rgb(0xd7e0e2));
+    body.style_mut().border = Stroke::new(1.0_f32, pair(0xd7e0e2, 0x425053));
     body.style_mut().fill = WHITE;
     Scroller::vertical()
         .auto_shrink([false, false])
@@ -985,8 +985,15 @@ pub(super) fn panel(ui: &mut Pane, area: &mut Rect, book: &Book, v: &mut View, c
     reset |= compact(&mut actions, None, "重置", false);
     actions.with_layout(Layout::right_to_left(Align::Center), |u| {
         let (r, resp) = u.allocate_exact_size(vec2(102., 34.), Interaction::click());
-        u.painter()
-            .rect_filled(r, 6, if resp.hovered() { rgb(0x006754) } else { GREEN });
+        u.painter().rect_filled(
+            r,
+            6,
+            if resp.hovered() {
+                pair(0x006754, 0x8ae6cd)
+            } else {
+                GREEN
+            },
+        );
         label(
             u.painter(),
             r.center(),

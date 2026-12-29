@@ -25,6 +25,37 @@ def registry():
         return {}
 
 
+EXTENSIONS = ("docx", "doc", "xlsx", "xls", "csv", "pptx", "ppt", "pdf", "md")
+CAPABILITIES = r"Software\QingbanDesktop\Capabilities"
+
+
+def user_value(path, name):
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            return winreg.QueryValueEx(key, name)[0]
+    except FileNotFoundError:
+        return None
+
+
+def defaults():
+    base = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts"
+    return [(user_value(fr"{base}\.{ext}\UserChoice", "ProgId"),
+             user_value(fr"Software\Classes\.{ext}", "")) for ext in EXTENSIONS]
+
+
+def associations(installed, previous):
+    pkg.check(defaults() == previous, "Changed the user's document defaults")
+    registration = user_value(r"Software\RegisteredApplications", "轻办")
+    pkg.check(registration == (CAPABILITIES if installed else None), "Default app registration mismatch")
+    for ext in EXTENSIONS:
+        name = "QingbanDesktop." + ext
+        assoc = user_value(CAPABILITIES + r"\FileAssociations", "." + ext)
+        command = user_value(fr"Software\Classes\{name}\shell\open\command", "")
+        candidate = user_value(fr"Software\Classes\.{ext}\OpenWithProgids", name)
+        expected = (name, f'"{installed / "Qingban.exe"}" "%1"', "") if installed else (None, None, None)
+        pkg.check((assoc, command, candidate) == expected, f"Incorrect handler for .{ext}")
+
+
 def files(root):
     return {name: pkg.checksum(root / name) for name in sorted(win.FILES)}
 
@@ -80,6 +111,8 @@ def main():
     installed = Path(os.environ["LOCALAPPDATA"]) / "Programs/QingbanDesktop"
     link = Path(os.environ["APPDATA"]) / r"Microsoft\Windows\Start Menu\Programs\轻办\轻办.lnk"
     pkg.check(not installed.exists() and not registry() and not link.exists(), "Existing installation")
+    previous = defaults()
+    associations(None, previous)
     with tempfile.TemporaryDirectory(prefix="Qingban-test-") as tmp:
         dest = Path(tmp) / "免安装 版"
         with ZipFile(portable) as z:
@@ -91,6 +124,7 @@ def main():
         pkg.check(files(app) == hashes, "Portable files changed after launch")
         print("Verified ZIP launch from a Unicode path", flush=True)
 
+        associations(None, previous)
         for action in ("Install", "Reinstall"):
             subprocess.run([setup, "/S"], check=True, timeout=180)
             pkg.check(link.is_file() and registry() == {
@@ -98,6 +132,7 @@ def main():
                 "InstallLocation": str(installed),
                 "UninstallString": '"' + str(installed / "Uninstall.exe") + '"',
             }, f"{action} metadata mismatch")
+            associations(installed, previous)
             pkg.check(files(installed) == hashes, "Setup and ZIP payloads differ")
             print(action + " passed. Checked every installed file and the Start menu link.", flush=True)
 
@@ -111,6 +146,7 @@ def main():
             time.sleep(0.5)
         else:
             raise SystemExit("Uninstall left application files, registry entries or the shortcut")
+        associations(None, previous)
         pkg.check(guard.read_text(encoding="utf-8") == "preserve", "User data lost on uninstall")
         print("Verified uninstall and preservation of user files")
 

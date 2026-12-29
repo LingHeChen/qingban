@@ -1657,7 +1657,7 @@ fn word_shift_drag_across_pages_uses_display_time_and_stops_on_release_or_blur()
             .iter()
             .find_map(|s| match &s.shape {
                 Primitive::Quad { rect, fill, .. }
-                    if *fill == WHITE && rect.height() > h.size.y =>
+                    if *fill == PAPER && rect.height() > h.size.y =>
                 {
                     Some((rect.top(), s.clip_rect))
                 }

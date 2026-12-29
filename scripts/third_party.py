@@ -27,7 +27,7 @@ def collect(media=False):
         root = Path(pkg["manifest_path"]).parent
         ids = []
         for file in sorted(root.iterdir()):
-            if not file.name.lower().startswith(("license", "licence", "notice", "copyright", "copying")):
+            if not file.name.lower().startswith(("license", "licence", "notice", "copyright", "copying", "third_party_notices")):
                 continue
             if not file.is_file():
                 continue

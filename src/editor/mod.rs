@@ -19,6 +19,8 @@ mod pdf;
 mod printing;
 mod recovery;
 mod search;
+mod settings;
+mod sidebar;
 mod slides;
 pub(crate) use slides::speaker::{PreviewTarget, SlidePreviews};
 mod theme;
@@ -64,6 +66,7 @@ enum Command {
     Compare,
     Print,
     Undo(bool),
+    Settings,
     Help,
     Palette,
     NewMenu,
@@ -73,6 +76,7 @@ enum Command {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Prompt {
+    Settings,
     Recovery,
     Palette,
     Close(usize, bool),
@@ -92,6 +96,7 @@ struct View {
     focus: Option<usize>,
     jump: bool,
     sidebar: bool,
+    rail: sidebar::Rail,
     word_ruler: bool,
     word_outline: Option<Box<word::Outline>>,
     zoom: f32,
@@ -468,6 +473,7 @@ pub struct App {
     #[cfg(feature = "mcp")]
     agent: agent::Agent,
     home: home::Home,
+    settings: settings::State,
     recovery: recovery::Manager,
     updates: updates::Updates,
     tabs: Vec<Tab>,
@@ -489,6 +495,7 @@ impl App {
             #[cfg(feature = "mcp")]
             agent: agent::Agent::load(ctx),
             home: home::Home::load(),
+            settings: Default::default(),
             recovery: recovery::Manager::load(),
             updates: updates::Updates::load(ctx),
             tabs: vec![],
@@ -532,7 +539,9 @@ impl App {
     fn add(&mut self, name: String, path: Option<PathBuf>, body: Body) {
         self.next += 1;
         self.current = Some(self.tabs.len());
-        self.tabs.push(Tab::new(self.next, name, path, body));
+        let mut tab = Tab::new(self.next, name, path, body);
+        self.home.files.preferences.apply(&mut tab);
+        self.tabs.push(tab);
     }
     fn open(&mut self, path: PathBuf) -> Result<()> {
         let path = path
@@ -933,6 +942,7 @@ impl App {
             }
             #[cfg(feature = "mcp")]
             Agent => self.prompt = Some(Prompt::Agent),
+            Settings => self.open_settings(ctx),
             Help => self.prompt = Some(Prompt::Help),
             Palette => self.open_palette(ctx),
             NewMenu => self.prompt = Some(Prompt::New),
@@ -970,7 +980,7 @@ impl App {
             return CloseAll;
         }
         if key(cmd, Key::Comma) {
-            return Help;
+            return Settings;
         }
         if key(cmd, Key::W) {
             return self.current.map_or(CloseAll, Close);
@@ -1020,12 +1030,7 @@ impl App {
                 key(cmd, Key::H)
             };
             if edit_matches || key(cmd, Key::F) {
-                v.find.open = true;
-                v.find.focus = true;
-                v.find.stale = true;
-                if edit_matches {
-                    v.find.replace = true;
-                }
+                v.find.toggle(ctx, edit_matches);
             }
             if !v.find.focused(ctx) && !word::outline_focused(ctx) {
                 if key(shift, Key::Z) || key(cmd, Key::Y) {
@@ -1042,8 +1047,7 @@ impl App {
                 v.scale(1.)
             }
             if v.find.open && !Popup::is_any_open(ctx) && key(Modifiers::NONE, Key::Escape) {
-                v.find.open = false;
-                v.find.pause();
+                v.find.close(ctx);
             }
         } else if key(cmd, Key::F) {
             self.home.focus = true
@@ -1051,6 +1055,10 @@ impl App {
         None
     }
     fn modal(&mut self, ctx: &CanvasContext) {
+        if self.prompt == Some(Prompt::Settings) {
+            self.settings_dialog(ctx);
+            return;
+        }
         if self.prompt == Some(Prompt::Palette) {
             self.palette_dialog(ctx);
             return;
@@ -1077,7 +1085,9 @@ impl App {
 }
 impl App {
     pub(crate) fn draw(&mut self, ctx: &CanvasContext) {
+        self.sync_appearance();
         self.draw_content(ctx);
+        self.save_sidebar_size();
         self.poll_recovery(ctx);
     }
     fn draw_content(&mut self, ctx: &CanvasContext) {
@@ -1133,18 +1143,9 @@ impl App {
         // Luau overlays own the pointer and keyboard until a choice is made.
         // Disabling the document widgets here would surrender the active
         // TextField cursor on every frame, even when the user presses Cancel.
-        if self.has_dialog() {
-            ctx.input_mut(|i| {
-                i.events.retain(|e| {
-                    matches!(
-                        e,
-                        Event::Key {
-                            key: Key::Escape,
-                            ..
-                        }
-                    )
-                })
-            });
+        if self.new_dialog() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
+            self.prompt = None;
+            ctx.request_repaint();
         }
         // Keep the document data and undo history in background tabs, but
         // never keep their decoded display images resident in the GPU.
@@ -1170,6 +1171,12 @@ impl App {
                 ui.disable()
             }
             if let Some(i) = self.current {
+                // Some editors read raw keys even when their controls are
+                // disabled. Esc dismissing a modal must never undo a cell.
+                let modal_input = self
+                    .prompt
+                    .is_some()
+                    .then(|| ctx.input_mut(InputState::suspend));
                 let t = &mut self.tabs[i];
                 let mut content = sub(ui, area, ("editor", t.id));
                 // Clipboard edits are standalone undo steps, even during
@@ -1181,6 +1188,9 @@ impl App {
                 });
                 let resume = self.comparison.as_ref().is_some_and(|s| s.contains(t.id));
                 let action = edit::show(&mut content, t, resume);
+                if let Some(input) = modal_input {
+                    ctx.input_mut(|i| *i = input);
+                }
                 if t.view.changed && clipboard_edit {
                     t.view.group = None;
                 }
@@ -1246,13 +1256,7 @@ impl App {
         }
         if ctx.input(|i| i.hovering_file) {
             let p = ctx.brush(Order::Tooltip);
-            frame(
-                &p,
-                screen.shrink(10.),
-                10,
-                Ink::from_white_alpha(240),
-                GREEN,
-            );
+            frame(&p, screen.shrink(10.), 10, WHITE.fade(0.94), GREEN);
             label(
                 &p,
                 screen.center(),

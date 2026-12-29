@@ -104,6 +104,7 @@ impl Scan {
 pub struct Find {
     pub open: bool,
     pub focus: bool,
+    previous: Option<Id>,
     pub stale: bool,
     query: String,
     replacement: String,
@@ -123,8 +124,47 @@ pub struct Find {
     pdf: pdf_find::State,
 }
 impl Find {
+    pub(super) fn toggle(&mut self, ctx: &CanvasContext, replace: bool) {
+        if self.open && (!replace || self.replace) {
+            self.close(ctx);
+        } else {
+            self.show_bar(ctx, replace);
+        }
+    }
+    pub(super) fn show_bar(&mut self, ctx: &CanvasContext, replace: bool) {
+        if !self.open {
+            self.previous = ctx.memory(|m| m.focused());
+        }
+        self.pause();
+        self.open = true;
+        self.replace = replace;
+        set_selection(ctx, Id::new("search-input"), 0, self.query.chars().count());
+        self.focus = true;
+        self.stale = true;
+        ctx.request_repaint();
+    }
+    pub(super) fn close(&mut self, ctx: &CanvasContext) {
+        // Keep the query for next time. Never steal focus from a document
+        // field the user has since clicked back into.
+        if self.focused(ctx) {
+            ctx.memory_mut(|m| {
+                m.stop_text_input();
+                if let Some(id) = self.previous {
+                    m.request_focus(id);
+                }
+            });
+        }
+        self.previous = None;
+        self.open = false;
+        self.focus = false;
+        self.pause();
+        ctx.request_repaint();
+    }
     pub fn focused(&self, ctx: &CanvasContext) -> bool {
-        self.open&&ctx.memory(|m|matches!(m.focused(),Some(id) if id==Id::new("search-input")||id==Id::new("replace-input")))
+        self.open
+            && ctx.memory(|m| {
+                m.has_focus(Id::new("search-input")) || m.has_focus(Id::new("replace-input"))
+            })
     }
     pub(super) fn cell_hit(&self, sheet: usize, row: usize, col: usize) -> bool {
         self.open && !self.hits.is_empty() && self.hits.binary_search(&(sheet, row, col)).is_ok()
@@ -457,8 +497,7 @@ pub fn show(ui: &mut Pane, body: &mut Body, v: &mut View) {
     }
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if tool(ui, Icon::Close, "关闭   Esc") {
-            v.find.open = false;
-            v.find.pause();
+            v.find.close(ui.ctx());
         }
     });
 }

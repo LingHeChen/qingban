@@ -235,7 +235,7 @@ impl Dialog {
 
     fn picture(&mut self, u: &mut Pane, area: Rect, pages: &[usize]) {
         let p = u.painter();
-        p.rect_filled(area, 7, rgb(0xf1f4f5));
+        p.rect_filled(area, 7, pair(0xf1f4f5, 0x151b1f));
         let available = area.shrink(9.);
         if let Some(preview) = &self.preview {
             let scale =

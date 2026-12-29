@@ -106,7 +106,7 @@ impl Pad {
             self.drawing = false;
         }
         let brush = u.painter();
-        frame(brush, rect, 6, WHITE, LINE);
+        frame(brush, rect, 6, PAPER, LINE);
         let baseline = rect.left_bottom() + vec2(14., -28.);
         line(brush, baseline, baseline + vec2(W - 28., 0.), LINE);
         if self.strokes.is_empty() {
@@ -116,7 +116,7 @@ impl Pad {
                 Align2::CENTER_CENTER,
                 "在这里按住鼠标或触控板签写",
                 font(14.),
-                SUB,
+                rgb(0x606b70),
             );
         }
         let ink = rgb(self.color());
@@ -286,7 +286,7 @@ pub(super) fn dialog(ctx: &CanvasContext, v: &mut View) {
             }
         });
         if let Some(msg) = &pad.message {
-            u.label(Caption::new(msg).size(13.).color(rgb(0xb6382c)));
+            u.label(Caption::new(msg).size(13.).color(RED));
         }
         u.add_space(9.);
         u.horizontal(|u| {

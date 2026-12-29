@@ -271,7 +271,7 @@ fn preview(u: &mut Pane, report: &Report) {
                 report.formulas.cached
             ))
             .size(13.)
-            .color(rgb(0x914515)),
+            .color(pair(0x914515, 0xffbc78)),
         );
     } else {
         note(

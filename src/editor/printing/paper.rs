@@ -94,8 +94,8 @@ impl Preview {
                                 1,
                                 Ink::from_black_alpha(9),
                             );
-                            p.rect_filled(paper.expand(1.), 1, rgb(0xdce0e2));
-                            p.rect_filled(paper, 0, WHITE);
+                            p.rect_filled(paper.expand(1.), 1, pair(0xdce0e2, 0x363e41));
+                            p.rect_filled(paper, 0, PAPER);
                             p.image(&tex, paper);
                         });
                     let step = ui.page_turn("print-preview", space, content.x <= space.width());

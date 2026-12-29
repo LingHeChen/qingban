@@ -68,7 +68,7 @@ fn chip(ui: &mut Pane, area: Area, rows: Option<&[usize]>) {
         .on_hover_text(format!("{}   #{:06X}", c.english, c.rgb));
 }
 const TRUST_NOTE: &str = "此连接可免确认读取全部已打开和之后打开的表格，包括未保存、隐藏和筛选掉的内容。插入图表仍需逐次确认。断开连接或手动退出后失效。";
-const AMBER: Ink = rgb(0x914515);
+const AMBER: Ink = pair(0x914515, 0xffbc78);
 impl Agent {
     fn clients_panel(&mut self, ui: &mut Pane) {
         if self.clients.is_empty() {

@@ -369,6 +369,13 @@ impl View {
         }
         let mods = modifiers(e.keystroke.modifiers);
         self.input.mods = mods;
+        if e.is_held
+            && mods.command
+            && matches!(k, Key::F | Key::G | Key::H | Key::N | Key::Comma | Key::P)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if self.editor.presenting()
             && e.is_held
             && matches!(
@@ -390,7 +397,13 @@ impl View {
             return;
         }
         if self.editor.has_dialog() {
-            if k == Key::Escape {
+            if k == Key::Escape
+                || (self.editor.new_dialog()
+                    && mods.command
+                    && !mods.alt
+                    && !mods.shift
+                    && k == Key::N)
+            {
                 self.dispatch("dialog.cancel", "", cx);
             }
             if k == Key::Enter && !e.is_held && self.shell.has_action("dialog.save") {

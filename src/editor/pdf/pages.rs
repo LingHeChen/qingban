@@ -416,8 +416,14 @@ fn drag(ui: &Pane, hit: &Hit, d: &Pdf, v: &mut View, i: usize) -> Option<PageAct
     None
 }
 
-pub(super) fn rail(ui: &mut Pane, d: &mut Pdf, v: &mut View, r: &mut Rect, cmd: &mut Command) {
-    let w = if r.width() > 960. { 174. } else { 144. };
+pub(super) fn rail(
+    ui: &mut Pane,
+    d: &mut Pdf,
+    v: &mut View,
+    r: &mut Rect,
+    w: f32,
+    cmd: &mut Command,
+) -> Option<thumbnails::Batch> {
     let a = Rect::from_min_size(r.min, vec2(w, r.height()));
     r.min.x += w;
     let mut area = a;
@@ -426,23 +432,27 @@ pub(super) fn rail(ui: &mut Pane, d: &mut Pdf, v: &mut View, r: &mut Rect, cmd: 
     line(ui.painter(), a.right_top(), a.right_bottom(), LINE);
     if navigation::rail(ui, d, v, &mut area) {
         v.pdf.pages.reset();
-        return;
+        return None;
     }
     let mut thumbs = sub(ui, area.shrink2(vec2(9., 0.)), "pages");
     let height = w * 1.04;
-    let quick = v.pdf.flow.quick()
-        || v.pdf.pages.dragging.is_some()
+    let quick = v.pdf.pages.dragging.is_some()
         || ui.input(|i| {
             i.scroll.y.abs() > height * 0.5
                 && i.pointer.interact_pos().is_some_and(|p| area.contains(p))
         });
-    let mut scroll = Scroller::vertical().id_salt("thumbs");
+    let mut batch = thumbnails::Batch::new(thumbs.clip_rect(), quick);
+    let step = height + thumbs.spacing().item_spacing.y;
+    // Keep the center row anchored, except near the start where the active
+    // page can be above the center. In particular, page one stays at the top.
+    let origin = (area.height() * 0.5 - (v.index as f32 + 0.5) * step).max(0.);
+    let mut scroll = Scroller::vertical()
+        .id_salt("thumbs")
+        .zoom_anchor(step, vec2(0., origin));
     let skip = std::mem::take(&mut v.pdf.pages.skip_reveal);
     if (v.jump || v.pdf.flow.sync_sidebar) && !skip {
-        scroll = scroll.vertical_scroll_offset(
-            ((height + thumbs.spacing().item_spacing.y) * v.index as f32 - area.height() * 0.33)
-                .max(0.),
-        )
+        scroll =
+            scroll.vertical_scroll_offset((step * v.index as f32 - area.height() * 0.33).max(0.))
     }
     let mut action = None;
     let id = thumbs.id().with("pdf-thumb");
@@ -455,55 +465,15 @@ pub(super) fn rail(ui: &mut Pane, d: &mut Pdf, v: &mut View, r: &mut Rect, cmd: 
     let mut click = None;
     scroll.show_rows(&mut thumbs, height, d.pages.len(), |u, range| {
         let origin = u.min_rect().min;
-        let step = height + u.spacing().item_spacing.y;
         let visible = range.clone();
         for i in range {
             let (bounds, _) = u.allocate_exact_size(vec2(w - 18., height), Interaction::hover());
             let resp = u.interact(bounds, id.with(i), Interaction::click_and_drag());
-            let [pw, ph] = d.pages[i].size();
-            let scale = ((height - 44.) / ph).min((w - 52.) / pw);
-            let page = Rect::from_center_size(bounds.center() - vec2(0., 6.), vec2(pw, ph) * scale);
             let sel = v.pdf.pages.selected(i, v.index);
             if sel && v.pdf.pages.multiple() {
                 u.painter().rect_filled(bounds.shrink(1.), 5, MINT);
             }
-            if quick && !v.rendered.contains_key(&(i, 210)) {
-                u.painter().rect_filled(page, 1, HOVER);
-                label(
-                    u.painter(),
-                    page.center(),
-                    Align2::CENTER_CENTER,
-                    i + 1,
-                    heavy(18.),
-                    SUB,
-                );
-                u.ctx().request_repaint_after(Duration::from_millis(48));
-            } else {
-                render(u, d, v, i, page, true);
-            }
-            u.painter().rect_stroke(
-                page.expand(2.),
-                3,
-                Stroke::new(
-                    if sel { 1.8_f32 } else { 1.0_f32 },
-                    if sel {
-                        GREEN
-                    } else if resp.hovered() {
-                        SUB
-                    } else {
-                        LINE
-                    },
-                ),
-                StrokeKind::Outside,
-            );
-            label(
-                u.painter(),
-                bounds.center_bottom() - vec2(0., 8.),
-                Align2::CENTER_CENTER,
-                i + 1,
-                font(12.),
-                if sel { GREEN } else { SUB },
-            );
+            batch.add(i, bounds, sel, resp.hovered());
             if sel && v.pdf.pages.multiple() {
                 menus::show(&resp, |m| {
                     if let Some(choice) = menu(m, d, v) {
@@ -589,4 +559,5 @@ pub(super) fn rail(ui: &mut Pane, d: &mut Pdf, v: &mut View, r: &mut Rect, cmd: 
             page_action(ui.ctx(), d, v, cmd, act);
         }
     }
+    Some(batch)
 }

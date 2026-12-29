@@ -92,7 +92,7 @@ impl Bar {
             area: Rect::from_center_size(pos2(area.center().x, y), vec2(width, 50.)),
             floating,
             accent: if floating { rgb(0x79ead1) } else { GREEN },
-            foreground: if floating { WHITE } else { TEXT },
+            foreground: if floating { PAPER } else { TEXT },
             track: if floating {
                 Ink::from_white_alpha(68)
             } else {
@@ -280,7 +280,7 @@ impl Bar {
                         Align2::CENTER_CENTER,
                         time,
                         font(12.),
-                        WHITE,
+                        PAPER,
                     );
                 }
             }

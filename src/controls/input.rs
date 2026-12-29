@@ -357,6 +357,20 @@ impl std::ops::DerefMut for InputState {
     }
 }
 impl InputState {
+    /// Keep the document laid out in the same window while the active
+    /// dialog owns all events, including held keys, gestures and IME input.
+    pub fn suspend(&mut self) -> Self {
+        let input = std::mem::take(self);
+        self.screen_rect = input.screen_rect;
+        self.scale = input.scale;
+        self.time = input.time;
+        self.focused = input.focused;
+        self.fullscreen = input.fullscreen;
+        self.maximized = input.maximized;
+        self.page_swipes = input.page_swipes;
+        input
+    }
+
     pub fn key_pressed(&self, key: Key) -> bool {
         self.events
             .iter()

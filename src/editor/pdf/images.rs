@@ -307,7 +307,7 @@ impl Dialog {
             self.ready = None;
             self.last = None;
         }
-        u.painter().rect_filled(body, 7, rgb(0xf1f4f5));
+        u.painter().rect_filled(body, 7, pair(0xf1f4f5, 0x151b1f));
         if let Some(Ok(pic)) = &self.ready {
             pic.show(u, body.shrink(8.), self.joined);
             let [w, h] = pic.size;
@@ -375,7 +375,7 @@ impl Picture {
         let mut pane = sub(u, area, "images-preview");
         let paint = |u: &mut Pane, rect: Rect| {
             let p = u.painter();
-            p.rect_filled(rect, 0, WHITE);
+            p.rect_filled(rect, 0, PAPER);
             let mut y = 0;
             for ([tw, th], image) in &self.tiles {
                 let x = (self.size[0] - tw) / 2;

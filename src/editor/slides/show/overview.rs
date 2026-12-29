@@ -48,7 +48,7 @@ impl Overview {
             Align2::LEFT_CENTER,
             "幻灯片总览",
             heavy(18.),
-            WHITE,
+            PAPER,
         );
         if r.width() >= 720. {
             label(
@@ -65,7 +65,7 @@ impl Overview {
         p.rect_filled(
             back,
             6,
-            WHITE.fade(if response.hovered() { 0.21 } else { 0.1 }),
+            PAPER.fade(if response.hovered() { 0.21 } else { 0.1 }),
         );
         label(
             p,
@@ -73,7 +73,7 @@ impl Overview {
             Align2::CENTER_CENTER,
             "返回放映",
             font(13.5),
-            WHITE,
+            PAPER,
         );
         let area = Rect::from_min_max(header.left_bottom() + vec2(16., 4.), r.max - vec2(9., 12.));
         let key =
@@ -161,12 +161,12 @@ impl Overview {
                     let outline = if focused {
                         rgb(0x61d8b7)
                     } else if tile_hit.hovered() {
-                        WHITE
+                        PAPER
                     } else {
                         rgb(0x647073)
                     };
                     if tile_hit.hovered() {
-                        u.painter().rect_filled(tile, 6, WHITE.fade(0.07));
+                        u.painter().rect_filled(tile, 6, PAPER.fade(0.07));
                     }
                     super::super::draw(u, preview, d.width, &d.slides[page], v, false);
                     u.painter().rect_stroke(
@@ -185,7 +185,7 @@ impl Overview {
                             format!("第 {} 页", slot + 1)
                         },
                         font(13.),
-                        if focused { outline } else { WHITE },
+                        if focused { outline } else { PAPER },
                     );
                     if tile_hit.clicked() {
                         selected = Some(slot);

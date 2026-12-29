@@ -69,7 +69,7 @@ impl Default for TextFormat {
     fn default() -> Self {
         Self {
             font_id: Typeface::default(),
-            color: Ink(0x283334ff),
+            color: Ink::fixed(0x283334ff),
             italics: false,
             underline: Stroke::NONE,
             strikethrough: Stroke::NONE,

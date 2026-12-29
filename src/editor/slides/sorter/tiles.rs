@@ -168,7 +168,7 @@ fn paint(ui: &mut Pane, d: &Deck, v: &mut View, grid: &LayoutGrid, i: usize, res
                 SUB,
             );
         }
-        ui.painter().rect_filled(page, 0, WHITE.fade(0.48));
+        ui.painter().rect_filled(page, 0, PAPER.fade(0.48));
     }
 }
 

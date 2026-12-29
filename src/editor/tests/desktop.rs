@@ -22,7 +22,7 @@ fn trackpad_help_and_shortcuts_share_the_dialog_without_mutating_the_document() 
     let mut h = Harness::new();
     h.size = vec2(830., 555.);
     h.run(Command::New(Kind::Sheet));
-    h.key(Key::Comma, Modifiers::COMMAND);
+    h.run(Command::Help);
     let (mut shell, root) = h.shell();
     assert!(root.find("dialog.keys.touch").is_some());
     for (section, term) in [
@@ -57,7 +57,7 @@ fn trackpad_page_swipes_update_in_place_and_keep_existing_library_entries() {
     h.run(Command::New(Kind::Sheet));
     h.app.action(&h.ctx, "page_swipes", "off");
     assert_eq!(h.app.home.files.page_swipes, PageSwipes::Both);
-    h.key(Key::Comma, Modifiers::COMMAND);
+    h.run(Command::Help);
     let mut shell = crate::shell::Shell::new().unwrap();
     let model = |h: &Harness| {
         let mut m = h.app.model(830, 555);

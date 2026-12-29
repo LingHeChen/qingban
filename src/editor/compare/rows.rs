@@ -174,14 +174,22 @@ impl Rows {
             p.rect_filled(
                 Rect::from_center_size(center - vec2(0., 49.), Delta::splat(42.)),
                 21,
-                if partial { rgb(0xfff4da) } else { MINT },
+                if partial {
+                    pair(0xfff4da, 0x4c3920)
+                } else {
+                    MINT
+                },
             );
             on_center(
                 p,
                 if partial { Icon::Info } else { Icon::Check },
                 center - vec2(0., 49.),
                 23.,
-                if partial { rgb(0xa26714) } else { GREEN },
+                if partial {
+                    pair(0xa26714, 0xffbb6c)
+                } else {
+                    GREEN
+                },
             );
             label(
                 p,
@@ -265,7 +273,15 @@ impl Rows {
                 let p = u.painter().clone();
                 let active = self.current == i;
                 if active || h.hovered() {
-                    p.rect_filled(r, 0, if active { rgb(0xf2faf7) } else { PALE });
+                    p.rect_filled(
+                        r,
+                        0,
+                        if active {
+                            pair(0xf2faf7, 0x233631)
+                        } else {
+                            PALE
+                        },
+                    );
                 }
                 if active {
                     p.rect_filled(Rect::from_min_size(r.min, vec2(3., r.height())), 0, GREEN);
@@ -369,8 +385,8 @@ fn locations(ui: &mut Pane, r: Rect, report: &Report, index: usize) -> Option<us
     let edit = &report.edits[index];
     let (fg, bg) = match edit.change() {
         Change::Added => (GREEN, MINT),
-        Change::Removed => (RED, rgb(0xfcebe9)),
-        Change::Modified => (rgb(0x395ea6), rgb(0xe9effb)),
+        Change::Removed => (RED, pair(0xfcebe9, 0x47272d)),
+        Change::Modified => (pair(0x395ea6, 0xa1bbfb), pair(0xe9effb, 0x243550)),
     };
     let p = ui.painter().clone();
     let y = r.center().y + 2.;
@@ -418,9 +434,9 @@ fn locations(ui: &mut Pane, r: Rect, report: &Report, index: usize) -> Option<us
 
 fn emphasis(side: usize) -> TextFormat {
     let (color, background) = if side == 0 {
-        (rgb(0xab312d), rgb(0xffdfda))
+        (pair(0xab312d, 0xffaca8), pair(0xffdfda, 0x522b31))
     } else {
-        (rgb(0x006854), rgb(0xc9f1df))
+        (pair(0x006854, 0x81e3c4), pair(0xc9f1df, 0x1f5045))
     };
     TextFormat {
         font_id: heavy(15.),

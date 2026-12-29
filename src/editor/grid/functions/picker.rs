@@ -228,8 +228,15 @@ impl Picker {
                 }
                 let current = self.selected == i;
                 if current || hit.hovered() {
-                    u.painter()
-                        .rect_filled(rect, 4, if current { rgb(0xe0f4ee) } else { PALE });
+                    u.painter().rect_filled(
+                        rect,
+                        4,
+                        if current {
+                            pair(0xe0f4ee, 0x183f38)
+                        } else {
+                            PALE
+                        },
+                    );
                 }
                 hit.on_hover_cursor(Cursor::PointingHand);
                 label(

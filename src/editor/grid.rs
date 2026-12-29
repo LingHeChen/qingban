@@ -574,6 +574,25 @@ fn fitted_width(
     }
     width
 }
+// In a dark sheet the canvas is also the background of unfilled cells.
+// Adapt low-contrast ink only there. Explicit fills always keep the original
+// foreground/background pair, including conditional formatting.
+fn sheet_ink(color: u32, filled: bool) -> Ink {
+    let ink = rgb(color);
+    if filled || !dark() {
+        return ink;
+    }
+    let [_, r, g, b] = color.to_be_bytes();
+    let luma = (u32::from(r) * 54 + u32::from(g) * 183 + u32::from(b) * 19) / 256;
+    if luma >= 154 {
+        return ink;
+    }
+    if r.abs_diff(g) < 23 && g.abs_diff(b) < 23 {
+        return INK;
+    }
+    ink.mix(PAPER, (154 - luma) as f32 / (255 - luma) as f32)
+}
+
 fn group(at: Coord) -> u64 {
     (at.0 * COLS + at.1) as u64
 }
@@ -702,6 +721,13 @@ fn input(ui: &mut Pane, r: Rect, sh: &mut Sheet, v: &mut View, inline: bool) {
 }
 fn location_box(ui: &mut Pane, v: &mut View, r: Rect) {
     let id = ui.id().with("go-to-cell");
+    let toggle = ui.is_enabled() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G));
+    let close = toggle && v.grid.location.is_some();
+    if close {
+        v.grid.location = None;
+        ui.memory_mut(|m| m.surrender_focus(id));
+        ui.ctx().request_repaint();
+    }
     if v.grid.location.is_none() {
         let resp = hit(ui, r, "address")
             .on_hover_cursor(Cursor::Text)
@@ -720,9 +746,7 @@ fn location_box(ui: &mut Pane, v: &mut View, r: Rect) {
             heavy(13.5),
             v.grid.active_area().color(),
         );
-        if resp.clicked()
-            || ui.is_enabled() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G))
-        {
+        if resp.clicked() || toggle && !close {
             v.grid.reset();
             edit::focus(ui, id, 0, name.len());
             v.grid.location = Some(name);
@@ -1248,7 +1272,7 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                             let block = brush.layout_no_wrap(
                                 mark.text.to_string(),
                                 font((14. * z).max(9.)),
-                                INK,
+                                sheet_ink(f.color, f.fill.is_some() || duplicate),
                             );
                             let cursor = mark.cursor(&block, 0);
                             let scroll = (cursor.right() - box_.width()).max(0.);
@@ -1260,9 +1284,9 @@ pub fn show(ui: &mut Pane, b: &mut Book, v: &mut View, cmd: &mut Command) -> Str
                             let color = if duplicate {
                                 rgb(0x9e2e25)
                             } else if s.starts_with('#') {
-                                RED
+                                if f.fill.is_some() { rgb(0xc7423b) } else { RED }
                             } else {
-                                rgb(f.color)
+                                sheet_ink(f.color, f.fill.is_some())
                             };
                             let numeric = !sh.is_literal(at)
                                 && (s.parse::<f64>().is_ok()

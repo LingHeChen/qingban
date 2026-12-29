@@ -271,7 +271,7 @@ impl Completion {
                     .interact(bounds, id.with(("choice", i)), Interaction::click())
                     .on_hover_cursor(Cursor::PointingHand);
                 if i == self.choice || hit.hovered() {
-                    p.rect_filled(bounds.shrink(1.), 4, rgb(0xe6f5ef))
+                    p.rect_filled(bounds.shrink(1.), 4, pair(0xe6f5ef, 0x183f38))
                 }
                 label(
                     p,

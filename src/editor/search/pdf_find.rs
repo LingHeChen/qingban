@@ -417,8 +417,7 @@ pub(super) fn show(ui: &mut Pane, doc: &mut Pdf, v: &mut View) {
         })
         .inner;
     if close {
-        f.open = false;
-        f.pause();
+        f.close(ui.ctx());
         return;
     }
     if let Some(r) = &mut f.pdf.review

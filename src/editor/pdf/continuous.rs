@@ -77,7 +77,8 @@ pub(super) fn active(d: &Pdf, v: &mut View) -> bool {
             v.jump = true;
             tools.reading.landing = Some(links::Landing::Previous(tools.reading.offset));
         }
-        v.rendered.retain(|&(_, width), _| width == 210);
+        v.rendered
+            .retain(|&(_, width), _| width == thumbnails::SLOT);
     }
     active
 }
@@ -397,12 +398,15 @@ pub(super) fn show(ui: &mut Pane, area: Rect, d: &mut Pdf, v: &mut View, cmd: &m
         if jump || new || reflow.is_some() && !pinch {
             v.pdf.flow.settle();
         }
-        v.pdf
-            .flow
-            .motion(ui, pinch, !jump && !new && reflow.is_none() && dy > 0.25);
+        let resizing = v.fit && super::super::sidebar::dragging(v);
+        v.pdf.flow.motion(
+            ui,
+            pinch || resizing,
+            !jump && !new && reflow.is_none() && dy > 0.25,
+        );
         let quick = v.pdf.flow.quick();
         v.rendered.retain(|&(i, w), _| {
-            w == 210 || range.contains(&i) && (quick || w == raster_width(ui, rect(i)))
+            w == thumbnails::SLOT || range.contains(&i) && (quick || w == raster_width(ui, rect(i)))
         });
         let pressed = ui.input(|i| {
             i.events.iter().find_map(|e| match e {
@@ -466,7 +470,7 @@ pub(super) fn show(ui: &mut Pane, area: Rect, d: &mut Pdf, v: &mut View, cmd: &m
             v.zoom = index.scale(i);
             ui.push_id(i, |u| {
                 let r = rect(i);
-                render(u, d, v, i, r, false);
+                render(u, d, v, i, r);
                 search_marks::matches(u, r, v, i);
                 selection::paint(u, r, v, i);
                 u.painter()

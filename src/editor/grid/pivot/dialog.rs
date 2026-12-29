@@ -264,7 +264,7 @@ impl Dialog {
                         u.painter().rect_filled(
                             Rect::from_min_size(start + vec2(0., y), vec2(width, 26.)),
                             2,
-                            rgb(0xe1efe9),
+                            pair(0xe1efe9, 0x253c33),
                         );
                     }
                     for col in vp.left().div_euclid(w) as usize

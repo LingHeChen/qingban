@@ -18,6 +18,36 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "轻办"
 !include "WinVer.nsh"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\QingbanDesktop"
 
+!define CAPABILITIES "Software\QingbanDesktop\Capabilities"
+!define REGISTERED "Software\RegisteredApplications"
+
+; Advertise candidates without changing any existing extension default.
+!macro QingbanTypes OP
+    !insertmacro ${OP} docx "文字文档"
+    !insertmacro ${OP} doc "旧版文字文档"
+    !insertmacro ${OP} xlsx "电子表格"
+    !insertmacro ${OP} xls "旧版电子表格"
+    !insertmacro ${OP} csv "CSV 表格"
+    !insertmacro ${OP} pptx "演示文稿"
+    !insertmacro ${OP} ppt "旧版演示文稿"
+    !insertmacro ${OP} pdf "PDF 文档"
+    !insertmacro ${OP} md "Markdown 文档"
+!macroend
+
+!macro RegisterType EXT TITLE
+    WriteRegStr HKCU "${CAPABILITIES}\FileAssociations" ".${EXT}" "QingbanDesktop.${EXT}"
+    WriteRegStr HKCU "Software\Classes\QingbanDesktop.${EXT}" "" "轻办 ${TITLE}"
+    WriteRegStr HKCU "Software\Classes\QingbanDesktop.${EXT}\DefaultIcon" "" '"$INSTDIR\Qingban.exe",0'
+    WriteRegStr HKCU "Software\Classes\QingbanDesktop.${EXT}\shell\open\command" "" '"$INSTDIR\Qingban.exe" "%1"'
+    WriteRegStr HKCU "Software\Classes\.${EXT}\OpenWithProgids" "QingbanDesktop.${EXT}" ""
+!macroend
+
+!macro UnregisterType EXT TITLE
+    DeleteRegValue HKCU "Software\Classes\.${EXT}\OpenWithProgids" "QingbanDesktop.${EXT}"
+    DeleteRegKey /ifempty HKCU "Software\Classes\.${EXT}\OpenWithProgids"
+    DeleteRegKey HKCU "Software\Classes\QingbanDesktop.${EXT}"
+!macroend
+
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
 !define MUI_WELCOMEPAGE_TITLE "安装轻办 ${VERSION}"
@@ -72,6 +102,13 @@ Section "轻办"
     WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
     WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
     WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" ${SIZE_KB}
+
+    WriteRegStr HKCU "${CAPABILITIES}" "ApplicationName" "轻办"
+    WriteRegStr HKCU "${CAPABILITIES}" "ApplicationDescription" "打开和编辑文字文档、表格、演示文稿、PDF 和 Markdown"
+    WriteRegStr HKCU "${CAPABILITIES}" "ApplicationIcon" '"$INSTDIR\Qingban.exe",0'
+    !insertmacro QingbanTypes RegisterType
+    WriteRegStr HKCU "${REGISTERED}" "轻办" "${CAPABILITIES}"
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
 Section "Uninstall"
@@ -82,7 +119,20 @@ Section "Uninstall"
     !include "${DELETE_NSH}"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
-    Delete "$SMPROGRAMS\轻办\轻办.lnk"
-    RMDir "$SMPROGRAMS\轻办"
-    DeleteRegKey HKCU "${UNINST_KEY}"
+
+    ; A previous uninstaller must leave a newer installation alone.
+    ReadRegStr $0 HKCU "${UNINST_KEY}" "InstallLocation"
+    ${If} $0 == "$INSTDIR"
+        Delete "$SMPROGRAMS\轻办\轻办.lnk"
+        RMDir "$SMPROGRAMS\轻办"
+        ReadRegStr $1 HKCU "${REGISTERED}" "轻办"
+        ${If} $1 == "${CAPABILITIES}"
+            DeleteRegValue HKCU "${REGISTERED}" "轻办"
+        ${EndIf}
+        !insertmacro QingbanTypes UnregisterType
+        DeleteRegKey HKCU "${CAPABILITIES}"
+        DeleteRegKey /ifempty HKCU "Software\QingbanDesktop"
+        DeleteRegKey HKCU "${UNINST_KEY}"
+        System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+    ${EndIf}
 SectionEnd

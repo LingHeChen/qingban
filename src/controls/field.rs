@@ -40,7 +40,7 @@ impl Preedit {
                     origin + vec2(row.x_for(start), y),
                     origin + vec2(row.x_for(end), y),
                 ],
-                Stroke::new(1.25, Ink(0x087a68ff)),
+                Stroke::new(1.25, Ink::pair(0x087a68, 0x66d9bc)),
             );
         }
     }
@@ -260,7 +260,7 @@ impl<'a> TextField<'a> {
             interactive: true,
             frame: true,
             face: Typeface::default(),
-            color: Ink(0x243336ff),
+            color: Ink::pair(0x243336, 0xe1eaec),
             hint: String::new(),
             limit: usize::MAX,
             selection_highlight: None,
@@ -567,16 +567,16 @@ impl<'a> TextField<'a> {
         }
         if self.frame {
             let border = if active {
-                Ink(0x168879ff)
+                Ink::pair(0x168879, 0x65d3b7)
             } else if hit.hovered() {
-                Ink(0x9cbbb6ff)
+                Ink::pair(0x9cbbb6, 0x659e95)
             } else {
-                Ink(0xd8e1e3ff)
+                Ink::pair(0xd8e1e3, 0x445157)
             };
             u.painter().rect(
                 r,
                 5,
-                Ink::WHITE,
+                Ink::PANEL,
                 Stroke::new(if active { 1.4 } else { 1. }, border),
                 StrokeKind::Inside,
             );
@@ -622,7 +622,7 @@ impl<'a> TextField<'a> {
             widgets::selection(&brush, origin, &block, selected.clone());
         }
         if display.text().is_empty() && !self.hint.is_empty() {
-            let hint = brush.layout_no_wrap(self.hint, self.face, Ink(0x97a4aaff));
+            let hint = brush.layout_no_wrap(self.hint, self.face, Ink::pair(0x97a4aa, 0x8f9fa7));
             brush.paragraph(position(&hint, 0.), hint)
         } else {
             brush.paragraph(origin, display)
@@ -648,7 +648,11 @@ impl<'a> TextField<'a> {
             {
                 let phase = (now - state.blink_start).rem_euclid(1.1);
                 if phase < 0.6 {
-                    brush.rect_filled(caret.expand2(vec2(0.22, -1.)), 0, Ink(0x087a68ff))
+                    brush.rect_filled(
+                        caret.expand2(vec2(0.22, -1.)),
+                        0,
+                        Ink::pair(0x087a68, 0x66d9bc),
+                    )
                 }
                 u.ctx().request_repaint_after(Duration::from_secs_f64(
                     (if phase < 0.6 { 0.6 } else { 1.1 }) - phase + 0.005,

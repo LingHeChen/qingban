@@ -50,7 +50,11 @@ impl Area {
         Swatch { name, english, rgb }
     }
     pub fn color(self) -> Ink {
-        rgb(self.swatch().rgb)
+        if self.slot == 0 {
+            GREEN
+        } else {
+            rgb(self.swatch().rgb)
+        }
     }
     pub(super) fn tint(self) -> Ink {
         self.color().fade(if self.slot == 0 { 0.11 } else { 0.16 })
@@ -101,9 +105,13 @@ pub(super) fn paint_header(
         (1, Some(a)) if a.slot == 0 => (MINT, GREEN),
         (1, Some(a)) => (
             WHITE.mix(a.color(), (a.tint().0 & 255) as f32 / 255.),
-            a.color().mix(Ink::BLACK, 0.23),
+            if dark() {
+                a.color().mix(PAPER, 0.63)
+            } else {
+                a.color().mix(Ink::BLACK, 0.23)
+            },
         ),
-        _ => (rgb(0xeff2f6), TEXT),
+        _ => (pair(0xeff2f6, 0x303944), TEXT),
     };
     p.rect_filled(r, 0, bg);
     label(p, r.center(), Align2::CENTER_CENTER, text, font(12.), fg);
@@ -128,7 +136,7 @@ pub(super) fn paint_header(
                 Align2::CENTER_CENTER,
                 a.number(),
                 heavy(10.5),
-                WHITE,
+                PAPER,
             );
         }
     }

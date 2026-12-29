@@ -111,7 +111,7 @@ local function tab_layout(m: Model)
   local selected=1
   for i,v in ipairs(m.tabs) do if v.selected then selected=i end end
   local notifying=m.ext~="" and m.update_badge~=""
-  local room=m.width-(m.mac and 386 or 310)-(notifying and 156 or 0)-(m.ext~="" and 86 or 0)
+  local room=m.width-(m.mac and 386 or 310)-(notifying and 156 or 0)-(m.ext~="" and 122 or 0)
   local slots=math.max(1,math.floor(room/143))
   local lead=tab_lead:get()
   if lead==0 then lead=selected-math.floor((slots-1)/2) end
@@ -154,7 +154,10 @@ local function header(m: Model)
     table.insert(strip,button("palette","palette",nil,{width=83,height=30,gap=5,justify_content="center"},
       {icon("search",15,sub),text("找功能",12.5,sub,500)},shortcut("搜索功能  ⇧⌘P")))
   end
-  if m.ext~="" then table.insert(strip,agent(m.mcp,true)) end
+  if m.ext~="" then
+    table.insert(strip,agent(m.mcp,true))
+    table.insert(strip,tool("settings","settings","settings","设置  ⌘,"))
+  end
   table.insert(strip,tool("menu","menu","plus","新建文件  ⌘N"))
   table.insert(strip,tool("open.tab","open","folder","打开文件  ⌘O"))
   return row({height=43,background="#edf2f2",padding_x=8,gap=3},strip)
@@ -347,7 +350,8 @@ local function library(m: Model)
     spacer(true),
     if m.update_badge~="" then update_notice(m) else ui.Div{},
     agent(m.mcp,false),
-    tool("help","help","keyboard","快捷键与触控板  ⌘,"),
+    tool("help","help","keyboard","快捷键与触控板"),
+    tool("settings","settings","settings","设置  ⌘,"),
     button("open","open",nil,{height=36,padding_x=16,gap=8,border_radius=7,background=green,hover_background="#056452"},
         {icon("folder",17,white),text("打开文件",14,white,600)},shortcut("打开文件  ⌘O"))})
   return col({grow=true,padding_x=margin,background=white},{
@@ -522,12 +526,12 @@ local function shortcuts(m: Model, add: (Node) -> ())
   add(ui.Div{style={height=9}})
   local groups: {[string]: {{string}}} = {
     general={
-      {"搜索当前文件可用的功能","⇧ ⌘ P"},
+      {"切换设置 / 搜索功能","⌘ ,   /   ⇧ ⌘ P"},
       {"新建 / 打开","⌘ N   /   ⌘ O"},
       {"保存 / 另存为","⌘ S   /   ⇧ ⌘ S"},
       {"导出 PDF / 打印预览","⌘ E   /   ⌘ P"},
       {"撤销 / 重做","⌘ Z   /   ⇧ ⌘ Z"},
-      {"查找 / 匹配下一项","⌘ F   /   Enter"},
+      {"切换查找 / 匹配下一项","⌘ F   /   Enter"},
       {"放大 / 缩小","⌘ +   /   ⌘ −"},
       {"首页 / 切换标签","⌘ 0   /   ⌘ 1 – 9"},
       {"关闭标签 / 退出","⌘ W   /   ⌘ Q"},

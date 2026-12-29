@@ -305,7 +305,7 @@ impl ReviewPanel {
             );
         }
         if let Some(e) = &self.error {
-            u.label(Caption::new(e).size(12.5).color(rgb(0xb83b38)));
+            u.label(Caption::new(e).size(12.5).color(pair(0xb83b38, 0xff938c)));
         }
         u.add_space(10.);
         u.horizontal(|u| {
@@ -463,9 +463,9 @@ impl ReviewPanel {
             let entry = &self.source.revisions[i];
             let (name, color) = match entry.kind {
                 RevisionKind::Insert => ("插入", GREEN),
-                RevisionKind::Delete => ("删除", rgb(0xc54442)),
-                RevisionKind::Format => ("格式修改", rgb(0x8563c8)),
-                RevisionKind::Move => ("移动", rgb(0x8563c8)),
+                RevisionKind::Delete => ("删除", pair(0xc54442, 0xff928e)),
+                RevisionKind::Format => ("格式修改", pair(0x8563c8, 0xc5a6ff)),
+                RevisionKind::Move => ("移动", pair(0x8563c8, 0xc5a6ff)),
             };
             u.horizontal(|u| {
                 u.label(Caption::new(name).font(heavy(14.)).color(color));
@@ -498,7 +498,7 @@ impl ReviewPanel {
             );
         }
         if let Some(e) = &self.error {
-            u.label(Caption::new(e).size(12.).color(rgb(0xb83b38)));
+            u.label(Caption::new(e).size(12.).color(pair(0xb83b38, 0xff938c)));
         }
         let n = self.source.revisions.len();
         if n > 1 && self.source.can_resolve_all() {

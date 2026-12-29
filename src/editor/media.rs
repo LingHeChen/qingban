@@ -24,8 +24,8 @@ pub(super) fn poster(ui: &Pane, r: Rect, m: &Media, has_image: bool, running: bo
         Icon::PlaySolid
     };
     p.circle_filled(center, radius, rgb(0x0d1419).fade(0.75));
-    p.circle_stroke(center, radius - 0.6, Stroke::new(1.2, WHITE.fade(0.82)));
-    on_center(&p, glyph, center, radius * 1.06, WHITE);
+    p.circle_stroke(center, radius - 0.6, Stroke::new(1.2, PAPER.fade(0.82)));
+    on_center(&p, glyph, center, radius * 1.06, PAPER);
     if caption {
         let size = (side * 0.08).clamp(11., 16.);
         let text = truncate(&m.description(), ((r.width() - 16.) / size) as usize);
@@ -35,7 +35,7 @@ pub(super) fn poster(ui: &Pane, r: Rect, m: &Media, has_image: bool, running: bo
             Align2::CENTER_CENTER,
             text,
             font(size),
-            WHITE,
+            PAPER,
         );
     }
 }

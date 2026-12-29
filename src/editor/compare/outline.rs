@@ -202,8 +202,8 @@ impl Outline {
                 let color = match row.delta {
                     Status::Added => GREEN,
                     Status::Removed => RED,
-                    Status::Modified => rgb(0x986118),
-                    Status::Moved => rgb(0x3965b0),
+                    Status::Modified => pair(0x986118, 0xffbb6c),
+                    Status::Moved => pair(0x3965b0, 0x9bbfff),
                     _ => SUB,
                 };
                 label(

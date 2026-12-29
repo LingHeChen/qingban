@@ -112,6 +112,22 @@ impl Paper {
     }
 }
 
+/// Applied only when painting. These options never decide which blocks
+/// are parsed, what is printed, or where a page break falls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarkdownBorders {
+    pub code: bool,
+    pub mermaid: bool,
+}
+impl Default for MarkdownBorders {
+    fn default() -> Self {
+        Self {
+            code: true,
+            mermaid: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub paper: Paper,
@@ -120,6 +136,7 @@ pub struct Settings {
     pub margins: [f32; 4],
     pub header: bool,
     pub page_numbers: bool,
+    pub markdown_borders: MarkdownBorders,
     pub grid: GridOptions,
     pub slides_per_page: usize,
 }
@@ -131,6 +148,7 @@ impl Default for Settings {
             margins: [20.; 4],
             header: false,
             page_numbers: false,
+            markdown_borders: MarkdownBorders::default(),
             grid: GridOptions::default(),
             slides_per_page: 1,
         }
@@ -395,8 +413,7 @@ impl Plan {
                 (Layout::Text(doc), pages)
             }
             Source::Markdown(s, path) => {
-                let paragraphs = crate::export::markdown(s, path.as_deref());
-                let doc = document::paginate(&paragraphs, frame, stop)?;
+                let doc = document::markdown(s, path.as_deref(), frame, stop)?;
                 let pages = doc.0.len();
                 (Layout::Text(doc), pages)
             }
@@ -450,6 +467,10 @@ impl Plan {
     }
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+    /// Redraw the existing pages without running the paginator or Mermaid again.
+    pub fn set_markdown_borders(&mut self, borders: MarkdownBorders) {
+        self.settings.markdown_borders = borders;
     }
     pub fn describe(&self, page: usize) -> String {
         if page >= self.count {
@@ -557,7 +578,9 @@ impl Plan {
                     title = table.name(book);
                     report.append(table.draw(book, n, &mut out, f, &self.settings.grid, stop)?);
                 }
-                (Layout::Text(doc), _) => doc.draw(page, &mut out, stop)?,
+                (Layout::Text(doc), _) => {
+                    doc.draw(page, &mut out, self.settings.markdown_borders, stop)?
+                }
                 (Layout::Slides, Source::Slides(deck)) => {
                     slides::draw(&mut out, deck, f, page, self.settings.slides_per_page, stop)?
                 }

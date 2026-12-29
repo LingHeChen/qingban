@@ -8,13 +8,18 @@ fn main() {
         windows_resources();
     } else if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let gestures = "src/app/gestures.m";
+        let associations = "src/app/associations.m";
         println!("cargo:rerun-if-changed={gestures}");
+        println!("cargo:rerun-if-changed={associations}");
         cc::Build::new()
             .file(gestures)
+            .file(associations)
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("qingban_gestures");
         println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=Security");
+        println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
     }
     for source in [
         "ui/runtime/reactivity.luau",

@@ -11,6 +11,7 @@ actions!(
     qingban_desktop,
     [
         Shortcuts,
+        Preferences,
         CheckUpdates,
         Recovery,
         PasteOptions,
@@ -42,7 +43,7 @@ actions!(qingban_desktop, [McpSettings]);
 pub(crate) fn install(cx: &mut App) {
     let when = Some("Qingban");
     cx.bind_keys([
-        KeyBinding::new("cmd-,", Shortcuts, when),
+        KeyBinding::new("cmd-,", Preferences, when),
         KeyBinding::new("cmd-h", Hide, when),
         KeyBinding::new("cmd-alt-h", HideOthers, when),
         KeyBinding::new("cmd-q", Quit, when),
@@ -72,6 +73,7 @@ pub(crate) fn install(cx: &mut App) {
             name: "轻办".into(),
             items: vec![
                 Item::action("关于轻办与快捷键", Shortcuts),
+                Item::action("设置…", Preferences),
                 Item::action("检查更新…", CheckUpdates),
                 #[cfg(feature = "mcp")]
                 Item::action("MCP 连接与权限…", McpSettings),
@@ -144,7 +146,7 @@ impl View {
             cx.notify();
         }
         if self.editor.has_dialog() {
-            if matches!(key, Key::W | Key::Q) {
+            if matches!(key, Key::W | Key::Q) || (key == Key::N && self.editor.new_dialog()) {
                 self.dispatch("dialog.cancel", "", cx);
             }
             return;
@@ -179,6 +181,17 @@ pub(super) fn attach<E: InteractiveElement>(root: E, cx: &Context<View>, view: &
     let root = root
         .on_action(cx.listener(|v, _: &Quit, _, cx| v.menu_key(Key::Q, false, cx)))
         .on_action(cx.listener(|v, _: &Close, _, cx| v.menu_key(Key::W, false, cx)));
+    let root = if view.editor.new_dialog() || !view.editor.blocked() && !view.editor.immersive() {
+        root.on_action(cx.listener(|v, _: &New, _, cx| v.menu_key(Key::N, false, cx)))
+    } else {
+        root
+    };
+    let root = if view.editor.settings_open() || !view.editor.blocked() && !view.editor.immersive()
+    {
+        root.on_action(cx.listener(|v, _: &Preferences, _, cx| v.menu_key(Key::Comma, false, cx)))
+    } else {
+        root
+    };
     if view.editor.has_dialog() {
         return root;
     }
@@ -234,8 +247,13 @@ pub(super) fn attach<E: InteractiveElement>(root: E, cx: &Context<View>, view: &
             v.input.command("updates".into(), String::new());
             cx.notify();
         }))
-        .on_action(cx.listener(|v, _: &Shortcuts, _, cx| v.menu_key(Key::Comma, false, cx)))
-        .on_action(cx.listener(|v, _: &New, _, cx| v.menu_key(Key::N, false, cx)))
+        .on_action(cx.listener(|v, _: &Shortcuts, _, cx| {
+            if v.shell.has_popup() {
+                let _ = v.shell.dismiss();
+            }
+            v.input.command("help".into(), String::new());
+            cx.notify();
+        }))
         .on_action(cx.listener(|v, _: &Open, _, cx| v.menu_key(Key::O, false, cx)))
         .on_action(cx.listener(|v, _: &Library, _, cx| v.menu_key(Key::Num0, false, cx)))
         .on_action(cx.listener(|v, _: &Find, _, cx| v.menu_key(Key::F, false, cx)));

@@ -264,8 +264,8 @@ impl Ready {
             });
         }
         let p = u.painter();
-        p.rect_filled(canvas, 6, rgb(0xe7ecee));
-        p.rect_filled(image, 0, WHITE);
+        p.rect_filled(canvas, 6, pair(0xe7ecee, 0x151b1f));
+        p.rect_filled(image, 0, PAPER);
         p.image(&self.texture, image);
         for r in [
             Rect::from_min_max(image.min, pos2(image.right(), selected.top())),
@@ -285,13 +285,13 @@ impl Ready {
                     p,
                     selected.min + vec2(x, 0.),
                     selected.left_bottom() + vec2(x, 0.),
-                    WHITE.fade(0.62),
+                    PAPER.fade(0.62),
                 );
                 line(
                     p,
                     selected.min + vec2(0., y),
                     selected.right_top() + vec2(0., y),
-                    WHITE.fade(0.62),
+                    PAPER.fade(0.62),
                 );
             }
         }
@@ -301,7 +301,7 @@ impl Ready {
                 p,
                 Rect::from_center_size(c, Delta::splat(10.)),
                 2,
-                WHITE,
+                PAPER,
                 GREEN,
             );
         }

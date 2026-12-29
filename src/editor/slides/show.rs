@@ -30,20 +30,20 @@ pub(super) fn button(ui: &mut Pane, d: &Deck, v: &mut View, narrow: bool) {
     let fill = if play.hovered() { rgb(0x006654) } else { GREEN };
     painter.rect_filled(rect, 6, fill);
     if menu.hovered() {
-        painter.rect_filled(menu.rect.shrink(2.), 5, WHITE.fade(0.16));
+        painter.rect_filled(menu.rect.shrink(2.), 5, PAPER.fade(0.16));
     }
     line(
         painter,
         pos2(split, rect.top() + 7.),
         pos2(split, rect.bottom() - 7.),
-        WHITE.fade(0.36),
+        PAPER.fade(0.36),
     );
     on_center(
         painter,
         Icon::PlaySolid,
         rect.left_center() + vec2(17., 0.),
         16.,
-        WHITE,
+        PAPER,
     );
     if !narrow {
         label(
@@ -52,10 +52,10 @@ pub(super) fn button(ui: &mut Pane, d: &Deck, v: &mut View, narrow: bool) {
             Align2::LEFT_CENTER,
             "放映",
             font(13.5),
-            WHITE,
+            PAPER,
         );
     }
-    on_center(painter, Icon::Down, menu.rect.center(), 14., WHITE);
+    on_center(painter, Icon::Down, menu.rect.center(), 14., PAPER);
     let start = play
         .on_hover_cursor(Cursor::PointingHand)
         .on_hover_text("从此页放映   F5")
@@ -349,7 +349,7 @@ impl Presentation {
         };
         let r = ui.max_rect();
         let p = ui.painter();
-        let g = p.layout(text, font(14.), WHITE, (r.width() - 72.).clamp(1., 560.));
+        let g = p.layout(text, font(14.), PAPER, (r.width() - 72.).clamp(1., 560.));
         let banner = Rect::from_min_size(r.left_top() + vec2(18., 18.), g.size() + vec2(28., 20.));
         p.rect_filled(banner, 10, rgb(0x151c22).fade(0.95));
         p.paragraph(banner.min + vec2(14., 10.), g);
@@ -461,7 +461,7 @@ impl Presentation {
         let r = (page.height() * 0.008).clamp(4., 9.);
         let p = ui.painter().with_clip_rect(page);
         p.circle_filled(center, r * 2.4, rgb(0xff342b).fade(0.22 * opacity));
-        p.circle_filled(center, r + 1.5, WHITE.fade(opacity));
+        p.circle_filled(center, r + 1.5, PAPER.fade(opacity));
         p.circle_filled(center, r, rgb(0xe52828).fade(opacity));
         schedule(
             ui.ctx(),

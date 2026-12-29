@@ -2,9 +2,14 @@
 //! byte offsets into the same text. View changes never rewrite the document.
 use super::*;
 use qingban::markdown::{self as md, Block, BlockKind, Markdown, Rich};
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
+mod diagram;
 mod preview;
 mod source;
+#[cfg(test)]
+mod tests;
+
+const MATCH: Ink = pair(0xffefb2, 0x685229);
 
 #[derive(PartialEq, Eq, Clone, Copy, Default, Debug)]
 pub(super) enum Mode {
@@ -18,6 +23,9 @@ pub(super) struct State {
     pub(super) mode: Mode,
     blocks: Vec<Block>,
     headings: Vec<(usize, u8, String)>,
+    base_level: u8,
+    diagrams: diagram::Cache,
+    show_source: HashSet<usize>,
     ready: bool,
     chars: usize,
     lines: usize,
@@ -43,6 +51,7 @@ impl State {
         self.ready = false;
         self.layout = Default::default();
         self.source_layout = None;
+        self.show_source.clear();
     }
     fn sync(&mut self, d: &Markdown) {
         if self.ready {
@@ -50,9 +59,12 @@ impl State {
         }
         self.blocks = md::parse(&d.text);
         self.headings.clear();
+        self.base_level = 6;
         for (i, b) in self.blocks.iter().enumerate() {
             if let BlockKind::Heading(n) = b.kind {
-                self.headings.push((i, n, b.content.text.clone()));
+                self.base_level = self.base_level.min(n);
+                self.headings
+                    .push((i, n, b.content.text.replace(['\t', '\n'], " ")));
             }
         }
         self.top = self.top.min(self.blocks.len().saturating_sub(1));
@@ -188,15 +200,18 @@ pub fn toolbar(ui: &mut Pane, d: &mut Markdown, v: &mut View) {
 }
 
 fn outline(ui: &mut Pane, area: Rect, m: &mut State) {
+    if area.width() < 40. || area.height() < 56. {
+        return;
+    }
     let p = ui.painter();
     p.rect_filled(area, 0, PALE);
     line(p, area.right_top(), area.right_bottom(), LINE);
     label(
         p,
-        area.min + vec2(20., 25.),
+        area.min + vec2(19., 25.),
         Align2::LEFT_CENTER,
         "目录",
-        heavy(14.),
+        heavy(14.5),
         TEXT,
     );
     let r = Rect::from_min_max(area.min + vec2(10., 48.), area.max - vec2(10., 12.));
@@ -206,7 +221,7 @@ fn outline(ui: &mut Pane, area: Rect, m: &mut State) {
         .partition_point(|h| h.0 <= m.top)
         .saturating_sub(1);
     let mut go = None;
-    let base = m.headings.iter().map(|h| h.1).min().unwrap_or(1);
+    let base = m.base_level;
     side.spacing_mut().item_spacing.y = 1.;
     Scroller::vertical().id_salt("list").show_rows(
         &mut side,
@@ -222,18 +237,33 @@ fn outline(ui: &mut Pane, area: Rect, m: &mut State) {
                 );
                 if sel || response.hovered() {
                     ui.painter()
-                        .rect_filled(r, 5, if sel { MINT } else { HOVER });
+                        .rect_filled(r, 6, if sel { MINT } else { HOVER });
                 }
-                let x = 11. + (n - base) as f32 * 12.;
-                let width = r.width() - x - 7.;
-                label(
-                    &ui.painter().with_clip_rect(r.shrink(2.)),
-                    r.left_center() + vec2(x, 0.),
-                    Align2::LEFT_CENTER,
-                    truncate(name, (width / 13.) as usize),
-                    if sel { heavy(13.) } else { font(13.) },
-                    if sel { GREEN } else { TEXT },
-                );
+                if sel {
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(r.left_center() + vec2(2., 0.), vec2(3., 16.)),
+                        1.5,
+                        GREEN,
+                    );
+                }
+                let depth = n - base;
+                let x = 12. + (depth as f32 * 13.).min(r.width() * 0.4);
+                let width = (r.width() - x - 8.).max(0.);
+                let face = if sel || depth == 0 {
+                    heavy(13.5)
+                } else {
+                    font(13.5)
+                };
+                let ink = if sel {
+                    GREEN
+                } else if depth > 1 {
+                    SUB
+                } else {
+                    TEXT
+                };
+                let painter = ui.painter().with_clip_rect(r.shrink(3.));
+                let text = outline_label(&painter, name, face, ink, width);
+                painter.paragraph(r.left_center() + vec2(x, -text.size().y * 0.5), text);
                 if response
                     .on_hover_text(name)
                     .on_hover_cursor(Cursor::PointingHand)
@@ -247,6 +277,37 @@ fn outline(ui: &mut Pane, area: Rect, m: &mut State) {
     if let Some(idx) = go {
         m.go(idx);
     }
+}
+
+// Measure a bounded prefix. The old character count truncated Latin titles
+// even when there was room and split composed characters at the ellipsis.
+fn outline_label(
+    p: &Brush,
+    title: &str,
+    face: Typeface,
+    ink: Ink,
+    width: f32,
+) -> Arc<ParagraphLayout> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let end = title.floor_char_boundary(title.len().min(512));
+    let text = &title[..end];
+    let g = p.layout_no_wrap(text.to_owned(), face, ink);
+    if g.size().x <= width && end == title.len() {
+        return g;
+    }
+    let pos = g
+        .cursor_from_pos(vec2((width - face.size * 1.4).max(0.), 0.))
+        .index;
+    let cut = text
+        .char_indices()
+        .nth(pos)
+        .map_or(text.len(), |(byte, _)| byte);
+    let byte = text
+        .grapheme_indices(true)
+        .take_while(|(b, _)| *b <= cut)
+        .last()
+        .map_or(0, |(b, _)| b);
+    p.layout_no_wrap(format!("{}…", &text[..byte]), face, ink)
 }
 
 pub fn show(
@@ -265,8 +326,15 @@ pub fn show(
     }
     let mut area = ui.max_rect();
     ui.painter().rect_filled(area, 0, WHITE);
-    if v.sidebar && m.mode == Mode::Preview && !m.headings.is_empty() {
-        let w = (area.width() * 0.19).clamp(167., 242.);
+    let has_outline = v.sidebar && m.mode == Mode::Preview && !m.headings.is_empty();
+    if has_outline {
+        let w = super::sidebar::width(
+            ui,
+            area,
+            v,
+            Kind::Markdown,
+            (area.width() * 0.19).clamp(167., 242.),
+        );
         outline(
             ui,
             Rect::from_min_size(area.min, vec2(w, area.height())),
@@ -290,6 +358,9 @@ pub fn show(
     }
     if m.mode != Mode::Source {
         preview::show(&mut sub(ui, area, "preview"), &mut m, v, cmd);
+    }
+    if has_outline {
+        super::sidebar::edge(ui, v, Kind::Markdown);
     }
     let info = format!("{}      {} 行      {} 字符", d.encoding(), m.lines, m.chars);
     v.md = m;

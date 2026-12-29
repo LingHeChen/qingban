@@ -33,13 +33,8 @@ pub(super) struct Palette {
     recent: Vec<(Kind, &'static str)>,
 }
 
-fn find(tab: &mut Tab, replace: bool) -> Command {
-    let find = &mut tab.view.find;
-    find.pause();
-    find.open = true;
-    find.focus = true;
-    find.replace = replace;
-    find.stale = true;
+fn find(tab: &mut Tab, ctx: &CanvasContext, replace: bool) -> Command {
+    tab.view.find.show_bar(ctx, replace);
     Command::None
 }
 
@@ -48,13 +43,19 @@ const COMMON: &[Entry] = &[
         "查找内容",
         "搜索文字 定位 find",
         "工具栏 › 查找",
-        |t, _| find(t, false),
+        |t, ctx| find(t, ctx, false),
     ),
     entry(
         "查找替换",
         "替换全部 replace",
         "查找 › 替换",
-        |t, _| find(t, true),
+        |t, ctx| find(t, ctx, true),
+    ),
+    entry(
+        "设置",
+        "偏好设置 外观 主题 深色 暗色 模式 文件关联 默认打开方式 备份 触控板 设置 settings dark mode",
+        "轻办 › 设置",
+        |_, _| Command::Settings,
     ),
     entry(
         "打印预览",
@@ -355,7 +356,10 @@ impl App {
             .show(ctx, |u| {
                 self.palette.draw(u, kind, &mut choice, &mut cancel)
             });
-        if cancel || modal.should_close() {
+        if cancel
+            || modal.should_close()
+            || ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::P))
+        {
             self.prompt = None;
             ctx.memory_mut(|m| {
                 m.stop_text_input();

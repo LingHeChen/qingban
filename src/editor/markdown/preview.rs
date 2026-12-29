@@ -1,4 +1,5 @@
 use super::*;
+mod code;
 
 #[derive(Default)]
 pub(super) struct Positions {
@@ -8,6 +9,7 @@ pub(super) struct Positions {
     offset: Delta,
     gutter: f32,
     lengths: Vec<usize>,
+    tables: Vec<Table>,
 }
 
 // A fixed scale factor is not enough for reflowing text. Preserve the
@@ -30,25 +32,61 @@ fn table_width(b: &Block, width: f32, z: f32) -> f32 {
     // Wide tables pan horizontally, keeping prose at its reading width.
     width.max(b.cells.len() as f32 * 106. * z)
 }
+
+struct Table {
+    first: usize,
+    last: usize,
+    weights: Vec<f32>,
+}
+
+impl Table {
+    // The same widths must be used even after the header scrolls out of view.
+    // Sample a bounded prefix once on parse, never shape an offscreen table.
+    fn sample(blocks: &[Block], first: usize) -> Self {
+        let mut weights = vec![3.0f32; blocks[first].cells.len()];
+        for (n, b) in blocks[first..].iter().take(64).enumerate() {
+            if n > 0 && !matches!(b.kind, BlockKind::Row { header: false, .. }) {
+                break;
+            }
+            for (w, cell) in weights.iter_mut().zip(&b.cells) {
+                let em = cell
+                    .text
+                    .chars()
+                    .take(48)
+                    .map(|c| if c.is_ascii() { 0.55 } else { 1. })
+                    .sum::<f32>();
+                *w = w.max(em.min(26.));
+            }
+        }
+        let sum = weights.iter().sum::<f32>();
+        for w in &mut weights {
+            *w /= sum;
+        }
+        Self {
+            first,
+            last: first,
+            weights,
+        }
+    }
+}
 fn spacing(b: &Block) -> (f32, f32) {
-    if matches!(b.kind, BlockKind::Row { .. }) {
-        (0., 0.)
-    } else if b.indent != 0 {
-        (2., 3.)
-    } else if matches!(b.kind, BlockKind::Heading(_)) {
-        (17., 10.)
-    } else if b.quote != 0 {
-        (8., 8.)
-    } else {
-        (3., 11.)
+    match b.kind {
+        BlockKind::Row { .. } => (0., 0.),
+        BlockKind::Heading(1) => (12., 18.),
+        BlockKind::Heading(2) => (18., 12.),
+        BlockKind::Heading(_) => (13., 9.),
+        BlockKind::Code(_) | BlockKind::Image(_) => (5., 17.),
+        _ if b.indent != 0 => (2., 4.),
+        _ if b.quote != 0 => (5., 15.),
+        _ => (3., 12.),
     }
 }
 fn point(b: &Block) -> f32 {
     match b.kind {
-        BlockKind::Heading(n) => [30., 22., 18., 16., 15., 14.][(n - 1) as usize],
+        BlockKind::Heading(n) => [32., 24., 20., 17.5, 16., 15.][(n - 1) as usize],
         BlockKind::Code(_) => 14.,
         BlockKind::Row { .. } => 14.5,
-        _ => 16.,
+        _ => 16.5,
     }
 }
 impl Positions {
@@ -77,15 +115,25 @@ impl Positions {
         self.y.clear();
         self.overflow = 0.;
         if self.lengths.len() != blocks.len() {
+            self.tables.clear();
             self.lengths = blocks
                 .iter()
-                .map(|b| match b.kind {
+                .enumerate()
+                .map(|(i, b)| match b.kind {
+                    BlockKind::Row { header, .. } => {
+                        if header {
+                            self.tables.push(Table::sample(blocks, i));
+                        } else if let Some(table) = self.tables.last_mut() {
+                            table.last = i;
+                        }
+                        0
+                    }
                     BlockKind::Code(_) => b.content.text.lines().count().max(1),
                     _ => b.content.text.chars().count(),
                 })
                 .collect();
         }
-        let mut y = 18.;
+        let mut y = 22.;
         for (block, &len) in blocks.iter().zip(&self.lengths) {
             let pt = point(block) * z;
             let (top, bottom) = spacing(block);
@@ -96,8 +144,13 @@ impl Positions {
                     self.overflow = self.overflow.max(table_width(block, width, z) - width);
                     pt * 1.65 + 14. * z
                 }
-                BlockKind::Code(_) => len as f32 * pt * 1.55 + 48. * z,
-                _ => (len as f32 * pt * 0.8 / width).ceil().max(1.) * pt * 1.65,
+                BlockKind::Code(lang) if lang.eq_ignore_ascii_case("mermaid") => 205. * z,
+                BlockKind::Code(_) => len as f32 * pt * 1.55 + 32. * z + 35.,
+                BlockKind::Heading(n) => {
+                    (len as f32 * pt * 0.8 / width).ceil().max(1.) * pt * 1.34
+                        + if *n == 1 { 10. * z } else { 0. }
+                }
+                _ => (len as f32 * pt * 0.8 / width).ceil().max(1.) * pt * 1.74,
             };
             self.y.push(y);
             y += (top + bottom) * z + h;
@@ -111,35 +164,28 @@ fn paragraph(ui: &Pane, content: &Rich, b: &Block, w: f32, z: f32) -> Arc<Paragr
     job.width = w.max(5.);
     let size = point(b) * z;
     let heading = matches!(b.kind, BlockKind::Heading(_));
-    let code = matches!(b.kind, BlockKind::Code(_));
+    if let BlockKind::Code(lang) = &b.kind {
+        code::highlight(&mut job, content.text.trim_end_matches('\n'), lang, size);
+        return ui.text_system(|f| f.layout_job(job));
+    }
     let weight = heading || matches!(b.kind, BlockKind::Row { header: true, .. });
     let muted = b.task == Some(true);
-    let len = if code {
-        content.text.trim_end_matches('\n').len()
-    } else {
-        content.text.len()
-    };
     for (range, style) in &content.spans {
-        if range.start >= len {
-            continue;
-        }
         let fg = if style.link.is_some() {
             GREEN
         } else if style.code {
-            rgb(0x944859)
-        } else if code {
-            rgb(0x28475b)
+            pair(0x934066, 0xffafcd)
         } else if heading || weight || style.bold {
             INK
         } else if muted {
             SUB
         } else if b.quote > 0 {
-            rgb(0x355e56)
+            pair(0x325b54, 0xc1e1d6)
         } else {
-            rgb(0x303a3d)
+            pair(0x303a40, 0xd9e3e6)
         };
-        let typeface = if style.code || code {
-            Typeface::monospace(if code { size } else { size * 0.94 })
+        let typeface = if style.code {
+            Typeface::monospace(size * 0.93)
         } else if weight || style.bold {
             heavy(size)
         } else {
@@ -151,12 +197,12 @@ fn paragraph(ui: &Pane, content: &Rich, b: &Block, w: f32, z: f32) -> Arc<Paragr
             color: fg,
             italics: style.italic,
             line_height: Some(
-                size * if code {
+                size * if heading {
+                    1.34
+                } else if !b.cells.is_empty() {
                     1.55
-                } else if heading {
-                    1.38
                 } else {
-                    1.7
+                    1.74
                 },
             ),
             strikethrough: if style.strike || muted {
@@ -165,13 +211,17 @@ fn paragraph(ui: &Pane, content: &Rich, b: &Block, w: f32, z: f32) -> Arc<Paragr
                 Stroke::NONE
             },
             underline: if style.link.is_some() {
-                Stroke::new(1.0_f32, rgb(0xa2c9c1))
+                Stroke::new(1.0_f32, pair(0x8abcaf, 0x4b9f8e))
             } else {
                 Stroke::NONE
             },
-            background: if style.code { rgb(0xf5f1f2) } else { CLEAR },
+            background: if style.code {
+                pair(0xf9eff4, 0x482d39)
+            } else {
+                CLEAR
+            },
         };
-        job.append(&content.text[range.start..range.end.min(len)], format)
+        job.append(&content.text[range.clone()], format)
     }
     ui.text_system(|f| f.layout_job(job))
 }
@@ -225,14 +275,14 @@ fn paint_text(
 }
 fn marker(p: &Brush, r: Rect, b: &Block, z: f32) {
     if b.quote != 0 {
-        p.rect_filled(r, 4, rgb(0xf1f8f6));
+        p.rect_filled(r, 6, pair(0xf0f8f5, 0x18352e));
         p.rect_filled(
             Rect::from_min_size(r.min, vec2(3., r.height())),
             1,
-            rgb(0x61a896),
+            pair(0x479d84, 0x65bba3),
         );
     }
-    let center = pos2(r.left() - 15. * z, r.top() + point(b) * 0.85 * z);
+    let center = pos2(r.left() - 15. * z, r.top() + point(b) * 0.87 * z);
     if let Some(done) = b.task {
         let box_rect = Rect::from_center_size(center, Delta::splat(15. * z));
         frame(
@@ -246,14 +296,18 @@ fn marker(p: &Brush, r: Rect, b: &Block, z: f32) {
             on_center(p, Icon::Check, center, 13. * z, WHITE);
         }
     } else if b.marker == "•" {
-        p.circle_filled(center, 2.7 * z, GREEN);
+        if b.indent > 1 {
+            p.circle_stroke(center, 2.3 * z, Stroke::new(1.3 * z, GREEN));
+        } else {
+            p.circle_filled(center, 2.8 * z, GREEN);
+        }
     } else if !b.marker.is_empty() {
         label(
             p,
             center,
             Align2::CENTER_CENTER,
             &b.marker,
-            font(14.5 * z),
+            heavy(14.5 * z),
             GREEN,
         );
     }
@@ -261,6 +315,9 @@ fn marker(p: &Brush, r: Rect, b: &Block, z: f32) {
 
 struct Surface<'a> {
     zoom: f32,
+    tables: &'a [Table],
+    diagrams: &'a mut diagram::Cache,
+    show_source: &'a mut HashSet<usize>,
     images: &'a mut HashMap<String, Option<Picture>>,
     path: Option<&'a Path>,
     clicked: Option<String>,
@@ -285,23 +342,60 @@ impl Surface<'_> {
             }
             BlockKind::Row { header, columns } => {
                 let n = b.cells.len().max(1);
-                let cell_w = width / n as f32;
-                let pad = (12. * z).min(cell_w * 0.15);
+                let table = self.tables[..self.tables.partition_point(|t| t.first <= idx)]
+                    .last()
+                    .filter(|t| idx <= t.last);
+                let last = table.is_none_or(|t| idx == t.last);
+                let table = table.filter(|t| t.weights.len() == n);
+                let base = (0.68 * width / n as f32).min(90. * z);
+                let pad = (12. * z).min(base * 0.15);
                 let mut height = pt * 1.65;
                 let galleys: Vec<_> = b
                     .cells
                     .iter()
-                    .map(|cell| {
+                    .enumerate()
+                    .map(|(i, cell)| {
+                        let weight = table.map_or(1. / n as f32, |t| t.weights[i]);
+                        let cell_w = base + (width - base * n as f32) * weight;
                         let g = paragraph(ui, cell, b, cell_w - pad * 2., z);
                         height = height.max(g.size().y);
-                        g
+                        (cell_w, g)
                     })
                     .collect();
                 height += 14. * z;
-                let rr = Rect::from_min_size(origin, vec2(width, height));
-                p.rect_filled(rr, 0, if *header { rgb(0xeff4f4) } else { WHITE });
-                for (i, g) in galleys.into_iter().enumerate() {
-                    let x = cell_w * i as f32;
+                // Paint just this slice of the rounded table. Extend internal
+                // ends beyond its clip so only the true first/last rows curve,
+                // even when the header or footer is outside the viewport.
+                const RADIUS: f32 = 9.;
+                const GRID: Ink = pair(0xd7e2e0, 0x42514f);
+                let scale = ui.ctx().pixels_per_point().max(1.);
+                let px = 1. / scale;
+                let snap = |v: f32| (v * scale).round() / scale;
+                let row = Rect::from_min_max(
+                    pos2(snap(origin.x), snap(origin.y)),
+                    pos2(snap(origin.x + width), snap(origin.y + height)),
+                );
+                let band = p.with_clip_rect(row);
+                let mut frame = row;
+                if !*header {
+                    frame.min.y -= RADIUS + 1.;
+                }
+                if !last {
+                    frame.max.y += RADIUS + 1.;
+                }
+                band.rect_filled(
+                    frame,
+                    RADIUS,
+                    if *header {
+                        pair(0xecf5f2, 0x1b3833)
+                    } else if table.is_some_and(|t| (idx - t.first).is_multiple_of(2)) {
+                        pair(0xf8fafb, 0x242b2e)
+                    } else {
+                        WHITE
+                    },
+                );
+                let mut x = 0.;
+                for (i, (cell_w, g)) in galleys.into_iter().enumerate() {
                     let offset = match columns.get(i) {
                         Some(Justify::Center) => (cell_w - g.size().x) * 0.5,
                         Some(Justify::Right) => cell_w - g.size().x - pad,
@@ -309,15 +403,30 @@ impl Surface<'_> {
                     };
                     let cell = Rect::from_min_size(origin + vec2(x, 0.), vec2(cell_w, height));
                     if v.find.matches(&b.cells[i].text) {
-                        p.rect_filled(cell, 0, rgb(0xfff1ba));
+                        let area = Rect::from_min_max(
+                            pos2(snap(cell.left()), row.top()),
+                            pos2(snap(cell.right()), row.bottom()),
+                        );
+                        band.with_clip_rect(area).rect_filled(frame, RADIUS, MATCH);
                     }
                     if i > 0 {
-                        line(&p, cell.left_top(), cell.left_bottom(), LINE);
+                        band.rect_filled(
+                            Rect::from_min_size(
+                                pos2(snap(cell.left()), row.top()),
+                                vec2(px, row.height()),
+                            ),
+                            0,
+                            GRID,
+                        );
                     }
                     let pos = cell.left_center() + vec2(offset, -g.size().y * 0.5);
                     link = paint_text(ui, pos, g, &b.cells[i], i, "复制单元格", &mut edit).or(link);
+                    x += cell_w;
                 }
-                p.rect_stroke(rr, 0, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+                if !*header {
+                    band.rect_filled(Rect::from_min_size(row.min, vec2(row.width(), px)), 0, GRID);
+                }
+                band.rect_stroke(frame, RADIUS, Stroke::new(1., GRID), StrokeKind::Inside);
                 height
             }
             BlockKind::Image(url) => {
@@ -365,75 +474,46 @@ impl Surface<'_> {
                     rr.height()
                 }
             }
-            _ => {
-                let code = matches!(b.kind, BlockKind::Code(_));
-                let xpad = if code || b.quote > 0 { 17. * z } else { 0. };
-                let before = if code {
-                    36. * z
-                } else if b.quote > 0 {
-                    11. * z
+            BlockKind::Code(_) => {
+                search = v.find.matches(&b.content.text);
+                self.fence(ui, Rect::from_min_size(origin, vec2(width, 1.)), b, v, idx)
+            }
+            BlockKind::Text | BlockKind::Heading(_) => {
+                let quote = b.quote != 0;
+                let xpad = if quote {
+                    (17. * z).min(width * 0.18)
                 } else {
                     0.
                 };
-                let after = if code || b.quote > 0 { 12. * z } else { 0. };
+                let pad = if quote { 11. * z } else { 0. };
                 let g = paragraph(ui, &b.content, b, width - xpad * 2., z);
-                let h = g.size().y.max(pt) + before + after;
+                let h = g.size().y.max(pt) + 2. * pad;
                 let rr = Rect::from_min_size(origin, vec2(width, h));
                 marker(&p, rr, b, z);
-                if let BlockKind::Code(lang) = &b.kind {
-                    frame(&p, rr, 7, rgb(0xf5f7f8), LINE);
-                    label(
-                        &p.with_clip_rect(rr),
-                        origin + vec2(xpad, 18. * z),
-                        Align2::LEFT_CENTER,
-                        if lang.is_empty() {
-                            "代码"
-                        } else {
-                            lang.as_str()
-                        },
-                        font(12. * z),
-                        SUB,
-                    );
-                    let copy = Rect::from_center_size(
-                        rr.right_top() + vec2(-36. * z, 18. * z),
-                        vec2(60., 26.) * z,
-                    );
-                    let resp = hit(ui, copy, "copy-code");
-                    let fg = if resp.hovered() { GREEN } else { SUB };
-                    on_center(
-                        &p,
-                        Icon::Copy,
-                        copy.center() - vec2(17. * z, 0.),
-                        13. * z,
-                        fg,
-                    );
-                    label(
-                        &p,
-                        copy.center() + vec2(7. * z, 0.),
-                        Align2::CENTER_CENTER,
-                        "复制",
-                        font(12. * z),
-                        fg,
-                    );
-                    if resp.clicked() {
-                        ui.ctx().copy_text(b.content.text.clone());
-                        v.message("代码已复制");
-                    }
-                }
                 if v.find.matches(&b.content.text) {
-                    p.rect_filled(rr, 3, rgb(0xfff3c5));
+                    p.rect_filled(rr, 3, MATCH);
                     search = true;
                 }
                 link = paint_text(
                     ui,
-                    origin + vec2(xpad, before),
+                    origin + vec2(xpad, pad),
                     g,
                     &b.content,
                     0,
-                    if code { "复制代码" } else { "复制段落" },
+                    "复制段落",
                     &mut edit,
                 );
-                h
+                if matches!(b.kind, BlockKind::Heading(1)) && !quote {
+                    line(
+                        &p,
+                        rr.left_bottom() + vec2(0., 10. * z),
+                        rr.right_bottom() + vec2(0., 10. * z),
+                        LINE,
+                    );
+                    h + 10. * z
+                } else {
+                    h
+                }
             }
         };
         if v.find.open
@@ -443,7 +523,7 @@ impl Surface<'_> {
             p.rect_filled(
                 Rect::from_min_size(origin - vec2(6., 0.), vec2(3., height)),
                 1,
-                rgb(0xe8ac40),
+                pair(0xd09528, 0xeeb357),
             );
         }
         if edit {
@@ -510,8 +590,8 @@ pub(super) fn show(ui: &mut Pane, m: &mut State, v: &mut View, cmd: &mut Command
         return;
     }
     let z = v.zoom.clamp(0.6, 3.);
-    let pad = if m.mode == Mode::Split { 23. } else { 35. };
-    let width = (area.width() - pad * 2.).min(780. * z.max(1.)).max(80.);
+    let pad = (area.width() * 0.055).clamp(12., if m.mode == Mode::Split { 24. } else { 40. });
+    let width = (area.width() - pad * 2.).min(786. * z).max(80.);
     let gutter = (area.width() - width) * 0.5;
     let anchor = if m.layout.size != vec2(width, z) && m.jump.is_none() && !m.layout.y.is_empty() {
         let pointer = ui
@@ -529,6 +609,9 @@ pub(super) fn show(ui: &mut Pane, m: &mut State, v: &mut View, cmd: &mut Command
     m.layout.gutter = gutter;
     let mut surface = Surface {
         zoom: z,
+        tables: &m.layout.tables,
+        diagrams: &mut m.diagrams,
+        show_source: &mut m.show_source,
         images: &mut m.images,
         path: m.base.as_deref(),
         clicked: None,

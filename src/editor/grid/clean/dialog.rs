@@ -374,7 +374,7 @@ impl Dialog {
                 };
                 u.checkbox(
                     &mut self.approved,
-                    Caption::new(warning).color(rgb(0x914515)),
+                    Caption::new(warning).color(pair(0x914515, 0xffbc78)),
                 );
                 return;
             }
@@ -402,7 +402,7 @@ impl Dialog {
                 Tool::Dedup => "将删除重复项所在的整行，包含未选列和隐藏列。可一次撤销。",
             };
             let tone = if self.which == Tool::Dedup {
-                rgb(0x914515)
+                pair(0x914515, 0xffbc78)
             } else {
                 SUB
             };

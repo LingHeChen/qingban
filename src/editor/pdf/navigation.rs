@@ -157,6 +157,15 @@ pub(super) fn number(ui: &mut Pane, d: &mut Pdf, v: &mut View) {
     let id = ui.id().with("pdf-page-number");
     let pages = d.pages.len();
     let w = if pages < 1000 { 64. } else { 92. };
+    let toggle = ui.is_enabled()
+        && page_keys_allowed(ui)
+        && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G));
+    let close = toggle && v.pdf.navigation.query.is_some();
+    if close {
+        // Toggling the entry off discards its unconfirmed page number.
+        v.pdf.navigation.reset_jump();
+        ui.memory_mut(|m| m.surrender_focus(id));
+    }
     if v.pdf.navigation.query.is_none() {
         let (r, hit) = ui.allocate_exact_size(vec2(w, 29.), Interaction::click());
         hit.on_hover_cursor(Cursor::Text)
@@ -172,11 +181,7 @@ pub(super) fn number(ui: &mut Pane, d: &mut Pdf, v: &mut View) {
             font(13.),
             INK,
         );
-        if hit.clicked()
-            || ui.is_enabled()
-                && page_keys_allowed(ui)
-                && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G))
-        {
+        if hit.clicked() || toggle && !close {
             let value = (v.index + 1).to_string();
             edit::focus(ui, id, 0, value.len());
             v.pdf.navigation.query = Some(value);
@@ -329,12 +334,16 @@ pub(super) fn rail(ui: &mut Pane, d: &mut Pdf, v: &mut View, area: &mut Rect) ->
                 .bookmarks
                 .get(i + 1)
                 .is_some_and(|next| next.level > mark.level);
-            let mut left = r.left_center()
-                + vec2(
-                    6. + f32::from(mark.level.saturating_sub(1).min(4)) * 13.,
-                    0.,
-                );
             let fold = children && nav.rows.filter.trim().is_empty();
+            let gutter = mark
+                .page
+                .map_or(4., |p| 14. + (p + 1).to_string().len() as f32 * 7.);
+            // Leave space for at least three CJK characters even in a
+            // deeply nested outline with a five-digit destination.
+            let available = r.width() - gutter - 45. - if fold { 17. } else { 0. };
+            let indent = (available / 4.).clamp(0., 13.);
+            let depth = f32::from(mark.level.saturating_sub(1).min(4));
+            let mut left = r.left_center() + vec2(6. + depth * indent, 0.);
             let mut row = r;
             if fold {
                 row.min.x = left.x + 17.;
@@ -371,7 +380,7 @@ pub(super) fn rail(ui: &mut Pane, d: &mut Pdf, v: &mut View, area: &mut Rect) ->
                 );
                 left.x += 17.;
             }
-            let width = if let Some(p) = mark.page {
+            if let Some(p) = mark.page {
                 resp.on_hover_cursor(Cursor::PointingHand)
                     .on_hover_text(format!("{} · 第 {} 页", truncate(caption, 140), p + 1));
                 if resp.clicked() {
@@ -385,12 +394,10 @@ pub(super) fn rail(ui: &mut Pane, d: &mut Pdf, v: &mut View, area: &mut Rect) ->
                     font(12.),
                     SUB,
                 );
-                14. + (p + 1).to_string().len() as f32 * 7.
             } else {
                 resp.on_hover_text(format!("{} · 没有可跳转的本地页面", truncate(caption, 140)));
-                4.
-            };
-            let clip = Rect::from_min_max(r.min, r.max - vec2(width, 0.));
+            }
+            let clip = Rect::from_min_max(r.min, r.max - vec2(gutter, 0.));
             label(
                 &u.painter().with_clip_rect(clip),
                 left,
@@ -422,4 +429,35 @@ pub(super) fn rail(ui: &mut Pane, d: &mut Pdf, v: &mut View, area: &mut Rect) ->
         links::visit(d, v, links::Destination::Page(i, point));
     }
     true
+}
+
+#[test]
+fn pdf_page_number_shortcut_toggles_without_navigating() -> Result<()> {
+    let ctx = CanvasContext::default();
+    let mut d = Pdf::read(Kind::Pdf.example().1)?;
+    let mut v = View::new(Kind::Pdf);
+    let mut toggle = |v: &mut View| {
+        for pressed in [true, false] {
+            let input = FrameInput {
+                screen_rect: Some(Rect::from_min_size(Location::ZERO, vec2(320., 80.))),
+                modifiers: Modifiers::COMMAND,
+                events: vec![Event::Key {
+                    key: Key::G,
+                    pressed,
+                    modifiers: Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| number(&mut Pane::root(ctx), &mut d, v));
+        }
+    };
+    toggle(&mut v);
+    assert_eq!(v.pdf.navigation.query.as_deref(), Some("1"));
+    assert!(ctx.wants_keyboard_input());
+    v.pdf.navigation.query = Some("2".to_owned());
+    toggle(&mut v);
+    assert!(v.pdf.navigation.query.is_none());
+    assert!(!ctx.wants_keyboard_input());
+    assert_eq!(v.index, 0);
+    Ok(())
 }

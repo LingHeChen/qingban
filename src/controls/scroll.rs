@@ -380,6 +380,14 @@ impl Scroller {
                 .filter(|_| wheel)
                 .unwrap_or_else(|| area.center());
             offset = new.anchored(old, offset, pointer - area.min);
+            // A vertically resized sidebar must stay horizontally stationary
+            // even on the resize frame, before the extent is known.
+            if !self.x {
+                offset.x = 0.;
+            }
+            if !self.y {
+                offset.y = 0.;
+            }
             state.carry = Delta::ZERO;
         }
         state.zoom = self.zoom;
@@ -578,7 +586,11 @@ fn bar(
     u.painter().rect_filled(
         track,
         width * 0.5,
-        Ink(if active { 0x54656f9e } else { 0x69787e50 }),
+        if active {
+            Ink::pair_rgba(0x54656f9e, 0xbdd4ddbf)
+        } else {
+            Ink::pair_rgba(0x69787e50, 0xadc4cd6a)
+        },
     );
 }
 

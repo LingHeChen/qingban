@@ -64,7 +64,7 @@ pub(super) fn standalone(
     let cap = area.shrink(20.);
     let scale = (cap.width() / w).min(cap.height() / h).max(0.);
     let rect = Rect::from_center_size(area.center(), vec2(w, h) * scale);
-    ui.painter().rect_filled(rect, 0, WHITE);
+    ui.painter().rect_filled(rect, 0, PAPER);
     graphic::embedded(
         ui,
         v,

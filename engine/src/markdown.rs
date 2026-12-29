@@ -1,5 +1,7 @@
 //! Markdown stays source-first on disk. Preview and print consume the same
 //! inert CommonMark events; neither HTML nor embedded script is executed.
+pub mod diagram;
+
 use crate::{
     Align, Picture,
     text_file::{Encoding, newline},

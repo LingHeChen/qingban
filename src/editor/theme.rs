@@ -1,28 +1,32 @@
 use super::*;
-pub const INK: Ink = rgb(0x20292c);
-pub const TEXT: Ink = rgb(0x3e484c);
-pub const SUB: Ink = rgb(0x717c82);
-pub const LIGHT: Ink = rgb(0xa0a9ae);
-pub const LINE: Ink = rgb(0xe4e8ea);
-pub const WORK: Ink = rgb(0xf2f4f5);
-pub const PALE: Ink = rgb(0xf7f9fa);
-pub const HOVER: Ink = rgb(0xeff2f3);
-pub const GREEN: Ink = rgb(0x087a68);
-pub const MINT: Ink = rgb(0xe3f4ef);
-pub const RED: Ink = rgb(0xc7423b);
-pub const WHITE: Ink = Ink::WHITE;
+pub const fn pair(light: u32, dark: u32) -> Ink {
+    Ink::pair(light, dark)
+}
+pub const INK: Ink = pair(0x20292c, 0xeff4f4);
+pub const TEXT: Ink = pair(0x3e484c, 0xd8e1e2);
+pub const SUB: Ink = pair(0x717c82, 0xa5b3b8);
+pub const LIGHT: Ink = pair(0xa0a9ae, 0x86969c);
+pub const LINE: Ink = pair(0xe4e8ea, 0x394347);
+pub const WORK: Ink = pair(0xf2f4f5, 0x14181b);
+pub const PALE: Ink = pair(0xf7f9fa, 0x191e21);
+pub const HOVER: Ink = pair(0xeff2f3, 0x2d363a);
+pub const GREEN: Ink = pair(0x087a68, 0x66d9bc);
+pub const MINT: Ink = pair(0xe3f4ef, 0x183f38);
+pub const RED: Ink = pair(0xc7423b, 0xff938c);
+pub const WHITE: Ink = Ink::PANEL;
+pub const PAPER: Ink = Ink::WHITE;
 pub const CLEAR: Ink = Ink::TRANSPARENT;
 pub const fn rgb(n: u32) -> Ink {
     Ink::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
 }
 pub fn accent(k: Kind) -> (Ink, Ink) {
     match k {
-        Kind::Word => (rgb(0x3971db), rgb(0xeef4ff)),
-        Kind::Sheet => (rgb(0x14835e), rgb(0xe9f7ef)),
-        Kind::Slides => (rgb(0xd56a32), rgb(0xfff2e7)),
-        Kind::Pdf => (rgb(0xcf4d50), rgb(0xfdeff0)),
-        Kind::Markdown => (rgb(0x6062ad), rgb(0xf1f1fc)),
-        Kind::Csv => (rgb(0x237c92), rgb(0xe9f6fa)),
+        Kind::Word => (pair(0x3971db, 0x8abbff), rgb(0xeef4ff)),
+        Kind::Sheet => (pair(0x14835e, 0x77d9ad), rgb(0xe9f7ef)),
+        Kind::Slides => (pair(0xd56a32, 0xffab76), rgb(0xfff2e7)),
+        Kind::Pdf => (pair(0xcf4d50, 0xff8d98), rgb(0xfdeff0)),
+        Kind::Markdown => (pair(0x6062ad, 0xb8aaff), rgb(0xf1f1fc)),
+        Kind::Csv => (pair(0x237c92, 0x76cadd), rgb(0xe9f6fa)),
     }
 }
 pub fn font(size: f32) -> Typeface {
@@ -479,7 +483,7 @@ pub fn button(ui: &mut Pane, id: Icon, tip: &str, selected: bool, enabled: bool)
         r.center(),
         18.,
         if !enabled {
-            rgb(0xc1c8cb)
+            pair(0xc1c8cb, 0x59686d)
         } else if selected {
             GREEN
         } else {
@@ -506,7 +510,14 @@ pub fn action(ui: &mut Pane, icon: Option<Icon>, text: &str, primary: bool) -> b
     );
     let hovered = resp.hovered();
     let (bg, fg) = if primary {
-        (if hovered { rgb(0x006654) } else { GREEN }, WHITE)
+        (
+            if hovered {
+                pair(0x006654, 0x8ae6cd)
+            } else {
+                GREEN
+            },
+            WHITE,
+        )
     } else {
         (if hovered { HOVER } else { WHITE }, TEXT)
     };

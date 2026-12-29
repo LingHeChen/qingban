@@ -1,6 +1,6 @@
 [package]
 name = "qingban-engine"
-version = "0.6.12"
+version = "0.6.13"
 edition = "2024"
 publish = false
 license-file = "../LICENSE"
@@ -42,6 +42,11 @@ sha2 = "0.10"
 tempfile = "3"
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 pulldown-cmark = { version = "0.13", default-features = false }
+# Use only native diagram scenes. No SVG font bundle or additional UI backend.
+mermaid = { package = "mermaid-rust", version = "=1.0.2", default-features = false, features = [
+    "flowchart", "sequence", "mindmap", "er", "state", "class", "pie", "gantt",
+    "git_graph", "timeline", "xychart", "journey", "block",
+] }
 encoding_rs = "0.8.35"
 unicode-segmentation = "1"
 unicode-normalization = "0.1"

@@ -30,6 +30,7 @@ pub struct View {
     #[cfg(feature = "dev-ui")]
     next_ui: Option<mlua::Result<crate::shell::WorkspaceEdit>>,
     parts: std::collections::HashMap<String, Entity<render::Chrome>>,
+    dark: bool,
     surface: Rc<RefCell<Surface>>,
     input: input::Input,
     search: Entity<TextInput>,
@@ -51,9 +52,12 @@ impl View {
     ) -> Self {
         #[cfg(windows)]
         precision::attach(w);
+        cx.observe_window_appearance(w, |_, _, cx| cx.notify())
+            .detach();
         cx.observe_window_activation(w, |view, w, cx| {
             if w.is_window_active() {
                 view.editor.refresh_files();
+                view.editor.refresh_associations(&view.layout);
                 cx.notify();
             }
         })
@@ -125,6 +129,7 @@ impl View {
             #[cfg(feature = "dev-ui")]
             next_ui: None,
             parts: Default::default(),
+            dark: false,
             search,
             focus,
             paths: vec![],

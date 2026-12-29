@@ -258,8 +258,8 @@ impl Popup {
                 Frame::new()
                     .inner_margin(5)
                     .corner_radius(8)
-                    .fill(Ink::WHITE)
-                    .stroke(Stroke::new(1., Ink(0xd5dee0ff)))
+                    .fill(Ink::PANEL)
+                    .stroke(Stroke::new(1., Ink::pair(0xd5dee0, 0x405056)))
                     .show(u, |u| {
                         let scroll = Scroller::vertical().max_height((proposal.y - 10.).max(20.));
                         // Reopening starts at the top. Dismiss nested menus
@@ -372,8 +372,8 @@ impl Hit {
                 Frame::new()
                     .inner_margin(Margin::symmetric(10, 6))
                     .corner_radius(6)
-                    .fill(Ink(0xfaffffff))
-                    .stroke(Stroke::new(1., Ink(0xd7e0e3ff)))
+                    .fill(Ink::pair(0xfaffff, 0x30383b))
+                    .stroke(Stroke::new(1., Ink::pair(0xd7e0e3, 0x49575a)))
                     .show(u, f);
             },
         );
@@ -415,7 +415,7 @@ impl Pane {
                 Align2::RIGHT_CENTER,
                 "›",
                 Typeface::proportional(15.),
-                Ink(0x778582ff),
+                Ink::pair(0x778582, 0xa5b8b7),
             );
             hit.rect.right_top() + vec2(2., 0.)
         } else {
@@ -464,7 +464,9 @@ impl Choice {
         self
     }
     pub fn show_ui(self, u: &mut Pane, f: impl FnOnce(&mut Pane)) {
-        let text = self.caption.layout(u, Ink(0x364447ff), f32::INFINITY);
+        let text = self
+            .caption
+            .layout(u, Ink::pair(0x364447, 0xd9e4e4), f32::INFINITY);
         let w = self
             .width
             .unwrap_or_else(|| (text.size().x + 38.).max(90.))
@@ -479,7 +481,7 @@ impl Choice {
             u.style.radius,
             u.style.fill,
             if hit.hovered() {
-                Stroke::new(1., Ink(0x75b6a9ff))
+                Stroke::new(1., Ink::pair(0x75b6a9, 0x52a391))
             } else {
                 u.style.border
             },
@@ -494,7 +496,7 @@ impl Choice {
         let pt = r.right_center() - vec2(13., 1.);
         b.add(Primitive::line(
             vec![pt - vec2(4., 1.), pt + vec2(0., 3.), pt + vec2(4., -1.)],
-            Stroke::new(1.3, Ink(0x637377ff)),
+            Stroke::new(1.3, Ink::pair(0x637377, 0xabb9bf)),
         ));
         Popup::show(
             &hit,

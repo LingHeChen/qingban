@@ -205,8 +205,8 @@ impl Default for Style {
             override_font_id: None,
             button_frame: true,
             radius: 5.,
-            border: Stroke::new(1., Ink(0xdce3e5ff)),
-            fill: Ink::WHITE,
+            border: Stroke::new(1., Ink::pair(0xdce3e5, 0x3d474b)),
+            fill: Ink::PANEL,
         }
     }
 }

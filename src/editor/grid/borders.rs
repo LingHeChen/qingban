@@ -38,7 +38,11 @@ pub(super) fn apply(v: &mut View, sheet: &mut Sheet, Choice(kind, line): Choice)
 pub(super) fn paint(p: &Brush, lines: &BorderLines, clip: Rect, zoom: f32) {
     let brush = p.with_clip_rect(clip);
     lines.paint(bounds(clip), zoom.max(0.75), |[x, y, w, h], c| {
-        brush.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), 0, rgb(c));
+        brush.rect_filled(
+            Rect::from_min_size(pos2(x, y), vec2(w, h)),
+            0,
+            if c == 0 { pair(0, 0x919fa2) } else { rgb(c) },
+        );
     });
 }
 pub(super) fn bounds(r: Rect) -> [f32; 4] {

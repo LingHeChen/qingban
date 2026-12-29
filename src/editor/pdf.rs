@@ -33,6 +33,7 @@ mod search_marks;
 mod selection;
 mod signature;
 mod split;
+mod thumbnails;
 mod trim;
 pub(super) use content::commit_pending;
 use content::{Editor, Tool};
@@ -54,6 +55,7 @@ pub(super) fn focus_item(d: &Pdf, v: &mut View, id: ItemId) {
 pub struct Tools {
     navigation: navigation::Navigation,
     pages: pages::Selection,
+    thumbnail_errors: Vec<usize>,
     bookmark: Option<bookmarks::Dialog>,
     selection: selection::Selection,
     pub(super) width_mode: bool,
@@ -83,9 +85,14 @@ pub struct Tools {
     reveal_comparison: bool,
 }
 impl Tools {
+    pub(super) fn set_continuous(&mut self, enabled: bool) {
+        self.flow.enabled = enabled;
+    }
+
     pub(super) fn invalidate_bookmarks(&mut self) {
         self.replacement_issue = None;
         self.navigation.invalidate();
+        self.thumbnail_errors.clear();
         self.review.invalidate();
         self.flow.invalidate();
         let offset = self.reading.offset;
@@ -620,36 +627,27 @@ pub fn toolbar(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) {
 fn raster_width(ui: &Pane, rect: Rect) -> usize {
     ((rect.width() * ui.ctx().pixels_per_point()).round() as usize).clamp(240, 3300)
 }
-fn render(ui: &Pane, d: &Pdf, v: &mut View, i: usize, rect: Rect, thumb: bool) {
-    let mut width = if thumb { 210 } else { raster_width(ui, rect) };
-    if !thumb && v.pdf.flow.quick() {
+fn render(ui: &Pane, d: &Pdf, v: &mut View, i: usize, rect: Rect) {
+    let mut width = raster_width(ui, rect);
+    if v.pdf.flow.quick() {
         // Magnification changes the destination, never the PDF geometry.
         // Keep the best available atlas image until the gesture settles.
-        if let Some((_, image)) = v
-            .rendered
-            .iter()
-            .filter(|&(&(page, _), _)| page == i)
-            .max_by_key(|&(&(_, pixels), _)| pixels)
-        {
+        if let Some(image) = thumbnails::best(v, i) {
             ui.painter().image(image, rect);
             return;
         }
         // A fast flick can expose many new pages in one frame. Spend the
         // render budget on the active page first, then fill adjacent pages.
         if !v.pdf.flow.take_preview() {
-            ui.painter().rect_filled(rect, 0, WHITE);
+            ui.painter().rect_filled(rect, 0, PAPER);
             return;
         }
         width = width.min(continuous::PREVIEW_WIDTH);
     }
     let key = (i, width);
     if !v.rendered.contains_key(&key) {
-        if thumb && v.rendered.len() > 40 {
-            v.rendered
-                .retain(|&(j, w), _| w > 210 || i.abs_diff(j) < 12);
-        }
-        if !thumb && !v.pdf.flow.visible() {
-            v.rendered.retain(|&(_, w), _| w == 210);
+        if !v.pdf.flow.visible() {
+            v.rendered.retain(|&(_, w), _| w == thumbnails::SLOT);
         }
         match d.pages[i].render(width) {
             Ok((size, data)) => {
@@ -680,7 +678,7 @@ fn note_icons(ui: &mut Pane, d: &Pdf, v: &mut View, rect: Rect, index: usize) {
             Align2::CENTER_CENTER,
             i + 1,
             heavy(12.),
-            INK,
+            rgb(0x20292c),
         );
         if hit(ui, rr, ("note", i)).on_hover_text(&n.text).clicked() {
             v.pdf.notes = true
@@ -719,7 +717,7 @@ fn paint_page(
     v: &mut View,
 ) -> (Option<PageAction>, Option<links::Destination>) {
     if !v.pdf.editor.active || !preview::paint(ui, d, v, rect) {
-        render(ui, d, v, v.index, rect, false);
+        render(ui, d, v, v.index, rect);
         search_marks::paint(ui, rect, d, v);
     }
     ui.painter()
@@ -822,9 +820,16 @@ pub fn show(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) -> Stri
     if v.pdf.editor.active {
         inspector::bar(ui, d, v, &mut area);
     }
-    if v.sidebar && v.pdf.form.is_none() {
-        pages::rail(ui, d, v, &mut area, cmd)
-    }
+    // Handle sidebar input before the page, but resolve its images after the
+    // viewport has produced this frame's textures and scroll state.
+    let rail = v.sidebar && v.pdf.form.is_none();
+    let thumbnails = if rail {
+        let default = if area.width() > 960. { 174. } else { 144. };
+        let width = super::sidebar::width(ui, area, v, Kind::Pdf, default);
+        pages::rail(ui, d, v, &mut area, width, cmd)
+    } else {
+        None
+    };
     let visible = v.pdf.editor.active.then_some(v.index);
     if v.pdf.cached_page != visible {
         v.pdf.release_cache(d);
@@ -839,6 +844,12 @@ pub fn show(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) -> Stri
         continuous::show(ui, area, d, v, cmd);
     } else {
         single(ui, area, d, v, cmd);
+    }
+    if let Some(batch) = thumbnails {
+        batch.paint(ui, d, v);
+    }
+    if rail {
+        super::sidebar::edge(ui, v, Kind::Pdf);
     }
     let p = &d.pages[v.index];
     if let Some(form) = v.pdf.form.as_ref() {
@@ -936,7 +947,9 @@ fn single(ui: &mut Pane, area: Rect, d: &mut Pdf, v: &mut View, cmd: &mut Comman
         // A smart zoom may restore automatic fitting in a different window.
         v.zoom = fit;
     }
-    if v.jump
+    if super::sidebar::dragging(v) && v.fit {
+        v.pdf.flow.motion(ui, true, false);
+    } else if v.jump
         || v.pdf.editor.active
         || v.pdf.form.is_some()
         || v.pdf.notes

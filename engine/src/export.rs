@@ -1,8 +1,7 @@
 //! PDF export shares layout and drawing with the print preview.
 use crate::{
-    Align, Body, Picture,
+    Body, Picture,
     native::Writer,
-    office::word::Paragraph,
     printing::{PageChoice, Plan, Scope, Settings, Source, page_numbers, slides::draw_slide},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -133,72 +132,4 @@ pub fn images(images: &[Picture]) -> Result<Vec<u8>> {
         out.picture(&pic.bytes, [(w - iw) / 2., (h - ih) / 2., iw, ih]);
     }
     out.finish()
-}
-pub(crate) fn markdown(text: &str, path: Option<&std::path::Path>) -> Vec<Paragraph> {
-    use crate::{
-        markdown::{BlockKind, parse},
-        office::word::TableCell,
-    };
-    let mut lines = Vec::new();
-    for (i, block) in parse(text).into_iter().enumerate() {
-        let mut p = Paragraph::default();
-        p.text = block.content.text;
-        if block.indent > 0 {
-            let marker = match block.task {
-                Some(true) => "[x]",
-                Some(false) => "[ ]",
-                None => &block.marker,
-            };
-            p.text = format!(
-                "{}{marker}  {}",
-                "   ".repeat(block.indent.saturating_sub(1).min(12)),
-                p.text
-            );
-        }
-        if block.quote > 0 {
-            p.style.color = 0x087a68;
-            p.text = format!("│  {}", p.text);
-        }
-        match block.kind {
-            BlockKind::Heading(n) => {
-                p.style.bold = true;
-                p.style.size = [23., 18., 15., 14., 13., 12.][(n - 1) as usize];
-                p.before = if i > 0 { 10. } else { 0. };
-            }
-            BlockKind::Code(_) => {
-                p.style.size = 10.5;
-                p.style.color = 0x294d64;
-                p.text.truncate(p.text.trim_end_matches('\n').len());
-            }
-            BlockKind::Image(url) => {
-                if let Some(pic) = crate::markdown::picture(path, &url) {
-                    p.images.push(pic);
-                } else if p.text.is_empty() {
-                    p.text = "（图片不可用）".into()
-                }
-                p.style.align = Align::Center;
-                p.style.size = 10.;
-            }
-            BlockKind::Row { header, columns } => {
-                let cols = block.cells.len();
-                for (col, cell) in block.cells.into_iter().enumerate() {
-                    let mut item = Paragraph::default();
-                    item.text = cell.text;
-                    item.style.bold = header;
-                    item.style.size = 10.5;
-                    item.style.align = columns.get(col).copied().unwrap_or_default();
-                    item.cell = Some(TableCell { row: i, col, cols });
-                    lines.push(item);
-                }
-                continue;
-            }
-            BlockKind::Rule => {
-                p.text = "─".repeat(28);
-                p.style.color = 0xcbd6d3;
-            }
-            BlockKind::Text => {}
-        }
-        lines.push(p)
-    }
-    lines
 }

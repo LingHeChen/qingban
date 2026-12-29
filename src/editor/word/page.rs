@@ -114,7 +114,11 @@ pub(super) fn menu(ui: &mut Pane, doc: &mut Word, v: &mut View) {
             .map(|e| e.to_string())
             .or_else(|| draft.error.clone());
         if let Some(message) = &issue {
-            u.label(Caption::new(message.clone()).size(12.).color(rgb(0xb83b38)));
+            u.label(
+                Caption::new(message.clone())
+                    .size(12.)
+                    .color(pair(0xb83b38, 0xff938c)),
+            );
         }
         let mut close = false;
         if draft.tab == 0 && page_break(u, doc, v, draft.initial == draft.value) {
@@ -395,7 +399,11 @@ fn contents(u: &mut Pane, doc: &mut Word, v: &mut View, draft: &mut Draft) -> bo
         return false;
     }
     if let Some(ref message) = draft.error {
-        u.label(Caption::new(message.clone()).size(12.).color(rgb(0xb83b38)));
+        u.label(
+            Caption::new(message.clone())
+                .size(12.)
+                .color(pair(0xb83b38, 0xff938c)),
+        );
     }
     let mut action = None;
     let mut close = false;

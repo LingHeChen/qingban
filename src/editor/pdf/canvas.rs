@@ -124,7 +124,7 @@ fn decorate(p: &Brush, rect: Rect, grips: bool) {
                 p,
                 Rect::from_center_size(at, Delta::splat(7.)),
                 1,
-                WHITE,
+                PAPER,
                 GREEN,
             )
         }

@@ -207,7 +207,7 @@ impl Draft {
                     u.painter().rect_filled(
                         r.shrink2(vec2(11., 7.)),
                         5,
-                        if solid { WHITE } else { rgb(fg) },
+                        if solid { PAPER } else { rgb(fg) },
                     );
                 }
                 if hit.on_hover_text(hint).clicked() {

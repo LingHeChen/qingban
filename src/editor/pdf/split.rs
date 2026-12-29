@@ -92,7 +92,7 @@ pub(super) fn dialog(ctx: &CanvasContext, d: &Pdf, v: &mut View, cmd: &mut Comma
         form.focus = enter && ends.is_err();
         match &ends {
             Ok(parts) => u.label(Caption::new(format!("将生成 {} 个 PDF，存入新文件夹",parts.len())).size(13.).color(GREEN)),
-            Err(e) => u.label(Caption::new(e.to_string()).size(13.).color(rgb(0xb6382c))),
+            Err(e) => u.label(Caption::new(e.to_string()).size(13.).color(RED)),
         };
         u.add_space(6.);
         u.label(Caption::new("按原页码命名，重名目录自动编号。文档级书签、附件和标签可能不随页复制，原件保持不变。").size(13.).color(SUB));

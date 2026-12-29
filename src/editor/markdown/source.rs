@@ -61,6 +61,12 @@ pub(super) fn tools(ui: &mut Pane, d: &mut Markdown, m: &mut State, finding: boo
             ("标题", "## ", "", "标题"),
             ("行内代码", "\x60", "\x60", "代码"),
             ("代码块", "\n~~~\n", "\n~~~\n", "代码"),
+            (
+                "Mermaid 图表",
+                "\n~~~mermaid\n",
+                "\n~~~\n",
+                "flowchart LR\n    A[开始] --> B[处理] --> C[完成]",
+            ),
             ("引用", "> ", "", "引用内容"),
             ("无序列表", "- ", "", "条目"),
             ("任务清单", "- [ ] ", "", "待办事项"),
@@ -143,7 +149,7 @@ pub(super) fn show(ui: &mut Pane, d: &mut Markdown, m: &mut State, v: &mut View)
             } else if fence || s.starts_with("> ") {
                 SUB
             } else if code {
-                rgb(0x435d97)
+                pair(0x415f9c, 0xaac4ff)
             } else {
                 INK
             };
@@ -161,7 +167,7 @@ pub(super) fn show(ui: &mut Pane, d: &mut Markdown, m: &mut State, v: &mut View)
                     color,
                     line_height: Some(size * 1.7),
                     background: if find.matches(line) {
-                        rgb(0xfff3c5)
+                        MATCH
                     } else {
                         Ink::TRANSPARENT
                     },

@@ -12,6 +12,12 @@ use anyhow::Context;
 use std::collections::{HashMap, VecDeque};
 use unicode_segmentation::UnicodeSegmentation;
 
+mod diagram;
+mod markdown;
+mod markdown_table;
+mod rounded;
+pub(super) use markdown::markdown;
+
 const MAX_LAYOUT_PAGES: usize = 50_000;
 
 #[derive(Default)]
@@ -26,6 +32,9 @@ enum Ink {
     Text(String, Style, Option<f32>),
     Picture(Picture),
     Drawing(Drawing),
+    Diagram(Arc<crate::markdown::diagram::mc::Scene>),
+    MarkdownGrid(Box<markdown_table::Grid>),
+    BlockBorder(markdown::Border),
     Fill(u32),
 }
 impl Document {
@@ -43,12 +52,21 @@ impl Document {
     pub fn page_for(&self, paragraph: usize) -> usize {
         self.1.get(paragraph).copied().unwrap_or(0)
     }
-    pub fn draw(&self, page: usize, out: &mut Writer, stop: &AtomicBool) -> Result<()> {
+    pub fn draw(
+        &self,
+        page: usize,
+        out: &mut Writer,
+        borders: MarkdownBorders,
+        stop: &AtomicBool,
+    ) -> Result<()> {
         for item in &self.0[page] {
             check(stop)?;
             match &item.content {
                 Ink::Text(text, style, baseline) => out.line_at(text, item.rect, *style, *baseline),
                 Ink::Picture(pic) => out.picture(&pic.bytes, item.rect),
+                Ink::Diagram(scene) => diagram::draw(out, scene, item.rect, stop)?,
+                Ink::MarkdownGrid(grid) => grid.draw(out, item.rect),
+                Ink::BlockBorder(kind) => kind.draw(out, item.rect, borders),
                 Ink::Drawing(d) => match &d.content {
                     Graphic::Reference(note) => out.line(&note.label, item.rect, note.marker),
                     Graphic::Image(pic) => out.picture(&pic.bytes, item.rect),
@@ -645,6 +663,7 @@ struct Flow<'a> {
     notes: NoteArea,
     overflow: NoteArea,
     metrics: Metrics,
+    figures: HashMap<usize, Line>,
     headings: Vec<Placed>,
     heading_height: f32,
 }
@@ -745,6 +764,9 @@ impl Flow<'_> {
         }
         let marker = self.numbering.advance(p);
         let prepare = |flow: &mut Self| -> Result<_> {
+            if let Some(line) = flow.figures.remove(&i) {
+                return Ok((Vec::new(), false, vec![line]));
+            }
             let (images, cuts) = p.anchors(
                 &flow.floating,
                 [flow.f.x, flow.f.y, flow.f.w],
@@ -771,6 +793,9 @@ impl Flow<'_> {
             [self.f.w, self.f.h - note_height],
             ParagraphMeasure::read(lines.iter().map(|l| (l.height, l.page_break))),
             |j, width| {
+                if let Some(line) = self.figures.get(&j) {
+                    return Some(ParagraphMeasure::read([(line.height, false)]));
+                }
                 let preview = wrap(
                     &all[j],
                     String::new(),
@@ -848,6 +873,7 @@ impl Flow<'_> {
         row: &[Paragraph],
         offset: usize,
         layout: TableRow,
+        mut table: Option<&mut markdown_table::Cursor>,
         stop: &AtomicBool,
     ) -> Result<()> {
         let cols = layout.columns.len();
@@ -899,6 +925,9 @@ impl Flow<'_> {
             let begin = self.page().len();
             let y = self.y;
             let page = self.doc.0.len() - 1;
+            if let Some(cursor) = table.as_deref_mut() {
+                cursor.place(&mut self.doc, [self.f.x, y, self.f.w, h], &layout, first);
+            }
             for (column, (mut dy, items)) in layout.columns.iter().zip(part.cells) {
                 let x = self.f.x + column.x;
                 if let Some(color) = column.fill {
@@ -916,13 +945,15 @@ impl Flow<'_> {
                     dy += height;
                 }
             }
-            for column in &layout.columns {
-                for ([left, top, w, t], color) in column.rules(h) {
-                    let rect = [self.f.x + left, y + top, w, t];
-                    self.page().push(Placed {
-                        rect,
-                        content: Ink::Fill(color),
-                    });
+            if table.is_none() {
+                for column in &layout.columns {
+                    for ([left, top, w, t], color) in column.rules(h) {
+                        let rect = [self.f.x + left, y + top, w, t];
+                        self.page().push(Placed {
+                            rect,
+                            content: Ink::Fill(color),
+                        });
+                    }
                 }
             }
             if remember && cells.iter().all(VecDeque::is_empty) {
@@ -955,75 +986,111 @@ pub(super) fn paginate(lines: &[Paragraph], f: Frame, stop: &AtomicBool) -> Resu
 
 pub(super) fn paginate_columns(
     lines: &[Paragraph],
-    mut f: Frame,
-    (columns, width, stride): (usize, f32, f32),
+    f: Frame,
+    columns: (usize, f32, f32),
     numbering: &mut ListState,
     endnotes: &[Paragraph],
     stop: &AtomicBool,
 ) -> Result<Document> {
-    f.w = width;
-    let mut flow = Flow {
-        pagination: Pagination::default(),
-        f,
-        column: 0,
-        columns,
-        stride,
-        y: f.y,
-        doc: Document(vec![vec![]], vec![usize::MAX; lines.len()]),
-        numbering,
-        floating: vec![],
-        notes: Default::default(),
-        overflow: Default::default(),
-        headings: vec![],
-        heading_height: 0.,
-        metrics: Metrics {
-            font: Writer::new()?,
-            cache: HashMap::new(),
-        },
-    };
-    let mut i = 0;
-    while i < lines.len() {
-        check(stop)?;
-        let p = &lines[i];
-        if p.cell.is_some() {
-            if i == 0 || !lines[i - 1].same_table(p) {
-                flow.headings.clear();
-                flow.heading_height = 0.;
-            }
-            let group = TableRow::group(
-                lines,
-                i,
-                flow.f.w,
-                flow.f.h - flow.heading_height,
-                |j, col| {
-                    let (before, after) = Paragraph::spacing_at(lines, j);
-                    let wrapped = wrap(
-                        &lines[j],
-                        String::new(),
-                        col.inner_width(),
-                        flow.f.h,
-                        Exclusions::default(),
-                        &mut flow.metrics,
-                        stop,
-                    );
-                    wrapped.map_or(f32::INFINITY, |items| {
-                        before + after + items.iter().map(|l| l.height).sum::<f32>()
-                    })
-                },
-            );
-            for (range, layout) in group {
-                let notes = NoteArea::collect(&lines[range.clone()], flow.f.w, false);
-                flow.reserve_notes(notes, 36.);
-                flow.table_row(&lines[range.clone()], range.start, layout, stop)?;
-                i = range.end;
-            }
-        } else {
-            flow.paragraph(lines, i, stop)?;
-            i += 1;
-        }
+    Flow::new(f, columns, numbering)?.paginate(lines, endnotes, markdown::Marks::default(), stop)
+}
+
+impl<'a> Flow<'a> {
+    fn new(
+        mut f: Frame,
+        (columns, width, stride): (usize, f32, f32),
+        numbering: &'a mut ListState,
+    ) -> Result<Self> {
+        f.w = width;
+        Ok(Self {
+            pagination: Pagination::default(),
+            f,
+            column: 0,
+            columns,
+            stride,
+            y: f.y,
+            doc: Document(vec![vec![]], Vec::new()),
+            numbering,
+            floating: vec![],
+            notes: Default::default(),
+            overflow: Default::default(),
+            headings: vec![],
+            heading_height: 0.,
+            figures: HashMap::new(),
+            metrics: Metrics {
+                font: Writer::new()?,
+                cache: HashMap::new(),
+            },
+        })
     }
-    flow.finish_notes(NoteArea::collect(endnotes, width, true), stop)?;
-    Ok(flow.doc)
+
+    fn paginate(
+        mut self,
+        lines: &[Paragraph],
+        endnotes: &[Paragraph],
+        marks: markdown::Marks,
+        stop: &AtomicBool,
+    ) -> Result<Document> {
+        self.doc.1.resize(lines.len(), usize::MAX);
+        let mut table = None;
+        let mut i = 0;
+        while i < lines.len() {
+            check(stop)?;
+            let p = &lines[i];
+            if p.cell.is_some() {
+                if marks.table_headers.binary_search(&i).is_ok() {
+                    table = Some(markdown_table::Cursor::default());
+                }
+                if i == 0 || !lines[i - 1].same_table(p) {
+                    self.headings.clear();
+                    self.heading_height = 0.;
+                }
+                let group = TableRow::group(
+                    lines,
+                    i,
+                    self.f.w,
+                    self.f.h - self.heading_height,
+                    |j, col| {
+                        let (before, after) = Paragraph::spacing_at(lines, j);
+                        let wrapped = wrap(
+                            &lines[j],
+                            String::new(),
+                            col.inner_width(),
+                            self.f.h,
+                            Exclusions::default(),
+                            &mut self.metrics,
+                            stop,
+                        );
+                        wrapped.map_or(f32::INFINITY, |items| {
+                            before + after + items.iter().map(|l| l.height).sum::<f32>()
+                        })
+                    },
+                );
+                for (range, layout) in group {
+                    let notes = NoteArea::collect(&lines[range.clone()], self.f.w, false);
+                    self.reserve_notes(notes, 36.);
+                    self.table_row(
+                        &lines[range.clone()],
+                        range.start,
+                        layout,
+                        table.as_mut(),
+                        stop,
+                    )?;
+                    i = range.end;
+                }
+            } else {
+                table = None;
+                if let Some(&border) = marks.code.get(&i) {
+                    self.code_block(p, i, border, stop)?;
+                } else {
+                    self.paragraph(lines, i, stop)?;
+                }
+                i += 1;
+            }
+        }
+        self.finish_notes(NoteArea::collect(endnotes, self.f.w, true), stop)?;
+        Ok(self.doc)
+    }
 }
 
 #[cfg(test)]

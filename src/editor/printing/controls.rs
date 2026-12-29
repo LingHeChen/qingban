@@ -90,6 +90,15 @@ impl Preview {
                 field(ui, "范围", |ui| input(ui, &mut self.range, "例如 1, 3-5"));
             }
         }
+        if self.kind == Kind::Markdown {
+            let borders = &mut self.settings.markdown_borders;
+            pair(
+                ui,
+                (&mut borders.code, "代码块边框"),
+                (&mut borders.mermaid, "Mermaid 边框"),
+            );
+            note(ui, "只调整外框，代码和图表始终保留。");
+        }
         if self.original.is_some() {
             rule(ui);
             note(
@@ -485,7 +494,15 @@ pub(super) fn flat_button(
     let (bg, fg, border) = if !enabled {
         (PALE, LIGHT, LINE)
     } else if primary {
-        (if hover { rgb(0x006654) } else { GREEN }, WHITE, CLEAR)
+        (
+            if hover {
+                Ink::pair(0x006654, 0x8ae6cd)
+            } else {
+                GREEN
+            },
+            WHITE,
+            CLEAR,
+        )
     } else {
         (if hover { HOVER } else { WHITE }, TEXT, LINE)
     };

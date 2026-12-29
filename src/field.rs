@@ -497,7 +497,15 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), hsla(0.5, 0.10, 0.56, 1.))
+            (
+                input.placeholder.clone(),
+                hsla(
+                    0.5,
+                    0.10,
+                    if crate::controls::dark() { 0.67 } else { 0.50 },
+                    1.,
+                ),
+            )
         } else {
             (content, style.color)
         };
@@ -553,7 +561,7 @@ impl Element for TextElement {
                         point(left + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    gpui::blue(),
+                    crate::controls::Ink::pair(0x087963, 0x66d9bc).native(),
                 )),
             )
         } else {
@@ -563,7 +571,11 @@ impl Element for TextElement {
                         point(left + line.x_for_index(selected_range.start), bounds.top()),
                         point(left + line.x_for_index(selected_range.end), bounds.bottom()),
                     ),
-                    rgba(0x3311ff30),
+                    rgba(if crate::controls::dark() {
+                        0x66d9bc52
+                    } else {
+                        0x08796330
+                    }),
                 )),
                 None,
             )

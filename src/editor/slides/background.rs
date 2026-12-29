@@ -83,7 +83,7 @@ impl Panel {
             rect,
             0,
             if self.mode == Mode::Image {
-                WHITE
+                PAPER
             } else {
                 rgb(self.color)
             },
