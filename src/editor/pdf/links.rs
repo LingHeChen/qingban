@@ -10,7 +10,6 @@ struct Position {
     zoom: f32,
     fit: bool,
     width_mode: bool,
-    continuous: bool,
 }
 
 impl Position {
@@ -21,7 +20,6 @@ impl Position {
             zoom: v.zoom,
             fit: v.fit,
             width_mode: v.pdf.width_mode,
-            continuous: v.pdf.flow.enabled,
         }
     }
     fn push(v: &mut Vec<Self>, pos: Self) {
@@ -91,8 +89,7 @@ impl Reading {
         self.external = None;
     }
 
-    pub(super) fn start(&mut self, size: Delta, viewport: Delta, zoom: f32) -> Delta {
-        let limit = (size + Delta::splat(36.) - viewport).max(Delta::ZERO);
+    pub(super) fn start(&mut self, limit: Delta, zoom: f32) -> Delta {
         let offset = match self.landing.take() {
             None => Delta::ZERO,
             Some(Landing::Boundary { horizontal, bottom }) => {
@@ -201,7 +198,6 @@ pub(super) fn history(ui: &mut Pane, d: &mut Pdf, v: &mut View) {
         v.zoom = saved.zoom;
         v.fit = saved.fit;
         v.pdf.width_mode = saved.width_mode;
-        v.pdf.flow.enabled = saved.continuous;
         v.pdf.reading.landing = Some(Landing::Previous(saved.offset));
         ui.ctx().request_repaint();
     }

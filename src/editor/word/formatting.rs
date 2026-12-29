@@ -1,13 +1,14 @@
 //! Word-specific controls share the existing formatting strip. Only the
 //! changed property is applied across the selection, preserving mixed styles.
+use super::bar::{option, option_width, setting};
 use super::*;
-use qingban::office::word::{LineSpacing, editor_fonts};
+use qingban::office::word::{LineSpacing, TextSpan, editor_fonts};
 
 mod brush;
 pub(super) mod effects;
 pub(in crate::editor) use brush::FormatBrush;
 
-pub(super) fn controls(ui: &mut Pane, d: &mut Word, v: &mut View) {
+pub(super) fn controls(ui: &mut Pane, d: &mut Word, v: &mut View, plan: bar::Layout) {
     if v.word_brush.is_some()
         && !Popup::is_any_open(ui.ctx())
         && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
@@ -31,12 +32,39 @@ pub(super) fn controls(ui: &mut Pane, d: &mut Word, v: &mut View) {
             p.style
         };
         let mut style = old;
-        if let Some(change) = font_menu(u, &mut style) {
-            change.apply(d, v, span);
+        let mut effect = None;
+        if plan.font {
+            let current = editor_fonts()
+                .iter()
+                .find(|(_, face)| style.font == Some(*face))
+                .map_or("字体", |(label, _)| *label);
+            bar::trigger(u, "字体", current, 92., 214., false, |u| {
+                effect = font_items(u, &mut style);
+            });
         }
-        if u.ctx().content_rect().width() < 1100. {
-            edit::dropdown_width(u, "文字", 350., |u| {
-                u.horizontal(|u| edit::format_controls(u, &mut style, true, false));
+        if plan.emphasis {
+            bar::trigger(
+                u,
+                "字号",
+                &format!("{} pt", style.size),
+                60.,
+                118.,
+                false,
+                |u| {
+                    edit::font_sizes(u, &mut style);
+                },
+            );
+            edit::emphasis(u, &mut style, u.is_enabled(), shortcuts);
+        } else {
+            bar::menu(u, "文字", 200., |u| {
+                if !plan.font {
+                    u.menu_button("字体", |u| effect = font_items(u, &mut style));
+                }
+                u.menu_button(format!("字号    {} pt", style.size), |u| {
+                    edit::font_sizes(u, &mut style)
+                });
+                u.separator();
+                u.horizontal(|u| edit::emphasis(u, &mut style, true, false));
             });
             if shortcuts {
                 for (key, target) in [
@@ -49,23 +77,39 @@ pub(super) fn controls(ui: &mut Pane, d: &mut Word, v: &mut View) {
                     }
                 }
             }
-        } else {
-            edit::format_controls(u, &mut style, true, shortcuts);
+        }
+        if let Some(change) = effect {
+            change.apply(d, v, span);
         }
         if style != old {
             selection::apply_style(d, v, span, old, style);
         }
 
-        if shortcuts && u.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::J)) {
-            let value = !d.lines[span.start.0].justified();
-            for i in selection::targets(v, span) {
-                d.lines[i].set_justified(value);
+        if plan.alignment {
+            bar::divider(u);
+            let current = Alignment::read(&d.lines[span.start.0]);
+            for (value, icon, caption) in ALIGNMENTS {
+                let tip = if value == Alignment::Justified {
+                    "两端对齐   ⌘J"
+                } else {
+                    caption
+                };
+                if button(u, icon, tip, current == value, u.is_enabled()) {
+                    value.apply(d, v, span);
+                }
             }
-            v.edit();
-            selection::restore_focus(v);
         }
+        if shortcuts && u.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::J)) {
+            let next = if d.lines[span.start.0].justified() {
+                Alignment::Left
+            } else {
+                Alignment::Justified
+            };
+            next.apply(d, v, span);
+        }
+        bar::divider(u);
         let mut clear = false;
-        u.menu_with_width("段落", 344., |u| {
+        bar::menu(u, "段落", 398., |u| {
             paragraph(u, d, v);
             u.separator();
             if u.button("清除格式")
@@ -82,31 +126,71 @@ pub(super) fn controls(ui: &mut Pane, d: &mut Word, v: &mut View) {
     });
 }
 
-fn font_menu(ui: &mut Pane, style: &mut RunStyle) -> Option<effects::Change> {
-    let mut change = None;
-    let fonts = editor_fonts();
-    let current = fonts
-        .iter()
-        .find(|(_, face)| style.font == Some(*face))
-        .map_or("字体", |(label, _)| *label);
-    let label = if ui.ctx().content_rect().width() < 1000. {
-        String::from("字体")
-    } else {
-        truncate(current, 9)
-    };
-    edit::dropdown_width(ui, &label, 179., |u| {
-        change = effects::draw(u, style.effects);
-        u.separator();
-        Scroller::vertical().max_height(315.).show(u, |u| {
-            for &(name, face) in fonts {
-                if u.selectable_label(style.font == Some(face), name).clicked() {
-                    style.font = Some(face);
-                    u.close();
-                }
+fn font_items(u: &mut Pane, style: &mut RunStyle) -> Option<effects::Change> {
+    let change = effects::draw(u, style.effects);
+    u.separator();
+    Scroller::vertical().max_height(315.).show(u, |u| {
+        for &(name, face) in editor_fonts() {
+            if u.selectable_label(style.font == Some(face), name).clicked() {
+                style.font = Some(face);
+                u.close();
             }
-        });
+        }
     });
     change
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Alignment {
+    Left,
+    Center,
+    Right,
+    Justified,
+}
+
+const ALIGNMENTS: [(Alignment, Icon, &str); 4] = [
+    (Alignment::Left, Icon::AlignL, "左对齐"),
+    (Alignment::Center, Icon::AlignC, "居中"),
+    (Alignment::Right, Icon::AlignR, "右对齐"),
+    (Alignment::Justified, Icon::AlignJ, "两端对齐"),
+];
+
+impl Alignment {
+    fn read(p: &Paragraph) -> Self {
+        if p.justified() {
+            return Self::Justified;
+        }
+        match p.style.align {
+            Justify::Left => Self::Left,
+            Justify::Center => Self::Center,
+            Justify::Right => Self::Right,
+        }
+    }
+
+    fn apply(self, d: &mut Word, v: &mut View, span: TextSpan) {
+        let mut changed = false;
+        for i in selection::targets(v, span) {
+            let p = &mut d.lines[i];
+            if Self::read(p) == self {
+                continue;
+            }
+            p.set_justified(self == Self::Justified);
+            let mut style = p.style;
+            style.align = match self {
+                Self::Left | Self::Justified => Justify::Left,
+                Self::Center => Justify::Center,
+                Self::Right => Justify::Right,
+            };
+            if style.align != p.style.align {
+                p.format(0..0, p.style, style);
+            }
+            changed = true;
+        }
+        if changed {
+            v.edit();
+            selection::restore_focus(v);
+        }
+    }
 }
 
 fn headings(ui: &mut Pane, d: &mut Word, v: &mut View, shortcuts: bool) {
@@ -118,7 +202,7 @@ fn headings(ui: &mut Pane, d: &mut Word, v: &mut View, shortcuts: bool) {
         "正文".to_owned()
     };
     let mut choice = None;
-    edit::dropdown_width(ui, &caption, 172., |u| {
+    bar::trigger(ui, "样式", &caption, 56., 172., false, |u| {
         for n in 0..=6 {
             let name = if n == 0 {
                 "正文".to_owned()
@@ -246,12 +330,28 @@ impl Settings {
 }
 
 fn pair(u: &mut Pane, left: (&str, &mut f32), right: (&str, &mut f32), limit: f32) {
-    u.horizontal(|u| {
-        for (name, value) in [left, right] {
-            u.label(name);
-            u.add(DragValue::new(value).range(0.0..=limit).suffix(" pt"));
+    let gap = u.spacing().item_spacing.x;
+    u.spacing_mut().item_spacing.x = 18.;
+    u.columns(2, |cols| {
+        for (col, (name, value)) in cols.iter_mut().zip([left, right]) {
+            col.spacing_mut().item_spacing.x = gap;
+            setting(col, name, |u| {
+                u.add_sized(
+                    [u.available_width(), 29.],
+                    DragValue::new(value).range(0.0..=limit).suffix(" pt"),
+                );
+            });
         }
     });
+    u.spacing_mut().item_spacing.x = gap;
+}
+
+fn group(u: &mut Pane, title: &str) {
+    u.add_space(4.);
+    u.separator();
+    u.add_space(4.);
+    u.label(Caption::new(title).font(heavy(12.5)).color(INK));
+    u.add_space(1.);
 }
 
 fn paragraph(u: &mut Pane, d: &mut Word, v: &mut View) {
@@ -263,20 +363,31 @@ fn paragraph(u: &mut Pane, d: &mut Word, v: &mut View) {
     let mut list = None;
     let mut level = None;
     let mut restart = None;
+    let mut align = None;
+    let current = Alignment::read(p);
+    setting(u, "对齐方式", |u| {
+        let w = option_width(u, 4);
+        for (value, _, name) in ALIGNMENTS {
+            if option(u, w, current == value, name) {
+                align = Some(value);
+            }
+        }
+    });
     if p.cell.is_none() {
-        u.horizontal(|u| {
-            u.label("列表");
+        setting(u, "列表", |u| {
+            let w = option_width(u, 3);
             for (style, name) in [
                 (None, "无"),
                 (Some(List::Bullet), "• 项目符号"),
                 (Some(List::Number), "1. 编号"),
             ] {
-                let hit = u.selectable_label(draft.list == style, name);
-                let hit = if style == Some(List::Bullet) {
-                    hit.on_hover_text(shortcut("项目符号  ⇧⌘L"))
-                } else {
-                    hit
-                };
+                let hit = u.add_sized(
+                    [w, 30.],
+                    Button::selectable(draft.list == style, name).frame(false),
+                );
+                if style == Some(List::Bullet) {
+                    hit.on_hover_text(shortcut("项目符号  ⇧⌘L"));
+                }
                 if hit.clicked() {
                     list = Some(style);
                 }
@@ -313,7 +424,9 @@ fn paragraph(u: &mut Pane, d: &mut Word, v: &mut View) {
                 }
             });
         }
-        u.separator();
+    }
+    group(u, "缩进与间距");
+    if p.cell.is_none() {
         pair(
             u,
             ("左缩进", &mut draft.left),
@@ -321,14 +434,15 @@ fn paragraph(u: &mut Pane, d: &mut Word, v: &mut View) {
             280.,
         );
         if draft.list.is_none() {
-            u.horizontal(|u| {
-                u.label("特殊");
+            setting(u, "特殊缩进", |u| {
+                let w = option_width(u, 4);
                 for (chars, name) in [(0., "无"), (2., "首行 2 字"), (-2., "悬挂 2 字")] {
-                    if u.selectable_label(draft.first == chars, name).clicked() {
+                    if option(u, w, draft.first == chars, name) {
                         draft.first = chars;
                     }
                 }
-                u.add(
+                u.add_sized(
+                    [w, 29.],
                     DragValue::new(&mut draft.first)
                         .speed(0.1)
                         .range(-16.0..=16.)
@@ -342,59 +456,50 @@ fn paragraph(u: &mut Pane, d: &mut Word, v: &mut View) {
             ("段后", &mut draft.after),
             200.,
         );
-        u.separator();
     }
-    u.horizontal(|u| {
-        u.label("行距");
+    setting(u, "行距", |u| {
+        let w = option_width(u, 4);
         for s in [1., 1.15, 1.5, 2.] {
-            if u.selectable_label(draft.rule == Multiple(s), format!("{s} 倍"))
-                .clicked()
-            {
+            if option(u, w, draft.rule == Multiple(s), &format!("{s} 倍")) {
                 draft.rule = Multiple(s);
             }
         }
     });
-    u.horizontal(|u| {
+    setting(u, "自定义", |u| {
+        let w = option_width(u, 4);
         let height = match draft.rule {
             Multiple(_) => p.line_height(p.style.size).round(),
             Exactly(n) | AtLeast(n) => n,
         };
-        if u.selectable_label(matches!(draft.rule, Multiple(_)), "多倍")
-            .clicked()
+        if option(u, w, matches!(draft.rule, Multiple(_)), "多倍")
             && !matches!(draft.rule, Multiple(_))
         {
             draft.rule = Multiple(1.5);
         }
-        if u.selectable_label(matches!(draft.rule, Exactly(_)), "固定值")
-            .clicked()
-        {
+        if option(u, w, matches!(draft.rule, Exactly(_)), "固定值") {
             draft.rule = Exactly(height);
         }
-        if u.selectable_label(matches!(draft.rule, AtLeast(_)), "最小值")
-            .clicked()
-        {
+        if option(u, w, matches!(draft.rule, AtLeast(_)), "最小值") {
             draft.rule = AtLeast(height);
         }
-        match &mut draft.rule {
-            Multiple(n) => u.add(DragValue::new(n).speed(0.05).range(0.5..=10.).suffix(" 倍")),
-            Exactly(n) | AtLeast(n) => u.add(DragValue::new(n).range(1.0..=720.).suffix(" pt")),
+        let input = match &mut draft.rule {
+            Multiple(n) => DragValue::new(n).speed(0.05).range(0.5..=10.).suffix(" 倍"),
+            Exactly(n) | AtLeast(n) => DragValue::new(n).range(1.0..=720.).suffix(" pt"),
         };
-    });
-    u.horizontal(|u| {
-        u.checkbox(&mut draft.justify, "两端对齐")
-            .on_hover_text(shortcut("两端对齐  ⌘J"));
-        if p.cell.is_none() {
-            u.checkbox(&mut draft.page, "段前分页");
-        }
+        u.add_sized([w, 29.], input);
     });
     if p.cell.is_none() {
-        u.horizontal(|u| {
-            u.checkbox(&mut draft.keep_next, "与下段同页");
-            u.checkbox(&mut draft.keep_lines, "段中不分页");
-            u.checkbox(&mut draft.widow, "孤行控制");
+        group(u, "换行与分页");
+        u.columns(2, |cols| {
+            cols[0].checkbox(&mut draft.page, "段前分页");
+            cols[1].checkbox(&mut draft.keep_next, "与下段同页");
+            cols[0].checkbox(&mut draft.keep_lines, "段中不分页");
+            cols[1].checkbox(&mut draft.widow, "孤行控制");
         });
     }
-    if let Some(kind) = list {
+    if let Some(value) = align {
+        value.apply(d, v, span);
+    } else if let Some(kind) = list {
         selection::list_result(v, d.set_list(selection::paragraphs(span), kind));
         u.close();
     } else if let Some(deeper) = level {

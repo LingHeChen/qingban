@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 #import <PDFKit/PDFKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <sys/mman.h>
 
 static NSString *str(const char *s) { return s ? [NSString stringWithUTF8String:s] : @""; }
 static NSColor *rgb(uint32_t v) {
@@ -107,11 +108,11 @@ static PDFPage *page(void *source, size_t i){
     if(i>=s.pdf.pageCount) return nil;
     return [s.pdf pageAtIndex:i];
 }
-void *qb_pdf_open(const uint8_t *p,size_t len,size_t *count,int *flags) {
+static void *qb_pdf_open_data(NSData *data,size_t *count,int *flags) {
     @autoreleasepool {
         @try {
             QBSource *s=[QBSource new];
-            s.original=[NSData dataWithBytes:p length:len];
+            s.original=data;
             s.pdf=[[PDFDocument alloc] initWithData:s.original];
             if(!s.pdf||s.pdf.isLocked||s.pdf.pageCount==0) return NULL;
             *count=s.pdf.pageCount;
@@ -129,6 +130,26 @@ void *qb_pdf_open(const uint8_t *p,size_t len,size_t *count,int *flags) {
                 *flags |= 8;
             }
             return (__bridge_retained void*)s;
+        } @catch(NSException *e){return NULL;}
+    }
+}
+void *qb_pdf_open(const uint8_t *p,size_t len,size_t *count,int *flags) {
+    @autoreleasepool {
+        @try {
+            return qb_pdf_open_data([NSData dataWithBytes:p length:len],count,flags);
+        } @catch(NSException *e){return NULL;}
+    }
+}
+// fd is a private, unlinked snapshot. Keep the mapping alive for as long as
+// PDFKit retains the immutable data, including any independent preview pages.
+void *qb_pdf_open_file(int fd,size_t len,size_t *count,int *flags) {
+    @autoreleasepool {
+        void *base=mmap(NULL,len,PROT_READ,MAP_PRIVATE,fd,0);
+        if(base==MAP_FAILED) return NULL;
+        @try {
+            NSData *data=[[NSData alloc] initWithBytesNoCopy:base length:len
+                deallocator:^(void *bytes,NSUInteger length){munmap(bytes,length);}];
+            return data ? qb_pdf_open_data(data,count,flags) : NULL;
         } @catch(NSException *e){return NULL;}
     }
 }
@@ -648,9 +669,12 @@ static BOOL qb_clear_print_edges(PDFPage *page, NSSize size, CGFloat border) {
 @end
 
 // The native panel always asks the user to select a printer and confirm.
-int qb_print_panel(const uint8_t *data, size_t length, const char *title) {
+int qb_print_panel(void *source, const uint8_t *data, size_t length, const char *title) {
     @autoreleasepool { @try {
-        PDFDocument *doc=[[PDFDocument alloc] initWithData:[NSData dataWithBytes:data length:length]];
+        // Unchanged PDFs already have an immutable, potentially file-backed
+        // document. Only newly generated output needs a fresh NSData.
+        PDFDocument *doc=source ? ((__bridge QBSource*)source).pdf
+                                : [[PDFDocument alloc] initWithData:[NSData dataWithBytes:data length:length]];
         if(!doc.pageCount || doc.isLocked || !doc.allowsPrinting) return 0;
         NSPrintInfo *info=[NSPrintInfo.sharedPrintInfo copy];
         PDFPage *first=[doc pageAtIndex:0];

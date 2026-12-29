@@ -32,13 +32,12 @@ impl PdfDraft {
             let id = ids.len();
             let source = *ids.entry(Rc::as_ptr(&p.src)).or_insert(id);
             if source == sources.len() {
-                let data = p.source_bytes()?;
-                size += data.len() as u64;
+                size += p.src.len as u64;
                 ensure!(
                     size <= 256 * 1024 * 1024,
                     "PDF 源文件合计过大，请手动另存副本"
                 );
-                sources.push(data.to_vec());
+                sources.push(p.source_bytes()?.to_vec());
             }
             pages.push(PageState {
                 source,
@@ -46,7 +45,7 @@ impl PdfDraft {
                 notes: p.notes.clone(),
                 turns: p.turns,
                 merged: p.merged,
-                preserve_content: p.preserve_content,
+                preserve_content: p.preserves_content(),
             });
         }
         Ok(Self { sources, pages })

@@ -3,7 +3,7 @@
 use super::*;
 use crate::native::Pdf;
 use lopdf::{Dictionary, Document as PdfData, LoadOptions, Object, ObjectId};
-use std::{collections::HashSet, rc::Rc};
+use std::collections::HashSet;
 
 fn val<'a>(doc: &'a PdfData, d: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
     doc.dereference(d.get(key).ok()?).ok().map(|v| v.1)
@@ -405,14 +405,8 @@ fn media_on_page(
 }
 
 pub(super) fn collect(pdf: &Pdf, inv: &mut Inventory, stop: &AtomicBool) -> Result<()> {
-    let mut sources = Vec::<Vec<usize>>::new();
-    let mut seen = HashMap::new();
+    let sources = pdf.checked_source_pages()?;
     for (i, p) in pdf.pages.iter().enumerate() {
-        let slot = *seen.entry(Rc::as_ptr(&p.src)).or_insert_with(|| {
-            sources.push(Vec::new());
-            sources.len() - 1
-        });
-        sources[slot].push(i);
         for n in &p.notes {
             let name = if n.inline { "文本批注" } else { "便笺" };
             inv.add(

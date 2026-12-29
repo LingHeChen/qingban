@@ -51,7 +51,7 @@ impl View {
 
 pub(super) fn toolbar(ui: &mut Pane, doc: &Word, v: &mut View) {
     if !ui
-        .button("邮件合并")
+        .add_sized([70., 30.], Button::new("邮件合并").frame(false))
         .on_hover_text("用 XLSX 或 CSV 的每一行生成一份独立的 DOCX，例如通知、邀请函或证书")
         .clicked()
     {

@@ -1,11 +1,15 @@
 mod comparison;
+mod input;
 use super::{
     font,
     pdfium::{self, Api, Handle, Ptr},
 };
 use anyhow::{Result, ensure};
+use input::Input;
 use std::{
     cell::{Cell, OnceCell},
+    fs::File,
+    path::Path,
     ptr,
     rc::Rc,
 };
@@ -19,12 +23,13 @@ pub struct Note {
     pub size: f32,
 }
 pub(crate) struct Source {
-    // FPDF_LoadMemDocument64 borrows the input until CloseDocument.
+    // All PDFium handles borrow the same stable input until CloseDocument.
     doc: Ptr,
     // Lazily opened over the same bytes if text and display orientations differ.
     // Never change the page dictionaries used for display, import or save.
     text_doc: Cell<Option<Ptr>>,
-    data: Vec<u8>,
+    data: Rc<Input>,
+    pub(crate) checks: crate::pdf_source::SourceChecks,
     pub(crate) count: usize,
     pub(crate) len: usize,
     editable: bool,
@@ -62,12 +67,18 @@ pub struct Pdf {
     pub pages: Vec<Page>,
 }
 impl Pdf {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        Self::from_input(Input::file(path)?)
+    }
     pub fn read(bytes: &[u8]) -> Result<Self> {
         Self::from_vec(bytes.to_vec())
     }
     pub(crate) fn from_vec(data: Vec<u8>) -> Result<Self> {
+        Self::from_input(Input::memory(data))
+    }
+    fn from_input(data: Rc<Input>) -> Result<Self> {
         let api = pdfium::lock()?;
-        let doc = api.open(&data)?;
+        let doc = data.open(&api)?;
         let count = unsafe { (api.FPDF_GetPageCount)(doc) };
         if !(1..=50_000).contains(&count) {
             unsafe { (api.FPDF_CloseDocument)(doc) };
@@ -77,16 +88,15 @@ impl Pdf {
         let form_hint = unsafe { (api.FPDF_GetFormType)(doc) } > 0;
         let encrypted = unsafe { (api.FPDF_GetSecurityHandlerRevision)(doc) } != -1;
         drop(api);
-        let preserve_content = crate::pdf_edit::has_objects(&data);
-        let editable = !encrypted && !crate::pdf_edit::signed_or_unreadable(&data);
         let src = Rc::new(Source {
             doc,
             text_doc: Cell::new(None),
             form_hint,
-            len: data.len(),
+            len: data.len,
             data,
+            checks: Default::default(),
             count: count as usize,
-            editable,
+            editable: !encrypted,
             copyable: perms & 16 != 0,
             printable: perms & 4 != 0,
         });
@@ -97,7 +107,7 @@ impl Pdf {
                     index,
                     turns: 0,
                     items: Default::default(),
-                    preserve_content,
+                    preserve_content: false,
                     merged: false,
                     notes: vec![],
                     size: Rc::default(),
@@ -107,7 +117,7 @@ impl Pdf {
                 .collect(),
         })
     }
-    pub fn editable(&self) -> bool {
+    pub(crate) fn native_editable(&self) -> bool {
         self.pages.iter().all(|p| p.src.editable)
     }
     pub fn printable(&self) -> bool {
@@ -118,22 +128,11 @@ impl Pdf {
             (1..=50000).contains(&self.pages.len()),
             "PDF 需要 1 至 50000 页"
         );
-        let src = &self.pages[0].src;
-        let same = src.count == self.pages.len()
-            && self
-                .pages
-                .iter()
-                .enumerate()
-                .all(|(i, p)| Rc::ptr_eq(&p.src, src) && p.index == i as i32);
-        if same
-            && self
-                .pages
-                .iter()
-                .all(|p| p.turns == 0 && p.notes.is_empty())
-        {
-            return Ok(src.data.clone());
+        if let Some(page) = self.unaltered_source() {
+            return page.src.data.to_vec();
         }
         ensure!(self.editable(), "此 PDF 限制编辑");
+        let same = self.source_in_order();
         if (!same
             || (self.has_form_hint() || self.pages[0].merged)
                 && self.pages.iter().all(|p| p.notes.is_empty()))
@@ -148,7 +147,7 @@ impl Pdf {
         let api = pdfium::lock()?;
         // Preserve outlines and document properties when page order is unchanged.
         let out = if same {
-            Handle::new(api.open(&src.data)?, api.FPDF_CloseDocument)?
+            Handle::new(self.pages[0].src.data.open(&api)?, api.FPDF_CloseDocument)?
         } else {
             api.blank()?
         };
@@ -178,7 +177,10 @@ fn wide(s: &str) -> Vec<u16> {
 }
 impl Page {
     pub(crate) fn source_bytes(&self) -> Result<&[u8]> {
-        Ok(&self.src.data)
+        self.src.data.bytes()
+    }
+    pub(crate) fn copy_source_to(&self, file: &mut File, target: &Path) -> Result<()> {
+        self.src.data.copy_to(file, target)
     }
     pub fn copyable(&self) -> bool {
         self.src.copyable
@@ -233,7 +235,7 @@ impl Page {
                 let doc = match self.src.text_doc.get() {
                     Some(doc) => doc,
                     None => {
-                        let doc = api.open(&self.src.data)?;
+                        let doc = self.src.data.open(&api)?;
                         self.src.text_doc.set(Some(doc));
                         doc
                     }
@@ -416,7 +418,7 @@ impl Page {
         // and future saves never see mutations to the source.
         let private;
         let (page, turns) = if self.src.form_hint {
-            private = Handle::new(api.open(&self.src.data)?, api.FPDF_CloseDocument)?;
+            private = Handle::new(self.src.data.open(&api)?, api.FPDF_CloseDocument)?;
             let page = self.form_display(&api, private.0, flags & 0x800 != 0)?;
             self.apply(&api, page.0)?;
             (page, 0)
@@ -531,7 +533,7 @@ impl Page {
         let api = pdfium::lock()?;
         let private;
         let page = if self.src.form_hint {
-            private = Handle::new(api.open(&self.src.data)?, api.FPDF_CloseDocument)?;
+            private = Handle::new(self.src.data.open(&api)?, api.FPDF_CloseDocument)?;
             let page = self.form_display(&api, private.0, true)?;
             self.apply(&api, page.0)?;
             page

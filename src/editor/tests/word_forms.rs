@@ -154,6 +154,40 @@ fn word_one_editable_paragraph_can_flow_between_columns() {
 }
 
 #[test]
+fn word_picture_cover_uses_paper_coordinates_at_each_zoom() {
+    let mut h = Harness::new();
+    h.size = vec2(1100., 1150.);
+    let mut doc = Body::read(Kind::Word, sample::picture_cover()).unwrap();
+    let Body::Word(w) = &mut doc else {
+        unreachable!()
+    };
+    w.lines[3].style.align = qingban::Align::Center;
+    h.app.add("cover.docx".into(), None, doc);
+    for zoom in [0.8, 1.25] {
+        h.app.tabs[0].view.zoom = zoom;
+        h.idle();
+        let scene = h.rendered();
+        let scale = 1.28 * zoom;
+        let mut images: Vec<_> = scene
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                Primitive::Picture(rect, _) if (rect.height() / scale - 12.).abs() < 0.01 => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        images.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert_eq!(images.len(), 3);
+        let [top, mid, inline] = [images[0], images[1], images[2]];
+        assert!(((mid.top() - top.top()) / scale - 21.).abs() < 0.1);
+        assert!(((mid.center().x - top.center().x) / scale - 10.).abs() < 0.1);
+        assert!((inline.center().x - top.center().x).abs() < 0.1);
+    }
+}
+
+#[test]
 fn word_inline_math_and_notes_keep_text_offsets() {
     let mut h = Harness::new();
     h.size = vec2(900., 900.);
@@ -1978,4 +2012,37 @@ fn word_mail_merge_inserts_at_caret_previews_rows_and_exports_independent_copies
     };
     assert_eq!(doc.lines[0].text, "你好，陈璐！来自研发");
     Ok(())
+}
+
+#[test]
+fn word_paragraph_alignment_and_adaptive_menus_keep_all_commands_reachable() {
+    let mut h = Harness::new();
+    h.run(Command::New(Kind::Word));
+    h.frame(vec![Event::Paste("第一行\n第二行".into())]);
+    h.key(Key::A, Modifiers::COMMAND);
+    for (width, mode, align) in [
+        (830., "两端对齐", Justify::Left),
+        (1180., "居中", Justify::Center),
+        (1310., "右对齐", Justify::Right),
+        (1510., "左对齐", Justify::Left),
+    ] {
+        h.size = vec2(width, 555.);
+        h.idle();
+        for name in ["插入", "段落", "页面", "表格", "审阅"] {
+            assert!(
+                h.painted(name, Rect::EVERYTHING).is_some(),
+                "{width} {name}"
+            );
+        }
+        h.click_label("段落");
+        h.click_label(mode);
+        h.key(Key::Escape, Modifiers::NONE);
+        let Body::Word(doc) = Body::read(Kind::Word, h.tab().body.bytes().unwrap()).unwrap() else {
+            unreachable!()
+        };
+        for p in &doc.lines {
+            assert_eq!(p.style.align, align, "{width} {mode}");
+            assert_eq!(p.justified(), mode == "两端对齐");
+        }
+    }
 }

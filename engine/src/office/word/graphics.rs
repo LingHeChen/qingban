@@ -179,6 +179,18 @@ impl Drawing {
 }
 
 impl Paragraph {
+    /// Inline pictures follow the live paragraph alignment. A display equation
+    /// can instead specify its own justification in m:oMathParaPr.
+    pub fn inline_alignment(&self) -> Align {
+        if self.text.is_empty()
+            && let Some(d) = self.drawings.first()
+            && !matches!(d.content, Graphic::Image(_))
+        {
+            return d.align;
+        }
+        self.style.align
+    }
+
     /// Non-Word exports can provide standalone images without run anchors.
     pub fn block_images(&self) -> &[Picture] {
         if !self.floating.is_empty()

@@ -188,6 +188,9 @@ impl Selection {
 fn perform(ctx: &CanvasContext, d: &mut Pdf, v: &mut View, act: Action) -> Result<()> {
     let page = &d.pages[v.index];
     ensure!(page.copyable(), "此 PDF 不允许提取文字");
+    if matches!(act, Action::Mark(_) | Action::Remove(_)) {
+        check_editable(d)?;
+    }
     let sel = &mut v.pdf.selection;
     match act {
         Action::All => {
@@ -300,11 +303,11 @@ pub(super) fn keys(ui: &Pane, d: &mut Pdf, v: &mut View) {
             Action::Clear
         } else if ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy))) {
             Action::Copy
-        } else if d.editable() && key(Modifiers::COMMAND, Key::U) {
+        } else if key(Modifiers::COMMAND, Key::U) {
             Action::Mark(TextMark::Underline)
-        } else if d.editable() && key(Modifiers::COMMAND, Key::D) {
+        } else if key(Modifiers::COMMAND, Key::D) {
             Action::Bookmark
-        } else if d.editable() && key(Modifiers::COMMAND | Modifiers::SHIFT, Key::H) {
+        } else if key(Modifiers::COMMAND | Modifiers::SHIFT, Key::H) {
             Action::Mark(TextMark::Highlight)
         } else {
             return;
@@ -318,7 +321,7 @@ pub(super) fn toolbar(ui: &mut Pane, d: &mut Pdf, v: &mut View) {
     if action(ui, Some(Icon::Copy), "复制", false) {
         next = Some(Action::Copy);
     }
-    if d.editable() {
+    if d.edit_available() {
         if ui.clip_rect().width() < 660. {
             edit::dropdown_width(ui, "标记", 166., |ui| {
                 for (kind, label, hint) in MARKS {

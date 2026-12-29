@@ -502,10 +502,12 @@ impl SearchSource {
 }
 
 impl Pdf {
-    pub fn search_source(&self) -> Result<SearchSource> {
-        let mut sources: Vec<Input> = Vec::new();
+    // Preflight all backing files before materializing the first one. A
+    // repeated or reordered page only contributes its source's size once.
+    pub(crate) fn checked_source_pages(&self) -> Result<Vec<Vec<usize>>> {
+        let mut groups: Vec<Vec<usize>> = Vec::new();
         let mut seen = HashMap::new();
-        let mut budget = 256usize * 1024 * 1024;
+        let mut budget = crate::pdf_source::MAX_EDIT_BYTES;
         for (page, p) in self.pages.iter().enumerate() {
             let key = Rc::as_ptr(&p.src);
             let index = match seen.get(&key) {
@@ -513,23 +515,41 @@ impl Pdf {
                 None => {
                     budget = budget
                         .checked_sub(p.src.len)
-                        .context("读取的 PDF 数据超过 256 MiB，请先提取部分页面")?;
-                    let i = sources.len();
-                    sources.push(Input {
-                        bytes: p.source_bytes()?.to_vec(),
-                        pages: Vec::new(),
-                    });
+                        .context("PDF 源文件合计超过 256 MiB，无法载入全文")?;
+                    let i = groups.len();
+                    groups.push(Vec::new());
                     seen.insert(key, i);
                     i
                 }
             };
-            sources[index].pages.push(PageKey {
-                page,
-                ordinal: p.ordinal(),
-                turns: p.turns,
-                copyable: p.copyable(),
-                notes: p.notes.clone(),
-            });
+            groups[index].push(page);
+        }
+        Ok(groups)
+    }
+
+    pub fn search_source(&self) -> Result<SearchSource> {
+        let mut sources = Vec::new();
+        for group in self.checked_source_pages()? {
+            let src = self.pages[group[0]].source_bytes()?;
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(src.len())
+                .context("读取 PDF 的内存不足")?;
+            bytes.extend_from_slice(src);
+            let pages = group
+                .into_iter()
+                .map(|page| {
+                    let p = &self.pages[page];
+                    PageKey {
+                        page,
+                        ordinal: p.ordinal(),
+                        turns: p.turns,
+                        copyable: p.copyable(),
+                        notes: p.notes.clone(),
+                    }
+                })
+                .collect();
+            sources.push(Input { bytes, pages });
         }
         Ok(SearchSource {
             sources,

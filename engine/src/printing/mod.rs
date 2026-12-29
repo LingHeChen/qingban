@@ -384,12 +384,7 @@ impl Plan {
                     let [top, _, bottom, _] = bands.margins;
                     f.y = top;
                     f.h = h - top - bottom;
-                    sections.push(PrintSection {
-                        first: doc.0.len(),
-                        size: [w, h],
-                        frame: f,
-                        bands,
-                    });
+                    let first = doc.0.len();
                     let endnotes = if range.end == lines.len() {
                         lines.as_slice()
                     } else {
@@ -399,10 +394,17 @@ impl Plan {
                         &lines[range],
                         f,
                         section.columns(f.w),
+                        Some(&bands),
                         &mut numbering,
                         endnotes,
                         stop,
                     )?)?;
+                    sections.push(PrintSection {
+                        first,
+                        size: [w, h],
+                        frame: f,
+                        bands,
+                    });
                 }
                 let pages = doc.0.len();
                 (Layout::Text(doc), pages)

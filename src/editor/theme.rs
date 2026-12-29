@@ -103,6 +103,7 @@ pub enum Icon {
     AlignL,
     AlignC,
     AlignR,
+    AlignJ,
     Wrap,
     Bold,
     Italic,
@@ -376,9 +377,9 @@ pub fn icon(p: &Brush, id: Icon, r: Rect, col: Ink) {
             path(&[(14, 15), (11, 18), (14, 21)]);
             path(&[(3, 18), (8, 18)]);
         }
-        AlignL | AlignC | AlignR => {
+        AlignL | AlignC | AlignR | AlignJ => {
             for (i, y) in [5, 10, 15, 20].iter().enumerate() {
-                let w = if i % 2 == 0 { 18 } else { 12 };
+                let w = if i % 2 == 0 || id == AlignJ { 18 } else { 12 };
                 let x = if id == AlignL {
                     3
                 } else if id == AlignC {

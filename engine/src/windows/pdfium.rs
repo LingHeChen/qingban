@@ -10,6 +10,14 @@ use windows_sys::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32;
 
 pub(super) type Ptr = *mut c_void;
 type Close = unsafe extern "system" fn(Ptr);
+// FPDF_FILEACCESS uses unsigned long (32 bits even on Win64). PDFium
+// borrows this structure and its callback context until CloseDocument.
+#[repr(C)]
+pub(super) struct FileAccess {
+    pub(super) len: u32,
+    pub(super) get_block: unsafe extern "C" fn(Ptr, u32, *mut u8, u32) -> i32,
+    pub(super) param: Ptr,
+}
 #[repr(C)]
 struct Sink {
     version: i32,
@@ -47,6 +55,7 @@ macro_rules! api {
 api! {
     fn FPDF_InitLibrary();
     fn FPDF_LoadMemDocument64(*const u8, usize, *const c_char) -> Ptr;
+    fn FPDF_LoadCustomDocument(*const FileAccess, *const c_char) -> Ptr;
     fn FPDF_CreateNewDocument() -> Ptr;
     fn FPDF_GetPageCount(Ptr) -> i32;
     fn FPDF_GetSecurityHandlerRevision(Ptr) -> i32;

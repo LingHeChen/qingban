@@ -26,7 +26,7 @@ pub fn show(ui: &mut Pane, t: &mut Tab, resume: bool) -> Command {
         cmd = Command::Compare;
     }
     overflow::tools(ui, tools, |u| match &mut t.body {
-        Body::Word(d) => word::toolbar(u, d, v),
+        Body::Word(d) => word::toolbar(u, d, v, tools.width()),
         Body::Markdown(d) => markdown::toolbar(u, d, v),
         Body::Slides(d) => slides::toolbar(u, d, v),
         Body::Sheet(d) => grid::toolbar(u, d, v, &mut cmd),
@@ -114,40 +114,43 @@ pub fn color_picker(ui: &mut Pane, color: &mut u32, title: &str) {
     );
     resp.on_hover_text(title);
 }
+pub(super) fn font_sizes(ui: &mut Pane, style: &mut RunStyle) {
+    Scroller::vertical().max_height(328.).show(ui, |ui| {
+        for size in [
+            8., 9., 10., 10.5, 11., 12., 14., 16., 18., 20., 22., 24., 26., 28., 32., 36., 40.,
+            44., 48., 54., 60., 72., 80., 96.,
+        ] {
+            if ui
+                .selectable_value(&mut style.size, size, format!("{size} pt"))
+                .clicked()
+            {
+                ui.close()
+            }
+        }
+    });
+}
+
+pub(super) fn emphasis(ui: &mut Pane, style: &mut RunStyle, enabled: bool, keys: bool) {
+    let pressed = |ui: &Pane, k| {
+        ui.is_enabled() && enabled && keys && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, k))
+    };
+    if button(ui, Icon::Bold, "加粗   ⌘B", style.bold, enabled) || pressed(ui, Key::B) {
+        style.bold = !style.bold
+    }
+    if button(ui, Icon::Italic, "斜体   ⌘I", style.italic, enabled) || pressed(ui, Key::I) {
+        style.italic = !style.italic
+    }
+    if button(ui, Icon::Under, "下划线   ⌘U", style.underline, enabled) || pressed(ui, Key::U)
+    {
+        style.underline = !style.underline
+    }
+    color_picker(ui, &mut style.color, "文字颜色");
+}
+
 pub fn format_controls(u: &mut Pane, style: &mut RunStyle, enabled: bool, keys: bool) {
     u.add_enabled_ui(enabled, |ui| {
-        dropdown(ui, &format!("{} pt", style.size), |ui| {
-            Scroller::vertical().max_height(328.).show(ui, |ui| {
-                for size in [
-                    8., 9., 10., 10.5, 11., 12., 14., 16., 18., 20., 22., 24., 26., 28., 32., 36.,
-                    40., 44., 48., 54., 60., 72., 80., 96.,
-                ] {
-                    if ui
-                        .selectable_value(&mut style.size, size, format!("{size} pt"))
-                        .clicked()
-                    {
-                        ui.close()
-                    }
-                }
-            });
-        });
-        let pressed = |ui: &Pane, k| {
-            ui.is_enabled()
-                && enabled
-                && keys
-                && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, k))
-        };
-        if button(ui, Icon::Bold, "加粗   ⌘B", style.bold, enabled) || pressed(ui, Key::B) {
-            style.bold = !style.bold
-        }
-        if button(ui, Icon::Italic, "斜体   ⌘I", style.italic, enabled) || pressed(ui, Key::I) {
-            style.italic = !style.italic
-        }
-        if button(ui, Icon::Under, "下划线   ⌘U", style.underline, enabled) || pressed(ui, Key::U)
-        {
-            style.underline = !style.underline
-        }
-        color_picker(ui, &mut style.color, "文字颜色");
+        dropdown(ui, &format!("{} pt", style.size), |u| font_sizes(u, style));
+        emphasis(ui, style, enabled, keys);
         sep(ui);
         for (id, align, tip) in [
             (Icon::AlignL, Justify::Left, "左对齐"),

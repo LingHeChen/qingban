@@ -263,14 +263,16 @@ pub(super) fn rail(ui: &mut Pane, d: &mut Pdf, v: &mut View, area: &mut Rect) ->
     }
     nav.poll(ui.ctx(), d);
     let mut list = sub(ui, area.shrink2(vec2(6., 3.)), "pdf-outline");
-    let writable = *nav.writable.get_or_insert_with(|| {
-        d.editable() && d.complete_source() && d.pages.iter().all(native::Page::copyable)
-    });
+    let available = d.edit_available();
+    let writable = available
+        && *nav.writable.get_or_insert_with(|| {
+            d.complete_source() && d.pages.iter().all(native::Page::copyable)
+        });
     if writable && action(&mut list, Some(Icon::Plus), "添加书签", false) {
         bookmarks::start(ui.ctx(), d, v, bookmarks::Edit::Add(v.index));
         return true;
     }
-    if !writable && d.editable() {
+    if !writable && available {
         list.label(Caption::new("组页后请另存再编辑书签").size(12.).color(SUB));
     }
     let outline = match &nav.outline {

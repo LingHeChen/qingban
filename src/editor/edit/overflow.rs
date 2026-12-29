@@ -84,7 +84,7 @@ pub(super) fn tools(ui: &mut Pane, rect: Rect, draw: impl FnOnce(&mut Pane)) {
         }
         p.spacing_mut().item_spacing.x = 2.;
         p.horizontal_centered(|u| {
-            u.set_height(40.);
+            u.set_height(rect.height());
             draw(u);
             u.min_rect().width()
         })

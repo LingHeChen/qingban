@@ -106,6 +106,37 @@ pub fn package(body: String) -> Vec<u8> {
     out.finish().unwrap().into_inner()
 }
 
+/// Two paragraph-relative logos followed by an editable inline picture.
+/// Asymmetric margins distinguish centering on the page from the text area.
+pub fn picture_cover() -> Vec<u8> {
+    let graphic =
+        r#"<a:graphic><a:graphicData><a:blip r:embed="pic"/></a:graphicData></a:graphic>"#;
+    let spacing =
+        r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>"#;
+    package(format!(
+        r#"<w:document xmlns:w="{W}" xmlns:r="{R}"
+        xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+        xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><w:body>
+        <w:p>{spacing}</w:p>
+        <w:p>{spacing}<w:r><w:drawing><wp:anchor>
+          <wp:positionH relativeFrom="margin"><wp:posOffset>889000</wp:posOffset></wp:positionH>
+          <wp:positionV relativeFrom="paragraph"><wp:posOffset>12700</wp:posOffset></wp:positionV>
+          <wp:extent cx="1016000" cy="152400"/><wp:wrapNone/>{graphic}
+        </wp:anchor></w:drawing></w:r></w:p>
+        <w:p>{spacing}<w:r><w:drawing><wp:anchor>
+          <wp:positionH relativeFrom="page"><wp:align>center</wp:align></wp:positionH>
+          <wp:positionV relativeFrom="paragraph"><wp:posOffset>25400</wp:posOffset></wp:positionV>
+          <wp:extent cx="762000" cy="152400"/><wp:wrapNone/>{graphic}
+        </wp:anchor></w:drawing></w:r></w:p>
+        <w:p>{spacing}<w:r><w:drawing><wp:inline>
+          <wp:extent cx="508000" cy="152400"/>{graphic}
+        </wp:inline></w:drawing></w:r></w:p>
+        <w:sectPr><w:pgSz w:w="6000" w:h="6000"/>
+          <w:pgMar w:top="600" w:right="1000" w:left="600" w:bottom="600"/>
+        </w:sectPr></w:body></w:document>"#
+    ))
+}
+
 pub fn objects(notes: usize) -> Vec<u8> {
     let data = package(format!(
         r#"<w:document xmlns:w="{W}" xmlns:r="{R}"

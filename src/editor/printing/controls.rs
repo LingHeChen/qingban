@@ -106,7 +106,7 @@ impl Preview {
                 "保留原始 PDF 页面。纸张、缩放、份数和双面打印可在系统打印窗口设置。",
             );
             if !self.editable {
-                note(ui, "此文件限制提取页面，请在系统打印窗口选择页码。")
+                note(ui, "此 PDF 以只读方式打印，请在系统打印窗口选择页码。")
             }
         } else {
             rule(ui);
@@ -142,7 +142,7 @@ impl Preview {
             );
         }
         if self.total() > 0
-            && let Err(e) = self.selection()
+            && let Err(e) = self.selection_count()
         {
             ui.add(
                 crate::controls::Label::new(Caption::new(e.to_string()).size(12.).color(RED))
@@ -374,7 +374,7 @@ impl Preview {
         let p = ui.painter().clone();
         p.rect_filled(r, 0, WHITE);
         line(&p, r.left_top(), r.right_top(), LINE);
-        let selection = self.selection();
+        let selection = self.selection_count();
         let enabled = self.ready() && selection.is_ok();
         let progress = self.job.as_ref().and_then(Job::progress);
         let (status, col) = if let Some((n, total)) = progress {
@@ -391,17 +391,14 @@ impl Preview {
             ("正在分页…".into(), SUB)
         } else {
             match selection {
-                Ok(pages) => {
-                    let count = pages.len();
-                    (
-                        if self.choice == PageChoice::Current {
-                            format!("仅输出当前页 · 第 {} 页", self.page + 1)
-                        } else {
-                            format!("已选 {count} 页 · 共 {} 页", self.total())
-                        },
-                        SUB,
-                    )
-                }
+                Ok(count) => (
+                    if self.choice == PageChoice::Current {
+                        format!("仅输出当前页 · 第 {} 页", self.page + 1)
+                    } else {
+                        format!("已选 {count} 页 · 共 {} 页", self.total())
+                    },
+                    SUB,
+                ),
                 Err(e) => (e.to_string(), RED),
             }
         };

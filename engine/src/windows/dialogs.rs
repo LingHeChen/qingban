@@ -223,7 +223,16 @@ impl PrintDialog {
     }
 }
 pub fn print_panel(data: &[u8], title: &str) -> Result<()> {
-    let pdf = Pdf::read(data)?;
+    Pdf::read(data)?.print_original(title)
+}
+
+impl Pdf {
+    pub(crate) fn print_original(&self, title: &str) -> Result<()> {
+        print_document(self, title)
+    }
+}
+
+fn print_document(pdf: &Pdf, title: &str) -> Result<()> {
     ensure!(pdf.printable(), "此 PDF 禁止打印");
     let n = pdf.pages.len() as u16;
     let title = wide(title);

@@ -1,4 +1,5 @@
 use super::*;
+mod bar;
 pub(super) mod catalog;
 mod cells;
 mod find;
@@ -60,7 +61,11 @@ pub(super) fn paste_picture(
     insert_picture(d, v, pic)
 }
 
-pub fn toolbar(ui: &mut Pane, d: &mut Word, v: &mut View) {
+pub fn toolbar(ui: &mut Pane, d: &mut Word, v: &mut View, width: f32) {
+    let plan = bar::Layout::for_width(width);
+    ui.spacing_mut().item_spacing.x = 1.;
+    ui.spacing_mut().button_padding.x = 5.;
+    ui.style_mut().override_font_id = Some(font(13.));
     if v.word_review.is_some() || v.merging() {
         ui.disable();
     }
@@ -85,7 +90,11 @@ pub fn toolbar(ui: &mut Pane, d: &mut Word, v: &mut View) {
         );
         return;
     }
-    if let Some(choice) = graphic::insert_menu(ui, false) {
+    let mut insert = None;
+    bar::menu(ui, "插入", 232., |u| {
+        insert = graphic::insert_items(u, false);
+    });
+    if let Some(choice) = insert {
         match choice.build().and_then(|g| d.insert_graphic(v.index, g)) {
             Ok(i) => {
                 v.goto(i);
@@ -98,36 +107,51 @@ pub fn toolbar(ui: &mut Pane, d: &mut Word, v: &mut View) {
     }
     let is_toc = d.lines[v.index].is_toc();
     let revised = d.lines[v.index].has_revisions();
-    ui.add_enabled_ui(!is_toc && !revised, |ui| formatting::controls(ui, d, v));
+    bar::divider(ui);
+    ui.add_enabled_ui(!is_toc && !revised, |ui| {
+        formatting::controls(ui, d, v, plan)
+    });
     page::menu(ui, d, v);
     ui.add_enabled_ui(!is_toc, |ui| {
         ui.add_enabled_ui(!revised, |ui| table_controls(ui, d, v));
     });
     review::toolbar(ui, d, v);
-    mail_merge::toolbar(ui, d, v);
+    if plan.brush {
+        FormatBrush::toolbar(ui, d, v);
+    }
+    if plan.mail {
+        mail_merge::toolbar(ui, d, v);
+    }
     let mut image = false;
     let mut copy = false;
-    if ui.ctx().content_rect().width() < 1230. {
-        ui.menu_with_width("更多", 180., |u| {
-            if menus::item(
-                u,
-                if v.word_brush.is_some() {
-                    "取消格式刷"
-                } else {
-                    "格式刷"
-                },
-                "",
-                !v.word_selection.protected(),
-            ) && v.word_brush.take().is_none()
+    if !plan.extras {
+        bar::trigger(ui, "更多", "", 30., 186., false, |u| {
+            if !plan.brush
+                && menus::item(
+                    u,
+                    if v.word_brush.is_some() {
+                        "取消格式刷"
+                    } else {
+                        "格式刷"
+                    },
+                    "",
+                    !v.word_selection.protected(),
+                )
+                && v.word_brush.take().is_none()
             {
                 FormatBrush::start(d, v, selection::selected(v));
             }
             image = menus::item(u, "插入图片", "", true);
             copy = menus::item(u, "复制全文", "", true);
+            if !plan.mail {
+                u.separator();
+                if menus::item(u, "邮件合并", "", true) {
+                    mail_merge::open(u.ctx(), d, v);
+                }
+            }
         });
     } else {
-        FormatBrush::toolbar(ui, d, v);
-        sep(ui);
+        bar::divider(ui);
         image = tool(ui, Icon::Image, "在本段后插入图片");
         copy = tool(ui, Icon::Copy, "复制全文");
     }
@@ -686,11 +710,7 @@ impl<'a> Format<'a> {
         tabs: &'a [qingban::office::word::TabStop],
     ) -> Self {
         let mut style = p.style;
-        if p.text.is_empty()
-            && let Some(d) = objects.first()
-        {
-            style.align = d.align;
-        }
+        style.align = p.inline_alignment();
         Self {
             objects,
             tabs,
@@ -887,7 +907,7 @@ fn table_controls(ui: &mut Pane, d: &mut Word, v: &mut View) {
     use qingban::office::word::TableAction::*;
     let mut action = None;
     let mut cell_action = None;
-    ui.menu_button("表格", |u| {
+    bar::menu(ui, "表格", 308., |u| {
         if d.lines[v.index].cell.is_some() {
             let p = &d.lines[v.index];
             cell_action = cells::menu(u, v.index, p, v.word_selection.cells, v.paper.as_ref());

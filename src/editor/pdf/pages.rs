@@ -457,7 +457,7 @@ pub(super) fn rail(
     let mut action = None;
     let id = thumbs.id().with("pdf-thumb");
     let writable =
-        d.editable() && v.pdf.signature.is_none() && !v.pdf.has_note_input() && !v.pdf.adding;
+        d.edit_available() && v.pdf.signature.is_none() && !v.pdf.has_note_input() && !v.pdf.adding;
     let multi = writable && !v.pdf.editor.active && !v.pdf.notes;
     if !multi {
         v.pdf.pages.dragging = None;

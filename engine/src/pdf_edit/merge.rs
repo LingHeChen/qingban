@@ -363,7 +363,7 @@ impl MergeRevision {
                     i - self.added.len()
                 }];
                 page.notes = old.notes.clone();
-                page.preserve_content |= old.preserve_content;
+                page.preserve_content |= old.preserves_content();
             }
         }
         *doc = next;

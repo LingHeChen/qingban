@@ -22,6 +22,7 @@ fn settings_apply_immediately_and_keep_the_existing_file_and_library() {
     h.click_label("仅横滑");
     h.click_label("减少动态效果");
     h.click_label("阅读与目录");
+    assert!(h.painted("PDF 连续滚动", Rect::EVERYTHING).is_none());
     h.click_label("适合页宽");
     h.click_label("查看");
     h.click_label("显示 PDF 侧栏");
@@ -32,7 +33,8 @@ fn settings_apply_immediately_and_keep_the_existing_file_and_library() {
     h.app.home.record(Path::new("private.csv"));
     h.key(Key::Comma, Modifiers::COMMAND);
     assert!(h.app.prompt.is_none());
-    let saved = serde_json::to_value(&h.app.home.files).unwrap();
+    let mut saved = serde_json::to_value(&h.app.home.files).unwrap();
+    assert!(saved["preferences"].get("continuous_pdf").is_none());
     assert_eq!(saved["preferences"]["markdown"], "preview");
     let mut live = saved.clone();
     live["preferences"]["markdown"] = "live".into();
@@ -43,6 +45,7 @@ fn settings_apply_immediately_and_keep_the_existing_file_and_library() {
         assert_eq!(serde_json::to_value(migrated).unwrap(), live);
     }
     let mut h = Harness::new();
+    saved["preferences"]["continuous_pdf"] = false.into();
     h.app.home.files = serde_json::from_value(saved).unwrap();
     assert_eq!(h.app.home.files.recent, [PathBuf::from("one.doc")]);
     assert_eq!(h.app.home.files.page_swipes, PageSwipes::Horizontal);

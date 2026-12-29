@@ -6,7 +6,10 @@ use anyhow::{Result, ensure};
 use std::{
     cell::OnceCell,
     ffi::{CStr, CString, c_char, c_void},
-    path::PathBuf,
+    fs::File,
+    io::{self, Seek, Write},
+    os::fd::AsRawFd,
+    path::{Path, PathBuf},
     ptr::null,
     rc::Rc,
 };
@@ -15,8 +18,9 @@ unsafe extern "C" {
     fn qb_free(p: Ptr);
     fn qb_release(p: Ptr);
     fn qb_dialog(name: *const c_char, ext: *const c_char) -> *mut c_char;
-    fn qb_print_panel(data: *const u8, len: usize, title: *const c_char) -> i32;
+    fn qb_print_panel(source: Ptr, data: *const u8, len: usize, title: *const c_char) -> i32;
     fn qb_pdf_open(p: *const u8, len: usize, count: *mut usize, flags: *mut i32) -> Ptr;
+    fn qb_pdf_open_file(fd: i32, len: usize, count: *mut usize, flags: *mut i32) -> Ptr;
     fn qb_pdf_size(p: Ptr, i: usize, size: *mut f32);
     fn qb_pdf_notes(p: Ptr, i: usize) -> *mut c_char;
     fn qb_pdf_links(p: Ptr, i: usize, turns: i32) -> *mut c_char;
@@ -128,6 +132,8 @@ pub struct Note {
 }
 pub(crate) struct Source {
     handle: Handle,
+    snapshot: Option<File>,
+    pub(crate) checks: crate::pdf_source::SourceChecks,
     pub(crate) count: usize,
     pub(crate) len: usize,
     flags: i32,
@@ -147,10 +153,23 @@ pub struct Page {
     size: Rc<OnceCell<[f32; 2]>>,
 }
 impl Page {
+    pub(crate) fn copy_source_to(&self, out: &mut File, _target: &Path) -> Result<()> {
+        if let Some(mut file) = self.src.snapshot.as_ref() {
+            file.rewind()?;
+            ensure!(
+                io::copy(&mut file, out)? == self.src.len as u64,
+                "PDF 副本写入不完整"
+            );
+        } else {
+            out.write_all(self.source_bytes()?)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn source_bytes(&self) -> Result<&[u8]> {
         let ptr = unsafe { qb_pdf_original_view(self.src.handle.0) };
         ensure!(!ptr.is_null(), "无法读取 PDF 原始数据");
-        // SAFETY: qb_pdf_open creates an immutable NSData of exactly this
+        // SAFETY: Both native readers retain an immutable NSData of exactly this
         // length. The page keeps QBSource alive for the entire borrow.
         Ok(unsafe { std::slice::from_raw_parts(ptr, self.src.len) })
     }
@@ -280,24 +299,41 @@ pub struct Pdf {
     pub pages: Vec<Page>,
 }
 impl Pdf {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        let (file, len) = crate::pdf_source::snapshot::open(path)?;
+        let mut count = 0;
+        let mut flags = 0;
+        // SAFETY: The anonymous snapshot never changes. NSData owns the
+        // mapping independently of the descriptor used for streaming copies.
+        let handle =
+            Handle(unsafe { qb_pdf_open_file(file.as_raw_fd(), len, &mut count, &mut flags) });
+        Self::from_source(handle, count, flags, len, Some(file))
+    }
     pub fn read(data: &[u8]) -> Result<Self> {
         let mut count = 0;
         let mut flags = 0;
         let handle =
             Handle(unsafe { qb_pdf_open(data.as_ptr(), data.len(), &mut count, &mut flags) });
+        Self::from_source(handle, count, flags, data.len(), None)
+    }
+    fn from_source(
+        handle: Handle,
+        count: usize,
+        flags: i32,
+        len: usize,
+        snapshot: Option<File>,
+    ) -> Result<Self> {
         ensure!(
             !handle.0.is_null() && count > 0,
             "无法打开此 PDF，请检查密码保护或文件完整性"
         );
         ensure!(count <= 50000, "PDF 页数超过上限");
-        if flags & 1 != 0 && crate::pdf_edit::signed_or_unreadable(data) {
-            flags &= !1;
-        }
-        let preserve_content = crate::pdf_edit::has_objects(data);
         let src = Rc::new(Source {
             handle,
+            snapshot,
+            checks: Default::default(),
             count,
-            len: data.len(),
+            len,
             flags,
             form_hint: flags & 8 != 0,
         });
@@ -308,7 +344,7 @@ impl Pdf {
                     index,
                     turns: 0,
                     items: Default::default(),
-                    preserve_content,
+                    preserve_content: false,
                     merged: false,
                     notes: vec![],
                     text: Rc::default(),
@@ -318,7 +354,7 @@ impl Pdf {
                 .collect(),
         })
     }
-    pub fn editable(&self) -> bool {
+    pub(crate) fn native_editable(&self) -> bool {
         self.pages.iter().all(|p| p.src.flags & 1 != 0)
     }
     pub fn printable(&self) -> bool {
@@ -327,20 +363,10 @@ impl Pdf {
     pub fn bytes(&self) -> Result<Vec<u8>> {
         ensure!(!self.pages.is_empty(), "至少需要一页");
         let src = &self.pages[0].src;
-        let same_pages = self.pages.len() == src.count
-            && self
-                .pages
-                .iter()
-                .enumerate()
-                .all(|(i, p)| Rc::ptr_eq(&p.src, src) && p.index == i);
-        if same_pages
-            && self
-                .pages
-                .iter()
-                .all(|p| p.turns == 0 && p.notes.is_empty())
-        {
-            return Ok(self.pages[0].source_bytes()?.to_vec());
+        if let Some(page) = self.unaltered_source() {
+            return Ok(page.source_bytes()?.to_vec());
         }
+        let same_pages = self.source_in_order();
         ensure!(self.editable(), "此 PDF 限制编辑");
         if (!same_pages
             || (self.has_form_hint() || self.pages[0].merged)
@@ -461,9 +487,22 @@ impl Drop for Writer {
     }
 }
 
+impl Pdf {
+    pub(crate) fn print_original(&self, title: &str) -> Result<()> {
+        print_document(Some(&self.pages[0].src), &[], title)
+    }
+}
+
 pub fn print_panel(data: &[u8], title: &str) -> Result<()> {
+    print_document(None, data, title)
+}
+
+fn print_document(source: Option<&Source>, data: &[u8], title: &str) -> Result<()> {
+    let handle = source.map_or(std::ptr::null_mut(), |s| s.handle.0);
+    // SAFETY: The synchronous print operation borrows the live document.
+    // Generated output instead supplies immutable bytes copied by PDFKit.
     ensure!(
-        unsafe { qb_print_panel(data.as_ptr(), data.len(), c(title).as_ptr()) } != 0,
+        unsafe { qb_print_panel(handle, data.as_ptr(), data.len(), c(title).as_ptr()) } != 0,
         "无法打开打印对话框，或当前 PDF 禁止打印"
     );
     Ok(())

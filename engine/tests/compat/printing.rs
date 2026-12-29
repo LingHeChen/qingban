@@ -1,5 +1,5 @@
 //! Round-trip the actual generated vector PDFs through the platform reader.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use qingban::{
     Body, Kind,
     native::Pdf,
@@ -470,6 +470,39 @@ fn word_numbering_and_character_styles_survive_paragraph_edits() -> Result<()> {
     );
     assert!(p.style_at(0).italic && !p.style_at(0).bold && p.style_at(6).bold);
     assert_eq!(p.style_at(0).color, 0x123456);
+    Ok(())
+}
+
+#[test]
+fn word_picture_cover_offsets_and_inline_alignment_survive_print_and_reopen() -> Result<()> {
+    let mut body = Body::read(Kind::Word, word_form::picture_cover())?;
+    let Body::Word(w) = &mut body else {
+        unreachable!()
+    };
+    w.lines[3].style.align = qingban::Align::Center;
+    let reopened = Body::read(Kind::Word, body.bytes()?)?;
+    for doc in [&body, &reopened] {
+        let Body::Word(w) = doc else { unreachable!() };
+        for line in &w.lines[1..=2] {
+            assert_eq!(line.floating.len(), 1);
+            assert!(line.drawings.is_empty() && line.block_images().is_empty());
+        }
+        assert_eq!(w.lines[3].inline_alignment(), qingban::Align::Center);
+        let p = plan(doc, SheetView::default(), Settings::for_body(doc))?;
+        let pdf = render(&p, &[0])?;
+        let ([width, _], rgba) = pdf.pages[0].render(600)?;
+        // The synthetic image is solid black. Measure the two anchor rows
+        // and the inline row in the rendered PDF at two pixels per point.
+        for (y, x, w) in [(57, 100, 80), (78, 120, 60), (105, 120, 40)] {
+            let mut dark = (0..width).filter(|i| rgba[(y * 2 * width + i) * 4] < 64);
+            let start = dark.next().context("missing cover image")?;
+            let end = dark.next_back().context("empty cover image")? + 1;
+            assert!(
+                start.abs_diff(x * 2) <= 2 && end.abs_diff((x + w) * 2) <= 2,
+                "row {y}, got {start}..{end}"
+            );
+        }
+    }
     Ok(())
 }
 

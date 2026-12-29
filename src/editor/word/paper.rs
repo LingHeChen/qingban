@@ -345,10 +345,11 @@ impl Cursor {
         let prepare = |cursor: &Self| {
             let left = cursor.left + cursor.stride * cursor.column as f32;
             let page = cursor.paper.pages.last().unwrap();
-            let (images, cuts) = p.anchors(
+            let (images, cuts) = p.anchors_on_page(
                 &page.floating,
                 [left, cursor.top, cursor.width],
                 cursor.top + cursor.y + before,
+                Some(&page.bands),
             );
             let parts = units(ui, doc, i, cursor.width, cursor.scale, Some(&cuts));
             (images, cuts, parts)

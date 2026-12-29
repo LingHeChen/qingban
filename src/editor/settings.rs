@@ -49,7 +49,6 @@ pub(super) struct Preferences {
     appearance: Appearance,
     zoom: u16,
     pdf_scale: PdfScale,
-    continuous_pdf: bool,
     markdown: MarkdownView,
     pdf_outline: bool,
     md_outline: bool,
@@ -65,7 +64,6 @@ impl Default for Preferences {
             appearance: Appearance::System,
             zoom: 100,
             pdf_scale: PdfScale::Page,
-            continuous_pdf: false,
             markdown: MarkdownView::default(),
             pdf_outline: true,
             md_outline: true,
@@ -108,7 +106,6 @@ impl Preferences {
                 v.rail.preferred = self.pdf_width.map(f32::from);
                 v.fit = self.pdf_scale != PdfScale::Actual;
                 v.pdf.width_mode = self.pdf_scale == PdfScale::Width;
-                v.pdf.set_continuous(self.continuous_pdf);
             }
             Kind::Slides => {
                 v.reduce_motion = self.reduce_motion;

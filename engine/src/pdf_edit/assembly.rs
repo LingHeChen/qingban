@@ -135,7 +135,7 @@ impl Pdf {
         if self.has_form_hint()
             || complete
                 && (self.pages[0].merged
-                    || self.pages[0].preserve_content
+                    || self.pages[0].preserves_content()
                         && trim::marked(self.pages[0].source_bytes()?)
                     || self.pages.iter().any(|p| p.notes.iter().any(|n| n.inline)))
         {
@@ -148,7 +148,7 @@ impl Pdf {
             .pages
             .iter()
             .enumerate()
-            .filter(|(_, p)| !complete || p.preserve_content)
+            .filter(|(_, p)| !complete || p.preserves_content())
         {
             groups.entry(Rc::as_ptr(&p.src)).or_default().push((i, p));
         }

@@ -113,7 +113,7 @@ pub(super) fn start(ctx: &CanvasContext, d: &mut Pdf, v: &mut View, edit: Edit) 
     if !content::flush(d, v) {
         return;
     }
-    if let Err(e) = v.pdf.check_placement() {
+    if let Err(e) = check_editable(d).and_then(|_| v.pdf.check_placement()) {
         v.message(e.to_string());
         return;
     }

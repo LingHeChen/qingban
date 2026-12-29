@@ -167,12 +167,7 @@ impl Wrapper<'_> {
         }
     }
     fn finish(&mut self) {
-        let mut align = self.p.style.align;
-        if self.p.text.is_empty()
-            && let Some(d) = self.p.drawings.first()
-        {
-            align = d.align;
-        }
+        let align = self.p.inline_alignment();
         let mut x =
             self.indent + self.first + alignment(align, self.width - self.first - self.used);
         self.first = 0.;
@@ -660,6 +655,7 @@ struct Flow<'a> {
     doc: Document,
     numbering: &'a mut ListState,
     floating: Vec<PlacedImage>,
+    page_layout: Option<&'a PageLayout>,
     notes: NoteArea,
     overflow: NoteArea,
     metrics: Metrics,
@@ -767,10 +763,11 @@ impl Flow<'_> {
             if let Some(line) = flow.figures.remove(&i) {
                 return Ok((Vec::new(), false, vec![line]));
             }
-            let (images, cuts) = p.anchors(
+            let (images, cuts) = p.anchors_on_page(
                 &flow.floating,
                 [flow.f.x, flow.f.y, flow.f.w],
                 flow.y + before,
+                flow.page_layout,
             );
             let has_cuts = !cuts.is_empty();
             let lines = wrap(
@@ -978,6 +975,7 @@ pub(super) fn paginate(lines: &[Paragraph], f: Frame, stop: &AtomicBool) -> Resu
         lines,
         f,
         (1, f.w, f.w),
+        None,
         &mut ListState::default(),
         &[],
         stop,
@@ -988,11 +986,14 @@ pub(super) fn paginate_columns(
     lines: &[Paragraph],
     f: Frame,
     columns: (usize, f32, f32),
+    page_layout: Option<&PageLayout>,
     numbering: &mut ListState,
     endnotes: &[Paragraph],
     stop: &AtomicBool,
 ) -> Result<Document> {
-    Flow::new(f, columns, numbering)?.paginate(lines, endnotes, markdown::Marks::default(), stop)
+    let mut flow = Flow::new(f, columns, numbering)?;
+    flow.page_layout = page_layout;
+    flow.paginate(lines, endnotes, markdown::Marks::default(), stop)
 }
 
 impl<'a> Flow<'a> {
@@ -1012,6 +1013,7 @@ impl<'a> Flow<'a> {
             doc: Document(vec![vec![]], Vec::new()),
             numbering,
             floating: vec![],
+            page_layout: None,
             notes: Default::default(),
             overflow: Default::default(),
             headings: vec![],

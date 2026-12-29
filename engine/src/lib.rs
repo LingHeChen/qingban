@@ -19,6 +19,7 @@ pub mod native;
 pub mod native;
 pub mod office;
 pub mod pdf_edit;
+mod pdf_source;
 pub mod printing;
 pub mod recovery;
 mod text_file;
@@ -147,6 +148,9 @@ impl Body {
         if matches!(kind, Kind::Sheet | Kind::Csv) {
             return Ok(Self::Sheet(Book::open(path, &Default::default())?));
         }
+        if kind == Kind::Pdf {
+            return Pdf::open(path).map(Self::Pdf);
+        }
         Self::read(kind, read_document(path)?)
     }
     pub fn read(kind: Kind, data: Vec<u8>) -> Result<Self> {
@@ -198,6 +202,11 @@ impl Body {
         );
         if let Self::Sheet(book) = self {
             return book.stage(path);
+        }
+        if let Self::Pdf(pdf) = self
+            && let Some(page) = pdf.unaltered_source()
+        {
+            return stage_file(path, false, |out| page.copy_source_to(out, path));
         }
         stage_bytes(path, &self.bytes()?, self.kind() == Kind::Markdown)
     }

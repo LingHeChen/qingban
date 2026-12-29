@@ -1,5 +1,6 @@
 //! A page draft lives only while this menu is open. The application gets one
 //! undo record when the user applies it; an inspection never changes the file.
+use super::bar::{option, option_width, setting};
 use super::*;
 use qingban::{
     office::word::{PageBand, PageSetup, TocStatus},
@@ -43,7 +44,7 @@ pub(super) fn menu(ui: &mut Pane, doc: &mut Word, v: &mut View) {
     let target = request
         .filter(|(frame, _)| frame + 1 >= ui.ctx().frame_id())
         .map(|(_, tab)| tab);
-    ui.menu_with_width_open("页面", 388., target.is_some(), |u| {
+    bar::trigger(ui, "页面", "页面", 48., 414., target.is_some(), |u| {
         let id = u.id().with(("page-setup", v.index, v.revision));
         let now = u.ctx().frame_id();
         let mut draft = if let Some(previous) = u
@@ -74,15 +75,25 @@ pub(super) fn menu(ui: &mut Pane, doc: &mut Word, v: &mut View) {
             }
         };
         draft.last_frame = now;
+        let separate_ruler = u.available_width() < 340.;
         u.horizontal(|u| {
+            // Leave one checkbox and a divider at the end of the tab row.
+            let reserved = if separate_ruler { 0. } else { 92. };
+            let width = option_width(u, 4) - reserved / 4.;
             for (i, name) in ["版式", "页眉", "页脚", "自动目录"].into_iter().enumerate()
             {
-                if u.selectable_label(draft.tab == i, name).clicked() {
+                if option(u, width, draft.tab == i, name) {
                     draft.tab = i;
                 }
             }
-            toggle_ruler(u, v, draft.initial == draft.value);
+            if !separate_ruler {
+                u.separator();
+                toggle_ruler(u, v, draft.initial == draft.value);
+            }
         });
+        if separate_ruler {
+            toggle_ruler(u, v, draft.initial == draft.value);
+        }
         u.separator();
         if draft.tab == 3 {
             if contents(u, doc, v, &mut draft) {
@@ -128,8 +139,11 @@ pub(super) fn menu(ui: &mut Pane, doc: &mut Word, v: &mut View) {
         }
         u.horizontal(|u| {
             let enabled = issue.is_none() && draft.initial != draft.value;
-            if u.add_enabled(enabled, Button::new("应用页面设置"))
-                .clicked()
+            if u.add_enabled(
+                enabled,
+                Button::new(Caption::new("应用页面设置").color(GREEN)),
+            )
+            .clicked()
             {
                 match doc.apply_page_setup(v.index, &draft.value) {
                     Ok(changed) => {
@@ -158,10 +172,12 @@ pub(super) fn menu(ui: &mut Pane, doc: &mut Word, v: &mut View) {
                     .color(SUB),
                 );
             }
-            if u.button("取消").clicked() {
+            let size = [54., u.spacing().interact_size.y];
+            u.add_space((u.available_width() - size[0] * 2. - u.spacing().item_spacing.x).max(0.));
+            if u.add_sized(size, Button::new("取消")).clicked() {
                 close = true;
             }
-            if u.button("还原").clicked() {
+            if u.add_sized(size, Button::new("还原")).clicked() {
                 draft.value = draft.initial.clone();
                 draft.error = None;
             }
@@ -208,17 +224,16 @@ fn page_break(u: &mut Pane, doc: &mut Word, v: &mut View, ready: bool) -> bool {
         } else {
             "⌘↵"
         };
-        u.label(
-            Caption::new(if allowed {
-                key
-            } else if ready {
-                "请选择正文段落"
-            } else {
-                "先应用页面设置"
-            })
-            .size(12.)
-            .color(SUB),
-        );
+        let hint = if allowed {
+            key
+        } else if ready {
+            "请选择正文段落"
+        } else {
+            "先应用页面设置"
+        };
+        u.with_layout(Layout::right_to_left(Align::Center), |u| {
+            u.label(Caption::new(hint).size(12.).color(SUB));
+        });
     });
     u.separator();
     if let Some((i, at)) = changed {
@@ -233,68 +248,75 @@ fn page_break(u: &mut Pane, doc: &mut Word, v: &mut View, ready: bool) -> bool {
 }
 
 fn mm(u: &mut Pane, label: &str, points: &mut f32) {
-    u.label(label);
-    let mut value = *points / POINTS_PER_MM;
-    if u.add(
-        DragValue::new(&mut value)
-            .max_decimals(1)
-            .speed(0.1)
-            .range(0.0..=508.)
-            .suffix(" mm"),
-    )
-    .changed()
-    {
-        *points = value * POINTS_PER_MM;
-    }
+    setting(u, label, |u| {
+        let mut value = *points / POINTS_PER_MM;
+        if u.add_sized(
+            [u.available_width(), u.spacing().interact_size.y],
+            DragValue::new(&mut value)
+                .max_decimals(1)
+                .speed(0.1)
+                .range(0.0..=508.)
+                .suffix(" mm"),
+        )
+        .changed()
+        {
+            *points = value * POINTS_PER_MM;
+        }
+    });
 }
 
 fn geometry(u: &mut Pane, state: &mut PageSetup) {
     let landscape = state.size[0] > state.size[1];
-    u.horizontal(|u| {
-        u.label("纸张");
-        for paper in SheetSize::STANDARD {
-            let mut size = paper.size();
-            if landscape {
-                size.swap(0, 1);
+    let across = if u.available_width() < 350. { 3 } else { 6 };
+    for (i, papers) in SheetSize::STANDARD.chunks(across).enumerate() {
+        setting(u, if i == 0 { "纸张" } else { "" }, |u| {
+            let width = option_width(u, papers.len());
+            for paper in papers {
+                let mut size = paper.size();
+                if landscape {
+                    size.swap(0, 1);
+                }
+                let selected = state.size.iter().zip(size).all(|(a, b)| (a - b).abs() < 1.);
+                if option(u, width, selected, paper.name()) {
+                    state.size = size;
+                }
             }
-            let selected = state.size.iter().zip(size).all(|(a, b)| (a - b).abs() < 1.);
-            if u.selectable_label(selected, paper.name()).clicked() {
-                state.size = size;
-            }
-        }
-    });
-    u.horizontal(|u| {
-        u.label("方向");
+        });
+    }
+    setting(u, "方向", |u| {
+        let width = option_width(u, 4);
         for (wide, name) in [(false, "纵向"), (true, "横向")] {
-            if u.selectable_label(landscape == wide, name).clicked() && landscape != wide {
+            if option(u, width, landscape == wide, name) && landscape != wide {
                 state.size.swap(0, 1);
             }
         }
         let [w, h] = state.size.map(|v| v / POINTS_PER_MM);
-        u.label(
-            Caption::new(format!("{w:.0} × {h:.0} mm"))
-                .size(12.)
-                .color(SUB),
-        );
+        u.with_layout(Layout::right_to_left(Align::Center), |u| {
+            u.label(
+                Caption::new(format!("{w:.0} × {h:.0} mm"))
+                    .size(12.)
+                    .color(SUB),
+            );
+        });
     });
     u.separator();
-    u.horizontal(|u| {
-        u.label("页边距");
+    setting(u, "页边距", |u| {
+        let width = option_width(u, 4);
         for (name, edges) in [
             ("常规", [72.; 4]),
             ("窄边距", [36.; 4]),
             ("适中", [72., 54., 72., 54.]),
             ("宽边距", [72., 144., 72., 144.]),
         ] {
-            if u.selectable_label(state.margins == edges, name).clicked() {
+            if option(u, width, state.margins == edges, name) {
                 state.margins = edges;
             }
         }
     });
     for row in [[("上", 0), ("下", 2)], [("左", 3), ("右", 1)]] {
-        u.horizontal(|u| {
-            for (name, i) in row {
-                mm(u, name, &mut state.margins[i]);
+        u.columns(2, |cols| {
+            for (col, (name, i)) in cols.iter_mut().zip(row) {
+                mm(col, name, &mut state.margins[i]);
             }
         });
     }
@@ -314,12 +336,16 @@ fn story(u: &mut Pane, state: &mut PageSetup, index: usize, pages: usize) {
     let id = u.id().with(("page-story", index));
     let out = TextField::singleline(&mut band.text)
         .id(id)
-        .desired_width(333.)
+        .font(font(13.))
+        .min_size(vec2(0., u.spacing().interact_size.y))
         .char_limit(512)
         .hint_text(format!("输入{name}文字，也可插入页码"))
         .show(u);
     menus::text(&out, &band.text);
     u.horizontal(|u| {
+        if u.available_width() < 310. {
+            u.spacing_mut().button_padding.x = 4.;
+        }
         for (label, template) in [
             ("插入页码", PageBand::PAGE),
             ("总页数", PageBand::COUNT),
@@ -337,23 +363,29 @@ fn story(u: &mut Pane, state: &mut PageSetup, index: usize, pages: usize) {
                 edit::focus(u, id, caret, caret);
             }
         }
-        if u.button("清空").clicked() {
+        if u.with_layout(Layout::right_to_left(Align::Center), |u| u.button("清空"))
+            .inner
+            .clicked()
+        {
             band.text.clear();
             edit::focus(u, id, 0, 0);
         }
     });
-    u.horizontal(|u| {
-        u.label("对齐");
+    u.separator();
+    setting(u, "对齐", |u| {
+        let width = option_width(u, 3);
         for (label, align) in [
             ("左对齐", Justify::Left),
             ("居中", Justify::Center),
             ("右对齐", Justify::Right),
         ] {
-            if u.selectable_label(band.align == align, label).clicked() {
+            if option(u, width, band.align == align, label) {
                 band.align = align;
             }
         }
-        mm(u, "距边界", &mut state.distances[index]);
+    });
+    u.columns(2, |cols| {
+        mm(&mut cols[0], "距边界", &mut state.distances[index])
     });
     let example = band
         .text
@@ -382,13 +414,11 @@ fn contents(u: &mut Pane, doc: &mut Word, v: &mut View, draft: &mut Draft) -> bo
     } else {
         "将目录插入当前段落前。请先为正文设置标题级别。"
     });
-    u.horizontal(|u| {
-        u.label("收录标题");
+    setting(u, "收录标题", |u| {
+        let width = option_width(u, 4);
         for (depth, label) in [(1, "一级"), (2, "前两级"), (3, "前三级"), (6, "前六级")]
         {
-            if u.selectable_label(depth == draft.toc_depth, label)
-                .clicked()
-            {
+            if option(u, width, depth == draft.toc_depth, label) {
                 draft.toc_depth = depth;
                 draft.error = None;
             }
@@ -407,20 +437,23 @@ fn contents(u: &mut Pane, doc: &mut Word, v: &mut View, draft: &mut Draft) -> bo
     }
     let mut action = None;
     let mut close = false;
+    u.separator();
     u.horizontal(|u| {
-        if u.button(if existing {
+        let label = if existing {
             "刷新目录"
         } else {
             "插入目录"
-        })
-        .clicked()
-        {
+        };
+        if u.button(Caption::new(label).color(GREEN)).clicked() {
             action = Some(Some(draft.toc_depth));
         }
         if existing && u.button("移除目录").clicked() {
             action = Some(None);
         }
-        close = u.button("取消").clicked();
+        close = u
+            .with_layout(Layout::right_to_left(Align::Center), |u| u.button("取消"))
+            .inner
+            .clicked();
     });
     if let Some(levels) = action {
         let geometry = v.paper.as_ref().map_or(

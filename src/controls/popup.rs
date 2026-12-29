@@ -292,12 +292,16 @@ impl Hit {
     /// Attach a top-level menu to a custom button without adding a second
     /// interactive rectangle over the original control.
     pub fn dropdown_menu(&self, content: impl FnOnce(&mut Pane)) {
+        self.dropdown_menu_sized(280., false, content)
+    }
+
+    pub fn dropdown_menu_sized(&self, width: f32, open: bool, content: impl FnOnce(&mut Pane)) {
         Popup::show(
             self,
             0,
-            self.clicked(),
+            self.clicked() || (open && self.enabled()),
             self.rect.left_bottom() + vec2(0., 4.),
-            vec2(280., 540.),
+            vec2(width, 540.),
             content,
         )
     }
@@ -409,7 +413,9 @@ impl Pane {
     ) -> MenuButton {
         let hit = self.add(Button::new(s).frame(false));
         let nested = self.menu_depth > 0;
-        let anchor = if nested {
+        // A horizontal inline trigger (for example the text color button)
+        // already has its own icon. Reserve the chevron for full menu rows.
+        if nested && !self.layout.horizontal {
             self.painter().text(
                 hit.rect.right_center() - vec2(10., 0.),
                 Align2::RIGHT_CENTER,
@@ -417,6 +423,8 @@ impl Pane {
                 Typeface::proportional(15.),
                 Ink::pair(0x778582, 0xa5b8b7),
             );
+        }
+        let anchor = if nested {
             hit.rect.right_top() + vec2(2., 0.)
         } else {
             hit.rect.left_bottom() + vec2(0., 4.)

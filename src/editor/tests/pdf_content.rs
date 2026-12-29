@@ -259,15 +259,23 @@ fn pdf_choose_matches_by_context_keeps_unchecked_page_and_undo() -> Result<()> {
 }
 
 fn pdf_paper(h: &mut Harness) -> Rect {
+    // An equally wide neighbor can peek into the continuous viewport.
+    // Target the sheet with the largest visible area.
     h.rendered()
         .shapes
         .iter()
         .filter_map(|s| match &s.shape {
-            Primitive::Picture(r, _) => Some(*r),
+            Primitive::Picture(r, _) => {
+                let visible = r.intersect(s.clip_rect);
+                visible
+                    .is_positive()
+                    .then_some((*r, visible.width() * visible.height()))
+            }
             _ => None,
         })
-        .max_by(|a, b| a.width().total_cmp(&b.width()))
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
         .expect("missing PDF paper")
+        .0
 }
 
 fn pdf_paper_at(h: &mut Harness, point: Location) -> Rect {
@@ -312,15 +320,12 @@ fn pdf_edge_drag_selects_with_a_stationary_pointer_then_stops() -> Result<()> {
     h.run(Command::Example(Kind::Pdf));
     let text = document(&h).pages[0].selectable_text()?;
     let second = document(&h).pages[1].selectable_text()?;
-    for continuous in [false, true] {
+    for cross_page in [false, true] {
         let v = &mut h.app.tabs[0].view;
-        v.zoom = if continuous { 1. } else { 1.6 };
+        v.zoom = if cross_page { 1. } else { 1.6 };
         v.fit = false;
         v.goto(0);
         h.idle();
-        if continuous {
-            h.click_label("连续阅读");
-        }
         let (paper, clip) = pdf_viewport(&mut h);
         let (index, from) = visible_text_start(&h, paper, clip)?;
         let edge = pos2(from.x, clip.bottom() - 2.);
@@ -333,7 +338,7 @@ fn pdf_edge_drag_selects_with_a_stationary_pointer_then_stops() -> Result<()> {
             h.idle();
         }
         assert!(pdf_paper_at(&mut h, edge).top() < paper.top() - 40.);
-        if continuous {
+        if cross_page {
             // Keep holding until the page where the selection started
             // has entirely left the viewport.
             let first = |h: &Harness| {
@@ -360,7 +365,7 @@ fn pdf_edge_drag_selects_with_a_stationary_pointer_then_stops() -> Result<()> {
         h.idle();
         assert!((pdf_paper_at(&mut h, edge).top() - stopped).abs() < 15.);
         h.frame(vec![Event::Copy]);
-        if continuous {
+        if cross_page {
             let copied = h.copied.take().context("跨页文字未复制")?;
             let rest = text.text(index..text.all().end).replace("\r\n", "\n");
             assert!(copied.starts_with(rest.trim_end()));
@@ -387,7 +392,6 @@ fn pdf_edge_drag_keeps_the_page_when_a_landscape_sheet_is_measured() -> Result<(
     tab.view.fit = false;
     tab.view.goto(3);
     h.idle();
-    h.click_label("连续阅读");
     let (paper, clip) = pdf_viewport(&mut h);
     let (_, from) = visible_text_start(&h, paper, clip)?;
     let edge = pos2(from.x, clip.top() + 2.);
@@ -631,7 +635,7 @@ fn reader_drag_copy_mark_zoom_and_undo() -> Result<()> {
 }
 
 #[test]
-fn reader_scrolls_inside_zoom_then_turns_once_and_returns_to_bottom() {
+fn reader_scrolls_freely_across_pages_and_horizontal_swipes_only_pan() {
     let mut h = Harness::new();
     h.run(Command::Example(Kind::Pdf));
     let tab = &mut h.app.tabs[0];
@@ -653,25 +657,16 @@ fn reader_scrolls_inside_zoom_then_turns_once_and_returns_to_bottom() {
     h.idle();
     let bottom = pdf_paper(&mut h);
     assert!(bottom.top() < top.top() && bottom.left() < top.left());
-    assert_eq!(h.tab().view.index, 0);
-    h.frame(vec![wheel(0., -95.)]);
+    assert_eq!(h.tab().view.index, document(&h).pages.len() - 1);
+    h.frame(vec![wheel(0., 95.)]);
     h.idle();
-    assert_eq!(h.tab().view.index, 1);
-    let next = pdf_paper(&mut h);
-    assert!(
-        (next.top() - top.top()).abs() < 1.,
-        "top={top:?}, next={next:?}"
-    );
-    assert!((next.left() - bottom.left()).abs() < 1.);
-    h.frame(vec![wheel(0., -101.)]);
-    h.idle();
-    assert_eq!(pdf_paper(&mut h).top(), next.top());
-    h.frame(vec![Event::ScrollBegan, wheel(0., 95.)]);
-    h.idle();
-    assert_eq!(h.tab().view.index, 0);
     let returned = pdf_paper(&mut h);
     assert!((returned.left() - bottom.left()).abs() < 1.);
-    assert!((returned.top() - bottom.top()).abs() < 1.);
+    assert!((returned.top() - bottom.top() - 95.).abs() < 1.);
+    h.frame(vec![wheel(0., 8000.)]);
+    h.idle();
+    assert_eq!(h.tab().view.index, 0);
+    assert!((pdf_paper(&mut h).top() - top.top()).abs() < 1.);
     h.frame(vec![Event::ScrollBegan, wheel(-8_000., 0.)]);
     h.frame(vec![wheel(-120., 0.)]);
     h.idle();
@@ -681,7 +676,7 @@ fn reader_scrolls_inside_zoom_then_turns_once_and_returns_to_bottom() {
     h.frame(vec![Event::ScrollBegan, wheel(-92., 0.)]);
     h.frame(vec![Event::ScrollEnded, wheel(-132., 0.)]);
     h.idle();
-    assert_eq!(h.tab().view.index, 1, "横滑只能前进一页");
+    assert_eq!(h.tab().view.index, 0, "连续滚动不应被横滑翻页打断");
     h.frame(vec![Event::ScrollBegan, wheel(92., 0.)]);
     h.idle();
     assert_eq!(h.tab().view.index, 0);
@@ -853,9 +848,9 @@ fn pdf_split_dialog_validates_boundaries_and_exports_an_unchanged_snapshot() -> 
 }
 
 /// A real annotation page without a network request, font or image fixture.
-fn pdf_link_example() -> Result<native::Pdf> {
+fn pdf_link_example(signature_marker: bool) -> Result<native::Pdf> {
     use std::fmt::Write;
-    let objects = [
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents [] /Resources <<>> /Annots [5 0 R 6 0 R 7 0 R] >>",
@@ -864,6 +859,12 @@ fn pdf_link_example() -> Result<native::Pdf> {
         "<< /Type /Annot /Subtype /Link /Rect [60 500 200 550] /A << /S /URI /URI (https://example.org/notes) >> >>",
         "<< /Type /Annot /Subtype /Link /Rect [60 600 200 650] /A << /S /URI /URI (file:///private/hidden) >> >>",
     ];
+    if signature_marker {
+        // Synthetic signature dictionary, sufficient to exercise the editor's
+        // fail-closed policy without changing the native page permissions.
+        objects.push("<< /Type /Sig /ByteRange [0 1 3 4] /Contents <00> >>");
+    }
+    let count = objects.len() + 1;
     let mut pdf = String::from("%PDF-1.4\n");
     let mut table = String::from("0000000000 65535 f \n");
     for (i, obj) in objects.iter().enumerate() {
@@ -873,16 +874,35 @@ fn pdf_link_example() -> Result<native::Pdf> {
     let end = pdf.len();
     writeln!(
         pdf,
-        "xref\n0 8\n{table}trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{end}\n%%EOF"
+        "xref\n0 {count}\n{table}trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{end}\n%%EOF"
     )?;
     native::Pdf::read(pdf.as_bytes())
+}
+
+#[test]
+fn pdf_reader_defers_signature_check_until_edit_and_keeps_the_source_read_only() -> Result<()> {
+    let mut h = Harness::new();
+    let doc = pdf_link_example(true)?;
+    let original = doc.bytes()?;
+    h.app.add("签名.pdf".into(), None, Body::Pdf(doc));
+    h.idle();
+    h.key(Key::PageDown, Modifiers::NONE);
+    h.key(Key::F, Modifiers::COMMAND);
+    h.idle();
+    h.key(Key::F, Modifiers::COMMAND);
+    assert!(document(&h).edit_available(), "绘制或翻页触发了签名扫描");
+    h.click_label("编辑 PDF");
+    assert!(!document(&h).edit_available());
+    assert!(!h.tab().view.pdf.editing() && !h.tab().dirty());
+    assert_eq!(document(&h).bytes()?, original);
+    Ok(())
 }
 
 #[test]
 fn reader_links_return_and_never_open_web_without_confirmation() -> Result<()> {
     let mut h = Harness::new();
     h.app
-        .add("链接.pdf".into(), None, Body::Pdf(pdf_link_example()?));
+        .add("链接.pdf".into(), None, Body::Pdf(pdf_link_example(false)?));
     h.idle();
     let origin = pdf_paper(&mut h).min;
     let zoom = h.tab().view.zoom;
@@ -1090,7 +1110,8 @@ fn pdf_continuous_scrolls_across_pages_and_selects_visible_neighbor() -> Result<
     tab.view.zoom = 0.5;
     tab.view.jump = true;
     h.idle();
-    h.click_label("连续阅读");
+    assert!(h.painted("单页阅读", Rect::EVERYTHING).is_none());
+    assert!(h.painted("连续阅读", Rect::EVERYTHING).is_none());
     let papers = |h: &mut Harness| {
         let mut pages = h
             .rendered()
@@ -1150,6 +1171,13 @@ fn pdf_continuous_scrolls_across_pages_and_selects_visible_neighbor() -> Result<
         Some(text.text(text.all()).replace("\r\n", "\n").as_str())
     );
     h.key(Key::Escape, Modifiers::NONE);
+    // The active page starts below the top of the viewport. The editor
+    // cannot scroll to a negative offset, but returning must restore it.
+    h.click_label("编辑 PDF");
+    h.click_label("完成编辑");
+    h.idle();
+    assert_eq!(h.tab().view.index, 1);
+    assert!((papers(&mut h)[1].top() - initial[1].top()).abs() < 0.3);
     h.frame(vec![Event::PointerMoved(mid), wheel(-9500.)]);
     h.idle();
     assert!(h.tab().view.index > 12);
@@ -1168,10 +1196,6 @@ fn pdf_continuous_scrolls_across_pages_and_selects_visible_neighbor() -> Result<
     assert!(h.tab().view.rendered.keys().all(|(_, w)| *w <= 480));
     h.idle();
     assert!(h.tab().view.rendered.keys().any(|(_, w)| *w > 480));
-    let current = h.tab().view.index;
-    h.click_label("单页阅读");
-    assert_eq!(papers(&mut h).len(), 1);
-    assert_eq!(h.tab().view.index, current);
     assert!(!h.tab().dirty());
     Ok(())
 }
@@ -1191,7 +1215,6 @@ fn pdf_continuous_long_doc_preserves_page_anchor_and_reuses_pinched_bitmap() -> 
     tab.view.zoom = 1.;
     tab.view.jump = true;
     h.idle();
-    h.click_label("连续阅读");
     let sheet = pdf_paper_at;
     let pointer = pos2(674., 341.);
     let initial = sheet(&mut h, pointer);
@@ -1276,16 +1299,13 @@ fn pdf_continuous_long_doc_preserves_page_anchor_and_reuses_pinched_bitmap() -> 
     assert!((settled.top() - page.top() + 120.).abs() < 0.2);
     let full = (w * h.tab().view.zoom).round() as usize;
     assert!(h.tab().view.rendered.contains_key(&(60, full)));
-    for mode in ["单页阅读", "连续阅读", "单页阅读"] {
-        h.click_label(mode);
-        h.idle();
-        let moved = sheet(&mut h, pointer).min - settled.min;
-        assert!(
-            moved.x.abs() < 0.3 && moved.y.abs() < 0.3,
-            "{mode}: {moved:?}"
-        );
-    }
-    let single = h.tab().view.rendered[&(60, full)].0.clone();
+    h.click_label("编辑 PDF");
+    h.idle();
+    h.click_label("完成编辑");
+    h.idle();
+    let moved = sheet(&mut h, pointer).min - settled.min;
+    assert!(moved.x.abs() < 0.3 && moved.y.abs() < 0.3, "{moved:?}");
+    let previous = h.tab().view.rendered[&(60, full)].0.clone();
     h.frame(vec![
         Event::PointerMoved(pointer),
         Event::Magnify {
@@ -1296,7 +1316,7 @@ fn pdf_continuous_long_doc_preserves_page_anchor_and_reuses_pinched_bitmap() -> 
     h.idle();
     assert!(std::sync::Arc::ptr_eq(
         &h.tab().view.rendered[&(60, full)].0,
-        &single
+        &previous
     ));
     h.click_label("编辑 PDF");
     h.idle();
@@ -1360,7 +1380,6 @@ fn pdf_fit_width_tracks_each_page_and_keeps_reading_position() {
     assert!((pdf_paper_at(&mut h, p).top() - wide.top() + 180.).abs() < 0.3);
     h.size.x -= 130.;
     h.idle();
-    h.click_label("连续阅读");
     let flow = pdf_paper(&mut h);
     assert!((flow.top() - resized.top()).abs() < 0.3);
     h.size.x += 130.;
@@ -1418,7 +1437,6 @@ fn pdf_continuous_drag_both_ways_marks_and_undoes_as_one_edit() -> Result<()> {
     view.zoom = 0.4;
     view.jump = true;
     h.idle();
-    h.click_label("连续阅读");
     let mut pages = h
         .rendered()
         .shapes

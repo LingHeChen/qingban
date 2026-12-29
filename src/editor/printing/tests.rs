@@ -101,6 +101,27 @@ fn changed_destination_is_never_overwritten() -> Result<()> {
 }
 
 #[test]
+fn pdf_whole_print_keeps_the_live_snapshot_until_the_dialog_closes() -> Result<()> {
+    let ctx = CanvasContext::default();
+    let mut app = App::new(&ctx);
+    app.add(
+        "原稿.pdf".into(),
+        None,
+        Body::read(Kind::Pdf, Kind::Pdf.example().1.to_vec())?,
+    );
+    let mut preview = Preview::new(&app.tabs[0], false)?;
+    let retained = Rc::downgrade(preview.original.as_ref().unwrap());
+    preview.submit(&mut app, Action::Print)?;
+    drop(preview);
+    let request = app.take_panel().context("未创建系统打印请求")?;
+    assert!(retained.upgrade().is_some());
+    // Dropping the request exercises the lifetime without opening a printer.
+    drop(request);
+    assert!(retained.upgrade().is_none());
+    Ok(())
+}
+
+#[test]
 fn pdf_subset_uses_original_order_size_and_edits() -> Result<()> {
     let ctx = CanvasContext::default();
     let mut app = App::new(&ctx);

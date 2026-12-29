@@ -195,38 +195,35 @@ mod tests {
     fn pdf_thumbnails_see_body_in_same_frame_and_fill_visible_pages_during_motion() -> Result<()> {
         let mut d = Pdf::read(Kind::Pdf.example().1)?;
         d.pages = vec![d.pages[0].clone(); 100];
-        for continuous in [false, true] {
-            let ctx = CanvasContext::default();
-            let mut v = View::new(Kind::Pdf);
-            v.pdf.set_continuous(continuous);
-            let mut events = vec![
-                Event::PointerMoved(pos2(660., 320.)),
-                Event::Magnify {
-                    delta: 0.08,
-                    smart: false,
-                },
-            ];
-            // Four rows intersect this viewport. Even while pinching, one more
-            // missing tile is filled per frame without touching the guard row.
-            for tiles in 1..=4 {
-                let output = frame(&ctx, &mut d, &mut v, std::mem::take(&mut events));
-                assert!(v.pdf.flow.quick());
-                assert!(!v.rendered.contains_key(&(0, SLOT)));
-                let main = best(&v, 0).context("正文未出图")?;
-                let copies = output
-                    .shapes
-                    .iter()
-                    .filter_map(|s| match &s.shape {
-                        Primitive::Picture(r, image) if Arc::ptr_eq(image, &main.0) => Some(*r),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                assert_eq!(copies.len(), 2);
-                assert!(copies.iter().any(|r| r.right() < 174.));
-                assert!(copies.iter().any(|r| r.left() > 174.));
-                assert_eq!(v.rendered.len(), 1 + tiles.min(3));
-                assert!(v.rendered.keys().all(|&(i, _)| i < 4));
-            }
+        let ctx = CanvasContext::default();
+        let mut v = View::new(Kind::Pdf);
+        let mut events = vec![
+            Event::PointerMoved(pos2(660., 320.)),
+            Event::Magnify {
+                delta: 0.08,
+                smart: false,
+            },
+        ];
+        // Four rows intersect this viewport. Even while pinching, one more
+        // missing tile is filled per frame without touching the guard row.
+        for tiles in 1..=4 {
+            let output = frame(&ctx, &mut d, &mut v, std::mem::take(&mut events));
+            assert!(v.pdf.flow.quick());
+            assert!(!v.rendered.contains_key(&(0, SLOT)));
+            let main = best(&v, 0).context("正文未出图")?;
+            let copies = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Primitive::Picture(r, image) if Arc::ptr_eq(image, &main.0) => Some(*r),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(copies.len(), 2);
+            assert!(copies.iter().any(|r| r.right() < 174.));
+            assert!(copies.iter().any(|r| r.left() > 174.));
+            assert_eq!(v.rendered.len(), 1 + tiles.min(3));
+            assert!(v.rendered.keys().all(|&(i, _)| i < 4));
         }
         Ok(())
     }
@@ -237,6 +234,13 @@ mod tests {
         let mut d = Pdf::read(Kind::Pdf.example().1)?;
         d.pages = vec![d.pages[0].clone(); 100];
         let mut v = View::new(Kind::Pdf);
+        for i in [0, 1, 0] {
+            v.goto(i);
+            frame(&ctx, &mut d, &mut v, vec![]);
+            let mut full_pages = v.rendered.keys().filter(|(_, w)| *w != SLOT);
+            assert_eq!(full_pages.next().map(|(page, _)| *page), Some(i));
+            assert!(full_pages.next().is_none(), "整页适配时不应光栅化相邻页");
+        }
         v.pdf.width_mode = true;
         let press = |x, pressed| Event::PointerButton {
             pos: pos2(x, 330.),

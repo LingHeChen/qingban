@@ -255,6 +255,7 @@ impl PageItem {
     }
 }
 pub struct PageLayout {
+    pub(super) size: [f32; 2],
     /// Effective body margins in top, right, bottom, left order.
     pub margins: [f32; 4],
     pages: [Vec<PageItem>; 3],
@@ -424,6 +425,7 @@ impl Section {
             }
         }
         PageLayout {
+            size: [w, h],
             margins,
             pages,
             first: self.first,

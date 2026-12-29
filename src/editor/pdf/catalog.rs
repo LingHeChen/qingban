@@ -78,7 +78,7 @@ fn check(d: &Pdf, v: &mut View, which: PageAction) -> Result<()> {
     ensure!(!v.pdf.has_pending(), "请先完成或取消当前 PDF 编辑");
     v.pdf.check_placement()?;
     if !matches!(which, PageAction::ExportImages | PageAction::Reviews) {
-        ensure!(d.editable(), "此 PDF 限制编辑");
+        check_editable(d)?;
     }
     if matches!(which, PageAction::Split) {
         ensure!(d.pages.len() > 1, "至少需要两页才能拆分");

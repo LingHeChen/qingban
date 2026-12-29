@@ -52,6 +52,16 @@ struct Worker {
 }
 impl Job {
     pub fn begin(tabs: [&Tab; 2], options: Options, ctx: &CanvasContext) -> Result<Self> {
+        // Check both sides before copying a potentially large first book.
+        for tab in tabs {
+            if let Body::Pdf(doc) = &tab.body {
+                ensure!(
+                    !doc.edit_size_exceeded(),
+                    "《{}》超过 256 MiB，无法比对",
+                    tab.name
+                );
+            }
+        }
         let [a, b] = tabs;
         let old = Input::capture(&a.body).context("无法读取原稿")?;
         let new = Input::capture(&b.body).context("无法读取修订稿")?;

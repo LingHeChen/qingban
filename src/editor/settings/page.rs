@@ -55,7 +55,7 @@ fn reading(ui: &Pane, r: Rect, prefs: &mut Preferences) -> bool {
         font(13.),
         SUB,
     );
-    let h = ((r.height() - 40.) / 6.).min(74.);
+    let h = ((r.height() - 40.) / 5.).min(74.);
     let row = |n: f32| band(r, 36. + n * h, h);
     choice_row(
         ui,
@@ -71,21 +71,14 @@ fn reading(ui: &Pane, r: Rect, prefs: &mut Preferences) -> bool {
     toggle(
         ui,
         row(1.),
-        "PDF 连续滚动",
-        "上下滚动时连续显示相邻页面",
-        &mut prefs.continuous_pdf,
-    );
-    toggle(
-        ui,
-        row(2.),
         "显示 PDF 侧栏",
         "在左侧查看页面缩略图或书签",
         &mut prefs.pdf_outline,
     );
-    rule(ui, r, 36. + h * 3.);
+    rule(ui, r, 36. + h * 2.);
     choice_row(
         ui,
-        row(3.),
+        row(2.),
         "Markdown 打开方式",
         &[
             (MarkdownView::Live, "即时编辑"),
@@ -95,21 +88,21 @@ fn reading(ui: &Pane, r: Rect, prefs: &mut Preferences) -> bool {
     );
     toggle(
         ui,
-        row(4.),
+        row(3.),
         "显示 Markdown 目录",
         "通过标题快速定位章节",
         &mut prefs.md_outline,
     );
-    rule(ui, r, 36. + h * 5.);
+    rule(ui, r, 36. + h * 4.);
     title(
         ui,
-        row(5.),
+        row(4.),
         "目录宽度",
         "拖动侧栏边缘调整，双击可恢复默认宽度",
     );
     press(
         ui,
-        right(row(5.), 116., 32.),
+        right(row(4.), 116., 32.),
         "重置目录宽度",
         false,
         prefs.pdf_width.is_some() || prefs.md_width.is_some(),

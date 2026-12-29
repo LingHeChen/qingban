@@ -126,6 +126,9 @@ impl App {
             |_, _, r| r,
         ));
     }
+    pub(super) fn print_pdf(&mut self, pdf: std::rc::Rc<native::Pdf>, name: String) {
+        self.panel = Some(Panel::new(move || pdf.print_panel(&name), |_, _, r| r));
+    }
     pub(super) fn attach(&mut self, tab_id: usize, request: Attachment) {
         self.choose_files(request.ext, move |app, _ctx, paths| {
             let tab = app

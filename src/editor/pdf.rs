@@ -42,6 +42,21 @@ pub(super) use images::{Dialog as ImageDialog, show as image_options};
 pub(super) use output::{PageOutputJob, images as export_images, split as split_pdf};
 pub(super) use qingban::pdf_edit::ImageExport;
 
+pub(super) fn read_only_hint(d: &Pdf) -> &'static str {
+    if d.edit_size_exceeded() {
+        "大文件只读（超过 256 MiB），可原样另存"
+    } else {
+        "此 PDF 受保护或含数字签名，仅可阅读"
+    }
+}
+
+// Painting only consults edit_available(). A command that can modify the
+// document must check the source before it starts a draft or changes a page.
+pub(super) fn check_editable(d: &Pdf) -> Result<()> {
+    ensure!(d.editable(), "{}", read_only_hint(d));
+    Ok(())
+}
+
 // Search owns keyboard focus. The inspector and paper only follow the result.
 pub(super) fn focus_item(d: &Pdf, v: &mut View, id: ItemId) {
     if let Some(item) = content::item(d, v.index, id) {
@@ -85,10 +100,6 @@ pub struct Tools {
     reveal_comparison: bool,
 }
 impl Tools {
-    pub(super) fn set_continuous(&mut self, enabled: bool) {
-        self.flow.enabled = enabled;
-    }
-
     pub(super) fn invalidate_bookmarks(&mut self) {
         self.replacement_issue = None;
         self.navigation.invalidate();
@@ -214,7 +225,7 @@ fn fit_menu(ui: &mut Pane, v: &View) -> Option<PageAction> {
 fn organize(ui: &mut Pane, d: &Pdf, i: usize) -> Option<PageAction> {
     use PageAction::*;
     let mut next = None;
-    let writable = d.editable();
+    let writable = d.edit_available();
     for (label, action, enabled) in [
         ("填写表单…", Fill, d.pages[i].copyable()),
         ("水印…", Watermark, d.pages[i].copyable()),
@@ -253,7 +264,7 @@ fn organize(ui: &mut Pane, d: &Pdf, i: usize) -> Option<PageAction> {
 fn page_menu(resp: &Hit, d: &Pdf, i: usize, body: Option<&View>) -> Option<PageAction> {
     let mut choice = None;
     menus::show(resp, |u| {
-        let unlocked = d.editable();
+        let unlocked = d.edit_available();
         use PageAction::*;
         let reading = body.filter(|v| !v.pdf.adding && d.pages[i].copyable());
         if let Some(v) = reading {
@@ -307,7 +318,7 @@ fn page_menu(resp: &Hit, d: &Pdf, i: usize, body: Option<&View>) -> Option<PageA
             "",
             true,
         ) {
-            choice = Some(Note);
+            choice = Some(if unlocked { Note } else { Reviews });
         }
         u.separator();
         if menus::item(u, "提取页面…", "", unlocked && d.pages[i].copyable()) {
@@ -332,6 +343,18 @@ fn page_action(
     if !matches!(which, PageAction::Fit { .. }) && !content::flush(d, v) {
         return;
     }
+    if !matches!(
+        which,
+        PageAction::Fit { .. }
+            | PageAction::Copy
+            | PageAction::Reviews
+            | PageAction::ExportImages
+            | PageAction::Selection(_)
+    ) && let Err(e) = check_editable(d)
+    {
+        v.message(e.to_string());
+        return;
+    }
     if matches!(
         which,
         PageAction::Insert | PageAction::Merge | PageAction::Images
@@ -340,8 +363,8 @@ fn page_action(
             v.message("合并或插页可能使交互字段失效，已保留表单");
             return;
         }
-        if !d.editable() || d.pages.len() >= 50_000 {
-            v.message("此 PDF 限制编辑或页数已达上限");
+        if d.pages.len() >= 50_000 {
+            v.message("此 PDF 页数已达上限");
             return;
         }
         if let Err(e) = v.pdf.check_placement() {
@@ -411,7 +434,7 @@ fn page_action(
         PageAction::Sign => {
             if let Err(e) = v.pdf.check_placement() {
                 v.message(e.to_string());
-            } else if d.editable() {
+            } else {
                 v.pdf.editor.disable();
                 v.pdf.selection = Default::default();
                 v.pdf.adding = false;
@@ -449,6 +472,10 @@ fn page_action(
         }),
         PageAction::Images => v.pick(panel::IMAGES, |data, v, paths| {
             let Body::Pdf(d) = data else { return };
+            if let Err(e) = check_editable(d) {
+                v.message(e.to_string());
+                return;
+            }
             if d.pages.len() + paths.len() > 50_000 {
                 v.message("插入后超过 50000 页，已取消插入");
                 return;
@@ -501,7 +528,7 @@ pub fn toolbar(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) {
     {
         v.goto(v.index + 1);
     }
-    let unlocked = d.editable();
+    let unlocked = d.edit_available();
     sep(ui);
     let active = v.pdf.editor.active;
     if !active && v.pdf.pages.multiple() {
@@ -515,7 +542,7 @@ pub fn toolbar(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) {
     if !active && unlocked && d.has_form_hint() && action(ui, None, "填写表单", false) {
         page_action(ui.ctx(), d, v, cmd, PageAction::Fill);
     }
-    ui.add_enabled_ui(unlocked, |ui| {
+    ui.add_enabled_ui(active || unlocked, |ui| {
         if action(
             ui,
             active.then_some(Icon::Check),
@@ -527,7 +554,7 @@ pub fn toolbar(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) {
                     v.pdf.editor.disable();
                 }
             } else {
-                v.pdf.enter(Tool::Select);
+                page_action(ui.ctx(), d, v, cmd, PageAction::Edit);
             }
         }
     });
@@ -558,17 +585,6 @@ pub fn toolbar(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) {
             page_action(ui.ctx(), d, v, cmd, next);
         }
     });
-    if !active && !v.pdf.notes && d.pages.len() > 1 {
-        let mode = if v.pdf.flow.enabled {
-            "单页阅读"
-        } else {
-            "连续阅读"
-        };
-        if action(ui, None, mode, false) {
-            v.pdf.flow.enabled = !v.pdf.flow.enabled;
-            ui.ctx().request_repaint();
-        }
-    }
     if !compact && button(ui, Icon::Rotate, "顺时针旋转 90°", false, unlocked) {
         page_action(ui.ctx(), d, v, cmd, PageAction::Rotate);
     }
@@ -840,10 +856,10 @@ pub fn show(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) -> Stri
     } else if v.pdf.editor.active {
         inspector::show(ui, d, v, &mut area);
     }
-    if continuous::active(d, v) {
+    if continuous::active(v) {
         continuous::show(ui, area, d, v, cmd);
     } else {
-        single(ui, area, d, v, cmd);
+        tool_canvas(ui, area, d, v, cmd);
     }
     if let Some(batch) = thumbnails {
         batch.paint(ui, d, v);
@@ -902,8 +918,8 @@ pub fn show(ui: &mut Pane, d: &mut Pdf, v: &mut View, cmd: &mut Command) -> Stri
         v.index + 1,
         d.pages.len(),
         n,
-        if !d.editable() {
-            "只读"
+        if !d.edit_available() {
+            read_only_hint(d)
         } else if p.copyable() && !v.pdf.adding {
             "拖选文字可复制或标记 · 方向键翻页"
         } else {
@@ -934,7 +950,9 @@ impl AutoFit {
     }
 }
 
-fn single(ui: &mut Pane, area: Rect, d: &mut Pdf, v: &mut View, cmd: &mut Command) {
+// Object handles, form fields, signatures and annotation drafts operate on
+// one page. Closing the tool always restores the continuous reading surface.
+fn tool_canvas(ui: &mut Pane, area: Rect, d: &mut Pdf, v: &mut View, cmd: &mut Command) {
     let [w, h] = d.pages[v.index].size();
     let prev = v.zoom;
     let fit = AutoFit::new(area, v.pdf.width_mode).scale(vec2(w, h));
@@ -949,15 +967,8 @@ fn single(ui: &mut Pane, area: Rect, d: &mut Pdf, v: &mut View, cmd: &mut Comman
     }
     if super::sidebar::dragging(v) && v.fit {
         v.pdf.flow.motion(ui, true, false);
-    } else if v.jump
-        || v.pdf.editor.active
-        || v.pdf.form.is_some()
-        || v.pdf.notes
-        || v.pdf.signature.is_some()
-    {
-        v.pdf.flow.settle();
     } else {
-        v.pdf.flow.motion(ui, v.zoom != before, false);
+        v.pdf.flow.settle();
     }
     let size = vec2(w, h) * v.zoom;
     let mut box_ui = sub(ui, area, "paper");
@@ -965,8 +976,9 @@ fn single(ui: &mut Pane, area: Rect, d: &mut Pdf, v: &mut View, cmd: &mut Comman
         .id_salt("pdf-scroll")
         .zoom_anchor(v.zoom, ((area.size() - size) * 0.5).max(Delta::splat(18.)))
         .auto_shrink([false, false]);
+    let limit = (size + Delta::splat(36.) - area.size()).max(Delta::ZERO);
     if v.jump {
-        let offset = v.pdf.reading.start(size, area.size(), v.zoom);
+        let offset = v.pdf.reading.start(limit, v.zoom);
         scroll = scroll.scroll_offset(offset);
         v.jump = false
     } else if v.fit && prev != v.zoom && before == v.zoom {
@@ -983,7 +995,12 @@ fn single(ui: &mut Pane, area: Rect, d: &mut Pdf, v: &mut View, cmd: &mut Comman
         let rect = Rect::from_center_size(ui.min_rect().min + extent * 0.5, size);
         (action, target) = paint_page(ui, rect, d, v);
     });
-    v.pdf.reading.offset = scrolled.state.offset / v.zoom;
+    // Continuous reading can start above this page or continue beyond its
+    // bottom. Keep that position unless the user scrolls the tool canvas.
+    let clamped = (v.pdf.reading.offset * v.zoom).max(Delta::ZERO).min(limit);
+    if scrolled.state.offset != clamped {
+        v.pdf.reading.offset = scrolled.state.offset / v.zoom;
+    }
     if let Some(choice) = action {
         page_action(ui.ctx(), d, v, cmd, choice);
     } else if let Some(dest) = target {

@@ -12,7 +12,6 @@ pub(super) const PREVIEW_WIDTH: usize = 480;
 
 #[derive(Default)]
 pub(super) struct Flow {
-    pub(super) enabled: bool,
     visible: bool,
     quick: bool,
     settle_at: f64,
@@ -61,13 +60,11 @@ impl Flow {
     }
 }
 
-pub(super) fn active(d: &Pdf, v: &mut View) -> bool {
+pub(super) fn active(v: &mut View) -> bool {
     let tools = &mut v.pdf;
     tools.flow.sync_sidebar = false;
-    let active = tools.flow.enabled
-        && d.pages.len() > 1
-        && !tools.editor.active
-        && !tools.notes
+    let active = !tools.editor.active
+        && !(tools.notes && tools.review.needs_canvas())
         && tools.form.is_none()
         && tools.signature.is_none();
     if tools.flow.visible != active {
@@ -112,6 +109,16 @@ impl Index {
         }
     }
 
+    // Whole-page fit leaves 40 px of vertical padding. With an 18 px
+    // inset, a 16 px gap would rasterize the entire next page for 6 px.
+    fn gap(&self) -> f64 {
+        if self.fit.is_some_and(|fit| fit.height.is_some()) {
+            24.
+        } else {
+            GAP
+        }
+    }
+
     fn projected(&self, page: Delta) -> Delta {
         page * self.fit.map_or(1., |fit| fit.scale(page))
     }
@@ -125,7 +132,7 @@ impl Index {
         for (i, size) in self.sizes.iter().enumerate() {
             let projected = self.projected(size.unwrap_or(self.estimate));
             self.width = self.width.max(projected.x);
-            self.top[i + 1] = self.top[i] + f64::from(projected.y) + GAP;
+            self.top[i + 1] = self.top[i] + f64::from(projected.y) + self.gap();
         }
     }
 
@@ -220,7 +227,7 @@ impl Index {
             self.sizes[i] = Some(vec2(w, h));
             let projected = self.projected(vec2(w, h));
             self.width = self.width.max(projected.x);
-            let change = f64::from(projected.y) + GAP - (self.top[i + 1] - self.top[i]);
+            let change = f64::from(projected.y) + self.gap() - (self.top[i + 1] - self.top[i]);
             if change.abs() > 0.001 {
                 changes.push((i + 1, change));
             }
@@ -252,7 +259,10 @@ impl Index {
             .min(self.sizes.len() - 1)
     }
     fn range(&self, vp: Rect, zoom: f32) -> Range<usize> {
-        let start = self.page(vp.top(), zoom);
+        // Gaps belong to the preceding page in the prefix sums. Exclude
+        // that page if only its trailing whitespace is in view.
+        let gap = (self.gap() as f32 * zoom).min(vp.height());
+        let start = self.page(vp.top() + gap, zoom);
         let end = self.page(vp.bottom(), zoom) + 1;
         start..end.min(start + 128)
     }
@@ -280,7 +290,7 @@ impl Index {
         }
     }
     fn extent(&self, size: Delta, zoom: f32) -> Delta {
-        let height = (self.top[self.sizes.len()] - GAP) * f64::from(zoom);
+        let height = (self.top[self.sizes.len()] - self.gap()) * f64::from(zoom);
         (vec2(self.width * zoom, height as f32) + Delta::splat(2. * EDGE)).max(size)
     }
     // Store history and editor transitions relative to this page. A wider

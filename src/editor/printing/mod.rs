@@ -6,7 +6,7 @@ use qingban::office::formula::FormulaReport;
 use qingban::printing::{
     PageChoice, Paper, Plan, Scale, Scope, Settings, SheetView, Source, page_numbers,
 };
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 mod controls;
 mod images;
@@ -40,7 +40,7 @@ pub(super) struct Preview {
     source: Option<Arc<Source>>,
     excerpt: Option<Arc<Source>>,
     selected_text: bool,
-    original: Option<native::Pdf>,
+    original: Option<Rc<native::Pdf>>,
     editable: bool,
     plan: Option<Arc<Plan>>,
     page: usize,
@@ -121,8 +121,8 @@ impl Preview {
                 ensure!(pdf.printable(), "此 PDF 禁止打印");
                 ensure!(!pdf.pages.is_empty(), "此 PDF 没有可打印的页面");
                 page = index.min(pdf.pages.len() - 1);
-                editable = pdf.editable();
-                original = Some(pdf.clone());
+                editable = pdf.edit_available();
+                original = Some(Rc::new(pdf.clone()));
             }
             _ => {}
         }
@@ -175,6 +175,14 @@ impl Preview {
             || self.plan.as_ref().map_or(0, |p| p.pages()),
             |p| p.pages.len(),
         )
+    }
+    fn selection_count(&self) -> Result<usize> {
+        // Drawing a print-only PDF's controls must not allocate a list of
+        // every page on every frame. The system panel handles its page range.
+        if !self.editable && self.choice == PageChoice::All {
+            return Ok(self.total());
+        }
+        self.selection().map(|pages| pages.len())
     }
     fn selection(&self) -> Result<Vec<usize>> {
         if !self.editable {
@@ -351,11 +359,22 @@ impl Preview {
         }
         Ok(())
     }
+    fn check_extraction(&mut self) -> Result<()> {
+        if let Some(doc) = &self.original
+            && let Err(e) = pdf::check_editable(doc)
+        {
+            // Keep the intact document available to the system print panel.
+            self.editable = false;
+            self.choice = PageChoice::All;
+            return Err(e);
+        }
+        Ok(())
+    }
     fn submit(&mut self, app: &mut App, action: Action) -> Result<()> {
         ensure!(self.ready(), "请等待预览生成");
         let pages = self.selection()?;
         let target = if action == Action::Export {
-            ensure!(self.editable, "此 PDF 限制提取页面");
+            self.check_extraction()?;
             let mut name = filename(&PathBuf::from(&self.name).with_extension("pdf"));
             if self.original.is_some() {
                 let stem = Path::new(&name)
@@ -388,11 +407,18 @@ impl Preview {
     }
     fn output(&mut self, app: &mut App, target: Target, pages: Vec<usize>) -> Result<()> {
         self.message = None;
+        if let Some(pdf) = &self.original
+            && matches!(target, Target::Dialog)
+            && pages.iter().copied().eq(0..pdf.pages.len())
+        {
+            app.print_pdf(pdf.clone(), self.name.clone());
+            return Ok(());
+        }
+        self.check_extraction()?;
         if let Some(pdf) = &self.original {
-            let data = if pages.len() == pdf.pages.len() {
+            let data = if pages.iter().copied().eq(0..pdf.pages.len()) {
                 pdf.bytes()?
             } else {
-                ensure!(self.editable, "此 PDF 限制提取页面");
                 native::Pdf {
                     pages: pages.iter().map(|&p| pdf.pages[p].clone()).collect(),
                 }

@@ -230,84 +230,88 @@ impl Create {
 }
 pub(super) fn insert_menu(ui: &mut Pane, table: bool) -> Option<Create> {
     let mut choice = None;
-    edit::dropdown_width(ui, "插入", 220., |u| {
-        if table {
-            let (rect, hit) = u.allocate_exact_size(vec2(192., 114.), Interaction::click());
-            let at = hit.hover_pos().filter(|p| rect.contains(*p)).map(|p| {
-                (
-                    (((p.y - rect.top()) / 19.) as usize + 1).min(6),
-                    (((p.x - rect.left()) / 19.2) as usize + 1).min(10),
-                )
-            });
-            for r in 0..6 {
-                for c in 0..10 {
-                    let yes = at.is_some_and(|(y, x)| r < y && c < x);
-                    frame(
-                        u.painter(),
-                        Rect::from_min_size(
-                            rect.min + vec2(c as f32 * 19.2, r as f32 * 19.),
-                            vec2(16., 16.),
-                        ),
-                        2,
-                        if yes { MINT } else { WHITE },
-                        if yes { GREEN } else { LINE },
-                    );
-                }
+    edit::dropdown_width(ui, "插入", 220., |u| choice = insert_items(u, table));
+    choice
+}
+
+pub(super) fn insert_items(u: &mut Pane, table: bool) -> Option<Create> {
+    let mut choice = None;
+    if table {
+        let (rect, hit) = u.allocate_exact_size(vec2(192., 114.), Interaction::click());
+        let at = hit.hover_pos().filter(|p| rect.contains(*p)).map(|p| {
+            (
+                (((p.y - rect.top()) / 19.) as usize + 1).min(6),
+                (((p.x - rect.left()) / 19.2) as usize + 1).min(10),
+            )
+        });
+        for r in 0..6 {
+            for c in 0..10 {
+                let yes = at.is_some_and(|(y, x)| r < y && c < x);
+                frame(
+                    u.painter(),
+                    Rect::from_min_size(
+                        rect.min + vec2(c as f32 * 19.2, r as f32 * 19.),
+                        vec2(16., 16.),
+                    ),
+                    2,
+                    if yes { MINT } else { WHITE },
+                    if yes { GREEN } else { LINE },
+                );
             }
-            if hit.clicked()
-                && let Some((r, c)) = at
-            {
-                choice = Some(Create::Table(r, c));
-                u.close();
-            }
-            let size = at.unwrap_or((4, 4));
-            if menus::item(u, "表格", &format!("{} 行 × {} 列", size.0, size.1), true) {
-                choice = Some(Create::Table(size.0, size.1));
-            }
-            u.separator();
         }
-        if menus::item(u, "图表", "柱形图", true) {
-            choice = Some(Create::Chart(ChartKind::Column));
-        }
-        if menus::item(u, "SmartArt", "水平流程", true) {
-            choice = Some(Create::Diagram(SmartLayout::Process));
-        }
-        u.separator();
-        for (name, options) in [
-            ("常用图表", ChartKind::INSERT.as_slice()),
-            ("统计与层次图", ChartKind::EXTENDED.as_slice()),
-        ] {
-            u.menu_button(Caption::new(name).size(13.5), |u| {
-                for &kind in options {
-                    if menus::item(u, kind.label(), "", true) {
-                        choice = Some(Create::Chart(kind));
-                    }
-                }
-            });
-        }
-        u.separator();
-        for (family, name) in ["列表与图片", "流程与循环", "层次与关系"]
-            .into_iter()
-            .enumerate()
+        if hit.clicked()
+            && let Some((r, c)) = at
         {
-            u.menu_button(Caption::new(name).size(13.5), |u| {
-                for layout in SmartLayout::ALL {
-                    use SmartLayout::*;
-                    let group = match layout {
-                        List | Blocks | BlockList | Columns | Cards | TableList | BoxList
-                        | PictureStrip | PictureBlocks | PictureCaption => 0,
-                        Process | Chevron | VerticalProcess | Continuous | Increasing
-                        | AccentProcess | Cycle | Bidirectional | Inward | CycleMatrix => 1,
-                        Hierarchy | HorizontalTree | Matrix | Pyramid | Venn | Radial
-                        | BlockHierarchy | LevelHierarchy => 2,
-                    };
-                    if group == family && menus::item(u, layout.label(), "", true) {
-                        choice = Some(Create::Diagram(layout));
-                    }
-                }
-            });
+            choice = Some(Create::Table(r, c));
+            u.close();
         }
-    });
+        let size = at.unwrap_or((4, 4));
+        if menus::item(u, "表格", &format!("{} 行 × {} 列", size.0, size.1), true) {
+            choice = Some(Create::Table(size.0, size.1));
+        }
+        u.separator();
+    }
+    if menus::item(u, "图表", "柱形图", true) {
+        choice = Some(Create::Chart(ChartKind::Column));
+    }
+    if menus::item(u, "SmartArt", "水平流程", true) {
+        choice = Some(Create::Diagram(SmartLayout::Process));
+    }
+    u.separator();
+    for (name, options) in [
+        ("常用图表", ChartKind::INSERT.as_slice()),
+        ("统计与层次图", ChartKind::EXTENDED.as_slice()),
+    ] {
+        u.menu_button(Caption::new(name).size(13.5), |u| {
+            for &kind in options {
+                if menus::item(u, kind.label(), "", true) {
+                    choice = Some(Create::Chart(kind));
+                }
+            }
+        });
+    }
+    u.separator();
+    for (family, name) in ["列表与图片", "流程与循环", "层次与关系"]
+        .into_iter()
+        .enumerate()
+    {
+        u.menu_button(Caption::new(name).size(13.5), |u| {
+            for layout in SmartLayout::ALL {
+                use SmartLayout::*;
+                let group = match layout {
+                    List | Blocks | BlockList | Columns | Cards | TableList | BoxList
+                    | PictureStrip | PictureBlocks | PictureCaption => 0,
+                    Process | Chevron | VerticalProcess | Continuous | Increasing
+                    | AccentProcess | Cycle | Bidirectional | Inward | CycleMatrix => 1,
+                    Hierarchy | HorizontalTree | Matrix | Pyramid | Venn | Radial
+                    | BlockHierarchy | LevelHierarchy => 2,
+                };
+                if group == family && menus::item(u, layout.label(), "", true) {
+                    choice = Some(Create::Diagram(layout));
+                }
+            }
+        });
+    }
     choice
 }
 

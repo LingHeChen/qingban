@@ -110,11 +110,18 @@ fn author_menu(u: &mut Pane) {
         let field = TextField::singleline(&mut name)
             .hint_text("默认轻办")
             .char_limit(48)
-            .desired_width(168.)
+            .font(font(13.))
+            .min_size(vec2(0., u.spacing().interact_size.y))
             .show(u);
         menus::text(&field, &name);
         u.horizontal(|u| {
-            if u.button("应用").clicked() {
+            let size = [
+                (u.available_width() - u.spacing().item_spacing.x) * 0.5,
+                u.spacing().interact_size.y,
+            ];
+            if u.add_sized(size, Button::new(Caption::new("应用").color(GREEN)))
+                .clicked()
+            {
                 let name = if name.trim().is_empty() {
                     "轻办"
                 } else {
@@ -124,7 +131,7 @@ fn author_menu(u: &mut Pane) {
                     .data_mut(|m| m.insert_temp(Id::new("word-review-author"), name.to_owned()));
                 u.close();
             }
-            if u.button("取消").clicked() {
+            if u.add_sized(size, Button::new("取消")).clicked() {
                 u.close();
             }
         });
@@ -172,7 +179,7 @@ pub(super) fn toolbar(ui: &mut Pane, d: &Word, v: &mut View) {
             action = Some(Mode::Comment);
         }
     }
-    ui.menu_with_width("审阅", 202., |u| {
+    bar::menu(ui, "审阅", 228., |u| {
         for (label, mode, key) in [
             ("超链接", Mode::Link, "⌘K"),
             (
@@ -188,7 +195,9 @@ pub(super) fn toolbar(ui: &mut Pane, d: &Word, v: &mut View) {
             ("修订记录", Mode::Revision, ""),
         ] {
             if mode == Mode::Revision {
-                u.separator();
+                if plain {
+                    u.separator();
+                }
                 let label = if v.word_tracking {
                     "停止文字修订"
                 } else {

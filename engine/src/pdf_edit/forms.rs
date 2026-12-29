@@ -305,7 +305,7 @@ impl PdfRevision {
             let mut page = output.pages[source.ordinal()].clone();
             page.turns = source.turns;
             page.notes = source.notes.clone();
-            page.preserve_content |= source.preserve_content;
+            page.preserve_content |= source.preserves_content();
             page.merged = source.merged;
             validate(index, source, &mut page)?;
             pages.push(page);

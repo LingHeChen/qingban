@@ -38,6 +38,13 @@ impl Draft {
 }
 
 impl Panel {
+    pub(super) fn needs_canvas(&self) -> bool {
+        self.compose
+            || self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.source.writable)
+    }
     pub(super) fn start(&mut self) {
         self.compose = true;
         self.draft = None;
@@ -442,7 +449,7 @@ pub(super) fn show(ui: &mut Pane, d: &mut Pdf, v: &mut View, area: &mut Rect) {
             }
             if !creating
                 && !detail_active
-                && d.editable()
+                && d.edit_available()
                 && d.pages[v.index].copyable()
                 && ui
                     .add(Button::new(Caption::new("添加便签").color(GREEN).size(13.)).frame(false))
@@ -465,7 +472,10 @@ pub(super) fn show(ui: &mut Pane, d: &mut Pdf, v: &mut View, area: &mut Rect) {
     };
     u.memory_mut(|m| m.stop_text_input());
     match cmd {
-        Action::New => v.pdf.start_note(false),
+        Action::New => match check_editable(d) {
+            Ok(()) => v.pdf.start_note(false),
+            Err(e) => v.message(e.to_string()),
+        },
         Action::Close => close(v),
         Action::Back => {
             pdf.review.draft = None;

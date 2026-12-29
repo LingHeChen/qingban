@@ -335,7 +335,31 @@ pub(super) fn show(ui: &mut Pane, doc: &mut Pdf, v: &mut View) {
     if enter {
         input.request_focus()
     }
-    let toggled = choice(ui, "替换", 50., f.replace, doc.editable(), "展开或收起替换");
+    let available = doc.edit_available();
+    let toggled = choice(
+        ui,
+        "替换",
+        50.,
+        f.replace,
+        available,
+        if available {
+            "展开或收起替换"
+        } else {
+            pdf::read_only_hint(doc)
+        },
+    );
+    // Keyboard shortcuts can open the replace bar directly. A normal
+    // find or repaint must not trigger the signature check.
+    if (focus && f.replace || toggled && !f.replace)
+        && let Err(e) = pdf::check_editable(doc)
+    {
+        f.replace = false;
+        f.pdf.review = None;
+        input.request_focus();
+        v.message(e.to_string());
+        ui.ctx().request_repaint();
+        return;
+    }
     if toggled {
         v.pdf.replacement_issue = None;
         f.replace = !f.replace;
@@ -346,7 +370,7 @@ pub(super) fn show(ui: &mut Pane, doc: &mut Pdf, v: &mut View) {
         ui.ctx().request_repaint();
     }
     let mut action = None;
-    if f.replace && doc.editable() {
+    if f.replace && available {
         let field_width = replace_width;
         let field = TextField::singleline(&mut f.replacement)
             .id(Id::new("replace-input"))

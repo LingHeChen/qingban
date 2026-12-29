@@ -19,6 +19,32 @@ pub(super) enum Action {
     Paste,
     Insert,
 }
+
+// Keep the same commands and keyboard hints in the narrower context menu.
+// The toolbar flyout can fit related commands side by side without scrolling.
+fn actions(u: &mut Pane, items: &[(&str, &str, Action)], columns: usize) -> Option<Action> {
+    if u.available_width() < 280. {
+        return items
+            .iter()
+            .find_map(|&(name, key, action)| menus::item(u, name, key, true).then_some(action));
+    }
+    for row in items.chunks(columns) {
+        let selected = u.columns(row.len(), |cells| {
+            cells
+                .iter_mut()
+                .zip(row)
+                .find_map(|(cell, &(name, key, action))| {
+                    cell.spacing_mut().button_padding.x = 4.;
+                    menus::item(cell, name, key, true).then_some(action)
+                })
+        });
+        if selected.inner.is_some() {
+            return selected.inner;
+        }
+    }
+    None
+}
+
 pub(super) fn menu(
     u: &mut Pane,
     at: usize,
@@ -35,15 +61,17 @@ pub(super) fn menu(
             return Some(Merge(range));
         }
 
-        for (name, key, action) in [
-            ("剪切单元格", "⌘X", Cut),
-            ("复制单元格", "⌘C", Copy),
-            ("粘贴到选区", "⌘V", Paste),
-            ("清空内容", "Delete", Clear),
-        ] {
-            if menus::item(u, name, key, true) {
-                return Some(action);
-            }
+        if let Some(action) = actions(
+            u,
+            &[
+                ("剪切单元格", "⌘X", Cut),
+                ("复制单元格", "⌘C", Copy),
+                ("粘贴到选区", "⌘V", Paste),
+                ("清空内容", "Delete", Clear),
+            ],
+            2,
+        ) {
+            return Some(action);
         }
         u.separator();
     }
@@ -59,18 +87,19 @@ pub(super) fn menu(
     if p.merged_cell() {
         return None;
     }
-    for (label, choose) in [
-        ("选择当前行", ChooseCells::Row),
-        ("选择当前列", ChooseCells::Column),
-        ("选择整张表格", ChooseCells::Table),
-    ] {
-        if (p.regular_table() || matches!(choose, ChooseCells::Row))
-            && menus::item(u, label, "", true)
-        {
-            return Some(Select(at, choose));
-        }
+    u.separator();
+    if !p.regular_table() {
+        return menus::item(u, "选择当前行", "", true).then_some(Select(at, ChooseCells::Row));
     }
-    None
+    actions(
+        u,
+        &[
+            ("选择当前行", "", Select(at, ChooseCells::Row)),
+            ("选择当前列", "", Select(at, ChooseCells::Column)),
+            ("选择整张表格", "", Select(at, ChooseCells::Table)),
+        ],
+        3,
+    )
 }
 
 fn select(d: &Word, v: &mut View, range: CellRange, changed: bool) {
