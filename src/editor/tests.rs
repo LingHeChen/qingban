@@ -20,6 +20,7 @@ struct Harness {
     ctx: CanvasContext,
     app: App,
     size: Delta,
+    fullscreen: bool,
     copied: Option<String>,
     copied_png: Option<Vec<u8>>,
     copy_marker: Option<String>,
@@ -35,6 +36,7 @@ impl Harness {
             ctx,
             app,
             size: vec2(1160., 774.),
+            fullscreen: false,
             copied: None,
             copied_png: None,
             copy_marker: None,
@@ -64,9 +66,15 @@ impl Harness {
             events,
             ..Default::default()
         };
+        self.draw_frame(raw);
+    }
+    fn draw_frame(&mut self, mut raw: FrameInput) -> Vec<Draw> {
+        // Match the host: a fullscreen request takes effect on the next frame.
+        raw.fullscreen = self.fullscreen;
         let output = self.ctx.run(raw, |ctx| self.app.draw(ctx));
         for cmd in output.commands {
             match cmd {
+                HostCommand::Fullscreen(on) => self.fullscreen = on,
                 HostCommand::CopyPng(png) => {
                     self.copied_png = Some(png);
                     self.copied = None;
@@ -88,6 +96,7 @@ impl Harness {
                 _ => (),
             }
         }
+        output.shapes
     }
     fn shell(&self) -> (crate::shell::Shell, std::rc::Rc<crate::shell::Node>) {
         let mut shell = crate::shell::Shell::new().unwrap();

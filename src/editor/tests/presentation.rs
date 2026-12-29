@@ -27,20 +27,36 @@ fn step(effects: Vec<Effect>) -> Step {
     let duration = effects.iter().map(Effect::end).fold(0., f64::max);
     Step { effects, duration }
 }
-fn scene(mut items: Vec<Slide>) -> Harness {
+fn scene(items: Vec<Slide>) -> Harness {
+    start_show(items, false)
+}
+fn start_show(items: Vec<Slide>, windowed: bool) -> Harness {
     let mut h = Harness::new();
     h.run(Command::New(Kind::Slides));
     let t = &mut h.app.tabs[h.app.current.unwrap()];
     let Body::Slides(deck) = &mut t.body else {
         unreachable!()
     };
-    deck.slides = std::mem::take(&mut items);
+    deck.slides = items;
     deck.width = 800.;
     deck.height = 450.;
+    // Geometry tests use an 800 × 450 slide viewport. In windowed mode the
+    // Windows caption occupies additional space above that viewport.
     h.size = vec2(800., 450.);
+    if windowed && cfg!(windows) {
+        h.size.y += workspace::TAB_HEIGHT;
+    }
     h.idle();
-    h.key(Key::F5, Modifiers::SHIFT);
+    h.key(
+        Key::F5,
+        if windowed {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::NONE
+        },
+    );
     assert!(h.app.presenting());
+    assert_eq!(h.fullscreen, !windowed);
     h
 }
 
@@ -55,17 +71,12 @@ fn frame(h: &mut Harness, time: f64, key: Option<Key>) -> Vec<Draw> {
             })
         })
         .collect();
-    h.ctx
-        .run(
-            FrameInput {
-                events,
-                time: Some(time),
-                screen_rect: Some(Rect::from_min_size(Location::ZERO, h.size)),
-                ..Default::default()
-            },
-            |ctx| h.app.draw(ctx),
-        )
-        .shapes
+    h.draw_frame(FrameInput {
+        events,
+        time: Some(time),
+        screen_rect: Some(Rect::from_min_size(Location::ZERO, h.size)),
+        ..Default::default()
+    })
 }
 fn paint(h: &mut Harness, time: f64) -> Vec<Draw> {
     frame(h, time, None)
@@ -353,12 +364,20 @@ fn trigger_only_reveals_its_target_and_does_not_advance_slide() {
         10,
         vec![Step::default(), step(vec![effect(20, Change::Fade)])],
     );
-    let mut h = scene(vec![page, Slide::blank()]);
-    let before = colors(&paint(&mut h, 0.3), 0xcc5733);
-    assert_eq!(before.len(), 1);
-    h.click(60., 70.);
-    assert_eq!(h.tab().view.index, 0);
-    assert_eq!(colors(&paint(&mut h, 5.), 0xcc5733).len(), 2);
+    for windowed in [false, true] {
+        let mut h = start_show(vec![page.clone(), Slide::blank()], windowed);
+        let top = h.size.y - 450.;
+        let before = colors(&paint(&mut h, 0.3), 0xcc5733);
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].0.min, pos2(30., top + 48.));
+        if top > 0. {
+            h.click(60., top / 2.);
+            assert_eq!(h.tab().view.index, 0);
+        }
+        h.click(60., top + 70.);
+        assert_eq!(h.tab().view.index, 0);
+        assert_eq!(colors(&paint(&mut h, 5.), 0xcc5733).len(), 2);
+    }
 }
 
 // The bundled template always runs in CI. scripts/check_pptx.py enables the
