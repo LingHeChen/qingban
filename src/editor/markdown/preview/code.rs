@@ -101,7 +101,7 @@ impl Surface<'_> {
             vec2(if full { 57. } else { 30. }, 26.),
         );
         let resp = hit(ui, copy, "copy-code").on_hover_text(if mermaid {
-            "复制图表源码"
+            "复制图表代码"
         } else {
             "复制代码"
         });
@@ -131,7 +131,7 @@ impl Surface<'_> {
         if resp.clicked() {
             ui.ctx().copy_text(text.clone());
             v.message(if mermaid {
-                "已复制图表源码"
+                "已复制图表代码"
             } else {
                 "代码已复制"
             });
@@ -145,7 +145,7 @@ impl Surface<'_> {
             let response = hit(ui, button, "mermaid-mode").on_hover_text(if source {
                 "预览图表"
             } else {
-                "查看图表源码"
+                "查看图表代码"
             });
             let fg = if response.hovered() {
                 p.rect_filled(button, 5, MINT);
@@ -175,7 +175,7 @@ impl Surface<'_> {
                 &p,
                 button.center() + vec2(if full { 9. } else { 0. }, 0.),
                 Align2::CENTER_CENTER,
-                if source { "图表" } else { "源码" },
+                if source { "图表" } else { "代码" },
                 font(12.),
                 fg,
             );
@@ -191,7 +191,7 @@ impl Surface<'_> {
         let title = Rect::from_min_max(bar.min, pos2(right, bar.bottom()));
         let caption = if let Some(why) = error {
             if bar.width() < 285. {
-                "源码回退".into()
+                "图表代码".into()
             } else {
                 format!("Mermaid  ·  {why}")
             }
@@ -233,34 +233,49 @@ impl Surface<'_> {
             ui.interact(title, ui.id().with("mermaid-error"), Interaction::hover())
                 .on_hover_text(*why);
         }
-        let mut edit = false;
+        let mut edit = None;
         if let Some(figure) = figure {
-            let response = ui.interact(body_rect, ui.id().with("figure"), Interaction::click());
             figure.show(ui, body_rect, &v.find);
+            if let Some(live) = self.live.as_mut() {
+                live.object(idx, b, body_rect);
+                return total;
+            }
+            let response = ui.interact(body_rect, ui.id().with("figure"), Interaction::click());
+            if response.double_clicked() {
+                edit = Some(b.content.source_byte(0).unwrap_or(b.start));
+            }
             menus::show(&response, |u| {
-                if menus::item(u, "复制图表源码", "", true) {
+                if menus::item(u, "复制图表代码", "", true) {
                     u.ctx().copy_text(text.clone());
                 }
                 if menus::item(u, "编辑此处", "", true) {
-                    edit = true;
+                    edit = Some(b.content.source_byte(0).unwrap_or(b.start));
                 }
             });
         } else if let Some(g) = body {
             if hit_search {
                 p.rect_filled(body_rect, 3, MATCH);
             }
-            paint_text(ui, body_rect.min, g, &b.content, 0, "复制代码", &mut edit);
+            if let Some(live) = self.live.as_mut() {
+                live.rich(idx, b, &b.content, &g, body_rect.min, body_rect);
+                p.paragraph(body_rect.min, g);
+            } else {
+                paint_text(ui, body_rect.min, g, &b.content, 0, "复制代码", &mut edit);
+            }
         }
-        if edit {
-            self.edit = Some(idx);
-        }
+        self.edit = edit.or(self.edit);
         total
     }
 }
 
 // Color common tokens directly in the selectable text. Do not construct an
 // HTML representation or change the character offsets needed by copy/search.
-pub(super) fn highlight(job: &mut text::AttributedText, s: &str, lang: &str, size: f32) {
+pub(in crate::editor::markdown) fn highlight(
+    job: &mut text::AttributedText,
+    s: &str,
+    lang: &str,
+    size: f32,
+) {
     let plain = pair(0x2b4555, 0xd9e6ee);
     let mut add = |span: &str, color| {
         job.append(

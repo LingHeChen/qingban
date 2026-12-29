@@ -287,6 +287,10 @@ impl CanvasContext {
     pub fn set_cursor_icon(&self, c: Cursor) {
         self.0.out.borrow_mut().cursor = c
     }
+    pub fn set_caption_drag(&self, rect: Rect) {
+        // A narrow comparison has a separate title above its action row.
+        self.0.out.borrow_mut().caption_drag.get_or_insert(rect);
+    }
     /// Anchor direct typing (before a text field has opened). A search field,
     /// formula bar or inline editor with a live caret always takes priority.
     pub fn set_ime_fallback(&self, rect: Rect) {

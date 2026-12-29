@@ -88,9 +88,8 @@ fn reading(ui: &Pane, r: Rect, prefs: &mut Preferences) -> bool {
         row(3.),
         "Markdown 打开方式",
         &[
-            (MarkdownView::Preview, "预览"),
-            (MarkdownView::Split, "分栏"),
-            (MarkdownView::Source, "源码"),
+            (MarkdownView::Live, "即时编辑"),
+            (MarkdownView::Preview, "查看"),
         ],
         &mut prefs.markdown,
     );

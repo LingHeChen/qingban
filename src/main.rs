@@ -9,7 +9,7 @@ mod shell;
 mod surface;
 mod update;
 use app::View;
-use gpui::{App, AppContext as _, Application, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, Application, WindowOptions, px, size};
 
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
@@ -58,16 +58,25 @@ fn main() {
                 ))
             })
             .unwrap_or((1180, 790));
-        let bounds = Bounds::centered(None, size(px(width as f32), px(height as f32)), cx);
+        let (bounds, minimum) = app::placement::centered(
+            cx,
+            None,
+            size(px(width as f32), px(height as f32)),
+            size(px(830.), px(555.)),
+            app::placement::Frame::Workspace,
+        );
         let opts = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            #[cfg(target_os = "macos")]
+            window_bounds: Some(bounds),
+            #[cfg(any(target_os = "macos", windows))]
             titlebar: Some(gpui::TitlebarOptions {
                 appears_transparent: true,
+                #[cfg(target_os = "macos")]
                 traffic_light_position: Some(gpui::point(px(13.), px(14.))),
+                #[cfg(windows)]
+                title: Some("轻办".into()),
                 ..Default::default()
             }),
-            window_min_size: Some(size(px(830.), px(555.))),
+            window_min_size: Some(minimum),
             ..Default::default()
         };
         if let Err(e) = cx.open_window(opts, |w, cx| cx.new(|cx| View::new(w, cx, rx))) {

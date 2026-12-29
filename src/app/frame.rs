@@ -61,6 +61,7 @@ impl View {
             );
         }
         self.input.ime = out.ime;
+        self.caption_drag = out.caption_drag;
         self.input.cursor = match out.cursor {
             Cursor::Text => Some(CursorStyle::IBeam),
             Cursor::PointingHand => Some(CursorStyle::PointingHand),

@@ -3,9 +3,7 @@
 use super::*;
 use crate::controls::{CanvasContext, Delta, Event, Key, Modifiers, Rect, pos2, vec2};
 use editor::PreviewTarget;
-use gpui::{
-    Bounds, FontWeight, WeakEntity, WindowBounds, WindowHandle, WindowOptions, div, px, rgb, size,
-};
+use gpui::{FontWeight, WeakEntity, WindowHandle, WindowOptions, div, px, rgb, size};
 use std::cell::Cell;
 
 type ChangeKey = (usize, usize, u64);
@@ -70,11 +68,17 @@ impl View {
                 .filter(|d| Some(d.id()) != audience)
                 .or_else(|| cx.displays().into_iter().find(|d| Some(d.id()) != audience));
             let id = other.as_ref().map(|d| d.id()).or(audience);
-            let bounds = Bounds::centered(id, size(px(884.), px(678.)), cx);
+            let (bounds, minimum) = placement::centered(
+                cx,
+                id,
+                size(px(884.), px(678.)),
+                size(px(660.), px(492.)),
+                placement::Frame::Native,
+            );
             let options = WindowOptions {
                 display_id: id,
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(660.), px(492.))),
+                window_bounds: Some(bounds),
+                window_min_size: Some(minimum),
                 ..Default::default()
             };
             let handle = cx.open_window(options, |w, cx| cx.new(|cx| Speaker::new(weak, w, cx)));
@@ -177,6 +181,8 @@ enum Action {
 }
 impl Speaker {
     fn new(owner: WeakEntity<View>, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(windows)]
+        placement::watch(w);
         let focus = cx.focus_handle();
         focus.focus(w);
         w.set_window_title("演讲者视图  —  轻办");

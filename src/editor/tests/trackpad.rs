@@ -499,7 +499,8 @@ fn trackpad_markdown_code_keeps_the_reading_line_across_zoom() {
         .map(|i| format!("row_{i:03}\n"))
         .collect::<String>();
     h.text(&format!("开头\n\n~~~text\n{code}~~~\n\n完成"));
-    h.click_label("预览");
+    h.click_label("查看");
+    assert_eq!(h.tab().view.md.mode, markdown::Mode::Preview);
     h.key(Key::Home, Modifiers::NONE);
     let cursor = pos2(479., 343.);
     h.frame(vec![

@@ -6,6 +6,10 @@ pub struct Icons;
 impl AssetSource for Icons {
     fn load(&self, name: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         let path = match name {
+            "caption-min" => "M4.5 12.5H19.5",
+            "caption-max" => "M4.5 4.5H19.5V19.5H4.5Z",
+            "caption-restore" => "M4 8H16V20H4Z M8 8V4H20V16H16",
+            "caption-close" => "M5 5L19 19 M19 5L5 19",
             "home" => "M3 10 12 3 21 10V20H15V13H9V20H3Z",
             "settings" => {
                 "M9.6 2H14.4L15.1 4.6 17 5.7 19.6 5 22 9.1 20.1 11V13L22 14.9 19.6 19 17 18.3 15.1 19.4 14.4 22H9.6L8.9 19.4 7 18.3 4.4 19 2 14.9 3.9 13V11L2 9.1 4.4 5 7 5.7 8.9 4.6Z M15.5 12A3.5 3.5 0 1 1 8.5 12A3.5 3.5 0 1 1 15.5 12Z"

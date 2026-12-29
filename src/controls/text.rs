@@ -223,7 +223,9 @@ impl Row {
 struct TextRegion {
     lines: Range<usize>,
     rect: Rect,
+    cell_column: Option<usize>,
 }
+#[derive(Default)]
 pub struct ParagraphLayout {
     text: String,
     pub rows: Vec<Row>,
@@ -232,6 +234,59 @@ pub struct ParagraphLayout {
     size: Delta,
 }
 impl ParagraphLayout {
+    /// Append only the caret stops from a visible paragraph. The document
+    /// keeps its own text and paints the actual shaped glyphs separately.
+    pub(crate) fn map_paragraph(
+        &mut self,
+        bounds: Rect,
+        at: Location,
+        paragraph: &Self,
+        mut source: impl FnMut(usize) -> usize,
+    ) {
+        let first = self.rows.len();
+        for row in &paragraph.rows {
+            self.rows.push(Row {
+                y: row.y + at.y,
+                width: row.width,
+                height: row.height,
+                stops: row
+                    .stops
+                    .iter()
+                    .map(|&(i, x)| (source(i), at.x + x))
+                    .collect(),
+                parts: Vec::new(),
+                objects: Vec::new(),
+                word_spaces: 0.,
+            });
+        }
+        self.regions.push(TextRegion {
+            lines: first..self.rows.len(),
+            rect: bounds,
+            cell_column: None,
+        });
+    }
+
+    pub(crate) fn mark_cell_column(&mut self, column: usize) {
+        if let Some(region) = self.regions.last_mut() {
+            region.cell_column = Some(column);
+        }
+    }
+
+    pub(crate) fn map_object(&mut self, bounds: Rect, source: Range<usize>) {
+        let first = self.rows.len();
+        let mut row = Row::new(bounds.top(), source.start, bounds.height());
+        row.stops[0].1 = bounds.left();
+        if !source.is_empty() {
+            row.stops.push((source.end, bounds.right()));
+        }
+        self.rows.push(row);
+        self.regions.push(TextRegion {
+            lines: first..first + 1,
+            rect: bounds,
+            cell_column: None,
+        });
+    }
+
     pub(crate) fn keep_terminal_break_on_page(&mut self) {
         if self.rows.len() > 1
             && self
@@ -260,6 +315,7 @@ impl ParagraphLayout {
                 self.regions.push(TextRegion {
                     lines: index..index,
                     rect: Rect::from_min_size(Location::ZERO + *offset, vec2(width, 0.)),
+                    cell_column: None,
                 });
             }
             row.y += shift.y;
@@ -319,6 +375,30 @@ impl ParagraphLayout {
     pub(super) fn column_x(&self, row: usize) -> f32 {
         let i = self.regions.partition_point(|r| r.lines.end <= row);
         self.regions.get(i).map_or(0., |r| r.rect.left())
+    }
+    /// Wrapped lines within a cell are consecutive. On leaving the cell,
+    /// Up/Down should reach the same column in the adjacent table row.
+    pub(super) fn vertical_neighbor(&self, row: usize, down: bool) -> Option<usize> {
+        let mut next = if down { row + 1 } else { row.checked_sub(1)? };
+        let i = self.regions.partition_point(|r| r.lines.end <= row);
+        if let Some(region) = self.regions.get(i)
+            && let Some(column) = region.cell_column
+            && !region.lines.contains(&next)
+        {
+            let matches = |r: &&TextRegion| r.cell_column.is_none_or(|c| c == column);
+            next = if down {
+                self.regions[i + 1..].iter().find(matches)?.lines.start
+            } else {
+                self.regions[..i]
+                    .iter()
+                    .rev()
+                    .find(matches)?
+                    .lines
+                    .end
+                    .checked_sub(1)?
+            };
+        }
+        (next < self.rows.len()).then_some(next)
     }
     pub fn size(&self) -> Delta {
         self.size

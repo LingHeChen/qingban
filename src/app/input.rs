@@ -262,6 +262,10 @@ impl View {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(windows)]
+        if super::precision::non_client_button() {
+            return;
+        }
         self.focus.focus(w);
         if self.shell.has_popup() {
             return;
@@ -273,6 +277,10 @@ impl View {
         }
     }
     pub(super) fn mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if super::precision::non_client_button() {
+            return;
+        }
         if self.editor.editing() && !self.shell.has_popup() {
             self.input
                 .mouse_button(e.modifiers, e.position, e.button, false, e.click_count);

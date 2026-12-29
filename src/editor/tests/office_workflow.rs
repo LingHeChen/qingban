@@ -347,6 +347,7 @@ fn replace_across_grouped_textboxes_reopens_and_undoes_as_one_action() {
 fn markdown_repeated_matches_preserve_utf8_boundaries_and_case() {
     let mut h = Harness::new();
     h.run(Command::New(Kind::Markdown));
+    assert_eq!(h.tab().view.md.mode, markdown::Mode::Live);
     h.text("甲Cat乙cat丙 🌅 CAT");
     h.key(Key::F, Modifiers::COMMAND);
     h.text("cat");
@@ -363,6 +364,11 @@ fn markdown_repeated_matches_preserve_utf8_boundaries_and_case() {
     h.key(Key::Escape, Modifiers::NONE);
     h.key(Key::Z, Modifiers::COMMAND);
     assert!(h.md().text.contains("甲Cat乙猫猫丙 🌅 CAT"));
+    h.click_label("查看");
+    assert!(
+        h.painted("甲Cat乙猫猫丙 🌅 CAT", Rect::EVERYTHING)
+            .is_some()
+    );
 }
 
 #[test]

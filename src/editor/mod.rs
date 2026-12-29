@@ -188,6 +188,7 @@ impl View {
 struct Snapshot {
     body: Body,
     revision: u64,
+    md_caret: Option<TextRange>,
 }
 struct Tab {
     id: usize,
@@ -223,6 +224,7 @@ impl Tab {
             states: vec![Snapshot {
                 body: body.clone(),
                 revision: 0,
+                md_caret: None,
             }],
             at: 0,
             saved: Some(0),
@@ -287,6 +289,9 @@ impl Tab {
         self.finish_pdf_input()
     }
     fn record(&mut self) {
+        self.record_input(None);
+    }
+    fn record_input(&mut self, md: Option<(TextRange, TextRange)>) {
         if !self.view.changed {
             return;
         }
@@ -304,13 +309,18 @@ impl Tab {
             .zip(self.last)
             .is_some_and(|(g, (prev, t))| g == prev && t.elapsed() < Duration::from_millis(900))
             && self.at > 0
+            && md.is_none_or(|(before, _)| self.states[self.at].md_caret == Some(before))
             && self.saved != Some(self.states[self.at].revision);
         self.last = self.view.group.take().map(|g| (g, Instant::now()));
         self.serial += 1;
+        if !merge && let Some((before, _)) = md {
+            self.states[self.at].md_caret = Some(before);
+        }
         self.states.truncate(self.at + usize::from(!merge));
         self.states.push(Snapshot {
             body: self.body.clone(),
             revision: self.serial,
+            md_caret: md.map(|(_, after)| after),
         });
         let limit = match &self.body {
             Body::Markdown(d) => (32 * 1024 * 1024 / d.text.len().max(1)).clamp(2, 60),
@@ -391,6 +401,9 @@ impl Tab {
         v.revision += 1;
         v.sheet_generation += 1;
         v.md.invalidate();
+        if let Some(caret) = self.states[next].md_caret {
+            v.md.restore(caret);
+        }
         v.jump = true;
         v.find.stale = true;
         v.grid.invalidate_formulas();
@@ -804,7 +817,7 @@ impl App {
                     if k == Kind::Word {
                         t.view.focus = Some(0)
                     } else if k == Kind::Markdown {
-                        t.view.md.new_file();
+                        t.view.md.start_editing();
                     } else if k == Kind::Pdf {
                         t.view.pdf.start_editing()
                     }
@@ -1117,7 +1130,14 @@ impl App {
             self.poll_workbooks(ctx);
         }
         if ctx.input(|i| i.close_requested) && !self.closing {
-            if self.io.saving() || editing || self.updates.installing() {
+            if self.presenting()
+                && let Some(i) = self.current
+            {
+                ctx.send(HostCommand::CancelClose);
+                self.tabs[i].view.end_presentation(ctx);
+                ctx.request_repaint();
+                return;
+            } else if self.io.saving() || editing || self.updates.installing() {
                 ctx.send(HostCommand::CancelClose);
             } else if self.tabs.iter().any(Tab::dirty) {
                 ctx.send(HostCommand::CancelClose);
@@ -1164,7 +1184,23 @@ impl App {
         {
             let ui = &mut Pane::root(ctx);
             let mut area = ui.max_rect();
-            if !self.tabs.is_empty() && !self.presenting() {
+            let windowed_show = cfg!(windows) && self.presenting() && !ctx.input(|i| i.fullscreen);
+            if windowed_show {
+                let bar = Rect::from_min_size(area.min, vec2(area.width(), workspace::TAB_HEIGHT));
+                ui.painter().rect_filled(bar, 0, PALE);
+                let mut title = bar;
+                title.max.x -= workspace::CAPTION_WIDTH as f32;
+                label(
+                    &ui.painter().with_clip_rect(title),
+                    title.left_center() + vec2(14., 0.),
+                    Align2::LEFT_CENTER,
+                    format!("放映中　{}", self.title()),
+                    font(13.),
+                    TEXT,
+                );
+                drag_region(ui, title);
+            }
+            if !self.tabs.is_empty() && (!self.presenting() || windowed_show) {
                 area.min.y += workspace::TAB_HEIGHT;
             }
             if (self.prompt.is_some() && !self.has_dialog()) || self.io.saving() || editing {
@@ -1187,6 +1223,7 @@ impl App {
                         .any(|e| matches!(e, Event::Paste(_) | Event::Cut))
                 });
                 let resume = self.comparison.as_ref().is_some_and(|s| s.contains(t.id));
+                let before = t.view.md.selection(ctx);
                 let action = edit::show(&mut content, t, resume);
                 if let Some(input) = modal_input {
                     ctx.input_mut(|i| *i = input);
@@ -1197,7 +1234,9 @@ impl App {
                 if !matches!(action, Command::None) {
                     cmd = action
                 }
-                t.record();
+                if t.view.changed {
+                    t.record_input(before.zip(t.view.md.selection(ctx)));
+                }
                 if let Some(msg) = t.view.notice.take() {
                     self.say(msg, false)
                 }
@@ -1280,6 +1319,10 @@ fn window_inset(ui: &Pane) -> f32 {
 }
 fn drag_region(ui: &mut Pane, r: Rect) {
     if !r.is_positive() {
+        return;
+    }
+    if cfg!(windows) {
+        ui.ctx().set_caption_drag(r);
         return;
     }
     let response = ui.interact(

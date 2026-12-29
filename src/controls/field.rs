@@ -187,13 +187,12 @@ impl FieldState {
                     let x = *self
                         .preferred_x
                         .get_or_insert_with(|| row.x_for(caret.index) - block.column_x(line));
-                    if down && line + 1 >= block.rows.len() {
-                        s.chars().count()
-                    } else if !down && line == 0 {
-                        0
-                    } else {
-                        let next = if down { line + 1 } else { line - 1 };
+                    if let Some(next) = block.vertical_neighbor(line, down) {
                         block.rows[next].at_x(x + block.column_x(next))
+                    } else if down {
+                        s.chars().count()
+                    } else {
+                        0
                     }
                 }
             }
@@ -220,6 +219,7 @@ impl FieldState {
     }
 }
 type LayoutText<'a> = dyn FnMut(&Pane, &str, f32) -> Arc<ParagraphLayout> + 'a;
+type EditKey = fn(&mut String, usize, usize, Key, bool) -> Option<(usize, usize, bool)>;
 pub struct TextField<'a> {
     text: &'a mut String,
     id: Option<Id>,
@@ -238,6 +238,7 @@ pub struct TextField<'a> {
     limit: usize,
     selection_highlight: Option<Range<usize>>,
     custom: Option<&'a mut LayoutText<'a>>,
+    edit_key: Option<EditKey>,
 }
 pub struct FieldResult {
     pub response: Hit,
@@ -265,6 +266,7 @@ impl<'a> TextField<'a> {
             limit: usize::MAX,
             selection_highlight: None,
             custom: None,
+            edit_key: None,
         }
     }
     pub fn multiline(text: &'a mut String) -> Self {
@@ -377,6 +379,12 @@ impl<'a> TextField<'a> {
         self.custom = Some(v);
         self
     }
+    /// Run document-specific editing commands in event order, only after
+    /// composition ends. A handled key returns the new anchor and caret.
+    pub(crate) fn edit_key(mut self, f: EditKey) -> Self {
+        self.edit_key = Some(f);
+        self
+    }
     fn measure(&mut self, u: &Pane, width: f32, preview: Option<&str>) -> Arc<ParagraphLayout> {
         let text = preview.unwrap_or(self.text);
         if let Some(custom) = self.custom.as_mut() {
@@ -426,42 +434,175 @@ impl<'a> TextField<'a> {
                         key,
                         pressed: true,
                         modifiers: m,
-                    } if i.preedit.is_none() => match key {
-                        Key::A if m.command => {
-                            state.selection = TextRange::two(
-                                TextOffset::new(0),
-                                TextOffset::new(self.text.chars().count()),
-                            );
+                    } if i.preedit.is_none() => {
+                        if !m.command
+                            && !m.ctrl
+                            && !m.alt
+                            && matches!(key, Key::Enter | Key::Tab | Key::Backspace)
+                            && let Some(edit) = self.edit_key
+                            && let Some((anchor, caret, modified)) = edit(
+                                self.text,
+                                state.selection.secondary.index,
+                                state.selection.primary.index,
+                                *key,
+                                m.shift,
+                            )
+                        {
+                            state.selection =
+                                TextRange::two(TextOffset::new(anchor), TextOffset::new(caret));
+                            state.preferred_x = None;
+                            changed |= modified;
+                            continue;
                         }
-                        Key::Enter if self.multi => {
-                            changed |= state.replace(self.text, "\n", self.limit)
-                        }
-                        Key::Tab | Key::Escape | Key::Enter => {
-                            hit.surrender_focus();
-                            break;
-                        }
-                        Key::Delete | Key::Backspace => {
-                            if state.selection.as_sorted_char_range().is_empty() {
-                                let at = state.selection.primary.index;
-                                let right = *key == Key::Delete;
-                                let end = if m.command && cfg!(target_os = "macos") {
-                                    let row = &layout.rows[layout.row_for(state.selection.primary)];
-                                    if right { row.end() } else { row.start() }
-                                } else {
-                                    neighbor(self.text, at, right, m.alt || m.ctrl)
-                                };
-                                state.move_to(end, true)
+                        match key {
+                            Key::A if m.command => {
+                                state.selection = TextRange::two(
+                                    TextOffset::new(0),
+                                    TextOffset::new(self.text.chars().count()),
+                                );
                             }
-                            changed |= state.replace(self.text, "", self.limit);
+                            Key::Enter if self.multi => {
+                                changed |= state.replace(self.text, "\n", self.limit)
+                            }
+                            Key::Tab | Key::Escape | Key::Enter => {
+                                hit.surrender_focus();
+                                break;
+                            }
+                            Key::Delete | Key::Backspace => {
+                                if state.selection.as_sorted_char_range().is_empty() {
+                                    let at = state.selection.primary.index;
+                                    let right = *key == Key::Delete;
+                                    let end = if m.command && cfg!(target_os = "macos") {
+                                        let row =
+                                            &layout.rows[layout.row_for(state.selection.primary)];
+                                        if right { row.end() } else { row.start() }
+                                    } else {
+                                        neighbor(self.text, at, right, m.alt || m.ctrl)
+                                    };
+                                    state.move_to(end, true)
+                                }
+                                changed |= state.replace(self.text, "", self.limit);
+                            }
+                            _ => state.navigate(self.text, layout, *key, *m),
                         }
-                        _ => state.navigate(self.text, layout, *key, *m),
-                    },
+                    }
                     _ => {}
                 }
             }
         });
         changed
     }
+    fn apply_input(
+        &mut self,
+        u: &Pane,
+        hit: &mut Hit,
+        state: &mut FieldState,
+        block: &ParagraphLayout,
+        origin: Location,
+    ) -> bool {
+        let enabled = self.interactive && u.enabled;
+        let before = state.selection;
+        let (p, now, shift, composing) = u.input(|i| {
+            (
+                i.pointer,
+                i.time.unwrap_or(0.),
+                i.modifiers.shift,
+                i.preedit.is_some(),
+            )
+        });
+        if !p.primary_down() && !p.any_released() || composing {
+            state.unit_drag = None;
+        }
+        if enabled {
+            hit.on_hover_cursor(Cursor::Text);
+            if let Some(pos) = hit.interact_pointer_pos() {
+                if p.down == Some(PointerButton::Primary) {
+                    hit.request_focus();
+                    state.unit_drag = None;
+                    if !composing {
+                        let delta = p.origin - origin;
+                        let at = block.cursor_from_pos(delta);
+                        let clicks = p.primary_click_count();
+                        if !shift && matches!(clicks, 2 | 3) {
+                            let paragraph = clicks == 3;
+                            let index = Self::unit_index(block, delta, at);
+                            let first = word_at(self.text, index, paragraph);
+                            state.unit_drag = Some(UnitDrag { first, paragraph });
+                            state.selection = first;
+                        } else {
+                            state.move_to(at.index, shift);
+                        }
+                        state.preferred_x = None;
+                    }
+                } else if hit.secondary_clicked() {
+                    hit.request_focus()
+                }
+                if !composing && (hit.dragged() || hit.drag_stopped()) {
+                    let delta = pos - origin;
+                    let at = block.cursor_from_pos(delta);
+                    if let Some(drag) = state.unit_drag {
+                        state.selection = drag.extend(
+                            self.text,
+                            Self::unit_index(block, delta, at),
+                            Ordering::Equal,
+                        );
+                    } else {
+                        state.move_to(at.index, true);
+                    }
+                }
+            }
+            if hit.has_focus() && self.events(u, hit, state, block) {
+                state.unit_drag = None;
+                hit.changed = true;
+                u.ctx().request_repaint();
+            }
+        }
+        let moved = before != state.selection || hit.changed || hit.gained_focus();
+        if moved {
+            state.blink_start = now
+        }
+        moved
+    }
+
+    /// A single document-wide field with a custom, virtualized paint pass.
+    /// Pointer and key events refer to the geometry the user actually saw.
+    pub(crate) fn edit_surface(
+        mut self,
+        u: &Pane,
+        previous: Option<(Location, Arc<ParagraphLayout>)>,
+    ) -> SurfaceEdit {
+        let id = self.id.expect("document surface needs a stable id");
+        let mut state = u
+            .ctx()
+            .data(|s| s.get_temp::<FieldState>(id))
+            .unwrap_or_default();
+        state.clamp(self.text.chars().count());
+        let (origin, block) = previous
+            .filter(|(_, g)| !g.rows.is_empty())
+            .unwrap_or_else(|| {
+                (
+                    u.max_rect().min,
+                    u.painter()
+                        .layout_no_wrap(String::new(), self.face, self.color),
+                )
+            });
+        let mut hit = u.interact(u.max_rect(), id, Interaction::click_and_drag());
+        let moved = self.apply_input(u, &mut hit, &mut state, &block, origin);
+        let active = hit.has_focus() && u.enabled;
+        if active || hit.lost_focus() || hit.changed {
+            u.ctx().data_mut(|s| s.insert_temp(id, state))
+        }
+        SurfaceEdit {
+            field: FieldResult {
+                response: hit,
+                paragraph: block,
+                paragraph_pos: origin,
+                cursor_range: active.then_some(state.selection),
+            },
+            moved,
+        }
+    }
+
     pub fn show(mut self, u: &mut Pane) -> FieldResult {
         let id = self
             .id
@@ -473,7 +614,6 @@ impl<'a> TextField<'a> {
             .unwrap_or_default();
         let len = self.text.chars().count();
         state.clamp(len);
-        let before = state.selection;
         let available = (u.available_width() - self.padding.x * 2.).max(1.);
         let mut width = self.width.unwrap_or(available);
         if !width.is_finite() {
@@ -503,68 +643,12 @@ impl<'a> TextField<'a> {
                     self.align.1.offset(extra.y),
                 )
         };
-        let (p, now, shift, composing) = u.input(|i| {
-            (
-                i.pointer,
-                i.time.unwrap_or(0.),
-                i.modifiers.shift,
-                i.preedit.is_some(),
-            )
-        });
-        if !p.primary_down() && !p.any_released() || composing {
-            state.unit_drag = None;
-        }
-        if enabled {
-            hit = hit.on_hover_cursor(Cursor::Text);
-            if let Some(pos) = hit.interact_pointer_pos() {
-                let origin = position(&block, state.scroll);
-                if p.down == Some(PointerButton::Primary) {
-                    hit.request_focus();
-                    state.unit_drag = None;
-                    if !composing {
-                        let delta = p.origin - origin;
-                        let at = block.cursor_from_pos(delta);
-                        let clicks = p.primary_click_count();
-                        if !shift && matches!(clicks, 2 | 3) {
-                            let paragraph = clicks == 3;
-                            let index = Self::unit_index(&block, delta, at);
-                            let first = word_at(self.text, index, paragraph);
-                            state.unit_drag = Some(UnitDrag { first, paragraph });
-                            state.selection = first;
-                        } else {
-                            state.move_to(at.index, shift);
-                        }
-                        state.preferred_x = None;
-                    }
-                } else if hit.secondary_clicked() {
-                    hit.request_focus()
-                }
-                if !composing && (hit.dragged() || hit.drag_stopped()) {
-                    let delta = pos - origin;
-                    let at = block.cursor_from_pos(delta);
-                    if let Some(drag) = state.unit_drag {
-                        state.selection = drag.extend(
-                            self.text,
-                            Self::unit_index(&block, delta, at),
-                            Ordering::Equal,
-                        );
-                    } else {
-                        state.move_to(at.index, true);
-                    }
-                }
-            }
-            if hit.has_focus() && self.events(u, &hit, &mut state, &block) {
-                state.unit_drag = None;
-                hit.changed = true;
-                block = self.measure(u, width, None);
-                u.ctx().request_repaint();
-            }
+        let origin = position(&block, state.scroll);
+        let moved = self.apply_input(u, &mut hit, &mut state, &block, origin);
+        if hit.changed {
+            block = self.measure(u, width, None);
         }
         let active = hit.has_focus() && enabled;
-        let moved = before != state.selection || hit.changed || hit.gained_focus();
-        if moved {
-            state.blink_start = now
-        }
         if self.frame {
             let border = if active {
                 Ink::pair(0x168879, 0x65d3b7)
@@ -628,36 +712,14 @@ impl<'a> TextField<'a> {
             brush.paragraph(origin, display)
         }
         if active {
-            let caret = cursor.translate(origin.to_vec2());
-            if moved {
-                // Selecting a paragraph that spans several screens should
-                // not jump to its end while the pointer is still inside it.
-                if state.unit_drag.is_none() {
-                    u.scroll_to_rect(caret.expand(4.), None)
-                } else if hit.dragged()
-                    && let Some(pos) = hit.interact_pointer_pos()
-                {
-                    u.scroll_to_rect(Rect::from_min_size(pos, Delta::ZERO).expand(4.), None)
-                }
-            }
-            u.ctx().0.out.borrow_mut().ime = Some(caret);
-            if selected.is_empty()
-                && self.selection_highlight.is_none()
-                && preedit.is_none()
-                && u.input(|i| i.focused)
-            {
-                let phase = (now - state.blink_start).rem_euclid(1.1);
-                if phase < 0.6 {
-                    brush.rect_filled(
-                        caret.expand2(vec2(0.22, -1.)),
-                        0,
-                        Ink::pair(0x087a68, 0x66d9bc),
-                    )
-                }
-                u.ctx().request_repaint_after(Duration::from_secs_f64(
-                    (if phase < 0.6 { 0.6 } else { 1.1 }) - phase + 0.005,
-                ))
-            }
+            state.draw_caret(
+                u,
+                &hit,
+                &brush,
+                cursor.translate(origin.to_vec2()),
+                moved,
+                selected.is_empty() && self.selection_highlight.is_none() && preedit.is_none(),
+            );
         }
         if active || hit.lost_focus() || hit.changed {
             u.ctx().data_mut(|s| s.insert_temp(id, state))
@@ -670,6 +732,85 @@ impl<'a> TextField<'a> {
         }
     }
 }
+impl FieldState {
+    fn draw_caret(
+        &self,
+        u: &Pane,
+        hit: &Hit,
+        brush: &Brush,
+        caret: Rect,
+        moved: bool,
+        visible: bool,
+    ) {
+        if moved {
+            // Selecting a paragraph that spans several screens should
+            // not jump to its end while the pointer is still inside it.
+            if self.unit_drag.is_none() {
+                u.scroll_to_rect(caret.expand(4.), None)
+            } else if hit.dragged()
+                && let Some(pos) = hit.interact_pointer_pos()
+            {
+                u.scroll_to_rect(Rect::from_min_size(pos, Delta::ZERO).expand(4.), None)
+            }
+        }
+        u.ctx().0.out.borrow_mut().ime = Some(caret);
+        if visible && u.input(|i| i.focused) {
+            let phase = (u.input(|i| i.time.unwrap_or(0.)) - self.blink_start).rem_euclid(1.1);
+            if phase < 0.6 {
+                brush.rect_filled(
+                    caret.expand2(vec2(0.22, -1.)),
+                    0,
+                    Ink::pair(0x087a68, 0x66d9bc),
+                )
+            }
+            u.ctx().request_repaint_after(Duration::from_secs_f64(
+                (if phase < 0.6 { 0.6 } else { 1.1 }) - phase + 0.005,
+            ))
+        }
+    }
+}
+
+pub(crate) struct SurfaceEdit {
+    pub field: FieldResult,
+    pub moved: bool,
+}
+impl SurfaceEdit {
+    pub fn paint(
+        &self,
+        u: &Pane,
+        origin: Location,
+        map: &ParagraphLayout,
+        preedit: Option<&Preedit>,
+        reveal: bool,
+    ) {
+        let hit = &self.field.response;
+        if !u.is_enabled() || !hit.has_focus() || map.rows.is_empty() {
+            return;
+        }
+        let state = u
+            .ctx()
+            .data(|s| s.get_temp::<FieldState>(hit.id))
+            .unwrap_or_default();
+        let selected = state.selection.as_sorted_char_range();
+        let brush = u.painter();
+        let cursor = if let Some(mark) = preedit {
+            mark.paint(brush, origin, map, selected.start);
+            mark.cursor(map, selected.start)
+        } else {
+            widgets::selection(brush, origin, map, selected.clone());
+            map.pos_from_cursor(state.selection.primary)
+        };
+        state.draw_caret(
+            u,
+            hit,
+            brush,
+            cursor.translate(origin.to_vec2()),
+            reveal,
+            selected.is_empty() && preedit.is_none(),
+        );
+    }
+}
+
 impl Widget for TextField<'_> {
     fn show_in(mut self, u: &mut Pane, size: Option<Delta>) -> Hit {
         if let Some(s) = size {

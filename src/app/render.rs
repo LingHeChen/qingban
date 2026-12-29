@@ -2,7 +2,7 @@ use super::*;
 use crate::shell::Node;
 use gpui::{
     AnyElement, App, CursorStyle, ElementInputHandler, ExternalPaths, FontWeight, MouseButton,
-    Render, Rgba, SharedString, canvas, div, px, rgb, rgba, svg,
+    Render, Rgba, SharedString, WindowControlArea, canvas, div, px, rgb, rgba, svg,
 };
 
 // Resolve only Luau workspace tokens here. Colours in user files, swatches
@@ -67,6 +67,59 @@ fn parse(s: &str) -> Rgba {
 }
 fn foreground(s: &str) -> Rgba {
     shell_color(s, true)
+}
+
+// These must be freshly painted, above the workspace and its modal scrims.
+// GPUI's Windows backend uses the hitboxes to dispatch native non-client
+// messages (including WM_CLOSE, which goes through on_window_should_close).
+fn caption_buttons(maximized: bool, width: u32) -> impl IntoElement {
+    use WindowControlArea::{Close, Max, Min};
+    let controls = [
+        (Min, "caption-min", "最小化"),
+        if maximized {
+            (Max, "caption-restore", "还原")
+        } else {
+            (Max, "caption-max", "最大化")
+        },
+        (Close, "caption-close", "关闭"),
+    ];
+    div()
+        .absolute()
+        .right_0()
+        .top_0()
+        .flex()
+        .flex_row()
+        .h(px(editor::workspace::TAB_HEIGHT))
+        .w(px(width as f32))
+        .children(controls.map(|(area, icon, tip)| {
+            let hover = if area == Close {
+                rgb(0xc42b1c)
+            } else {
+                parse("#e2ebe9")
+            };
+            div()
+                .id(icon)
+                .group(icon)
+                .flex_1()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .cursor(CursorStyle::Arrow)
+                .window_control_area(area)
+                .hover(move |s| s.bg(hover))
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+                .child(
+                    svg()
+                        .size(px(16.))
+                        .path(icon)
+                        .text_color(foreground("#394c50"))
+                        .when(area == Close, |s| {
+                            s.group_hover(icon, |s| s.text_color(rgb(0xffffff)))
+                        }),
+                )
+        }))
 }
 
 struct Tip(SharedString);
@@ -173,7 +226,20 @@ impl View {
                     };
                     style.size.height = part.style.height.map(|h| px(h).into());
                     style.size.width = Some(gpui::relative(1.).into());
-                    shell = shell.child(gpui::AnyView::from(view.clone()).cached(style));
+                    // GPUI 0.2 replays the paint cache without replaying
+                    // window_control_area hitboxes. Keep the drag strip live.
+                    let chrome = gpui::AnyView::from(view.clone());
+                    shell = if cfg!(windows) && key == "documents" {
+                        shell.child(
+                            div()
+                                .flex_shrink_0()
+                                .w_full()
+                                .h(px(editor::workspace::TAB_HEIGHT))
+                                .child(chrome),
+                        )
+                    } else {
+                        shell.child(chrome.cached(style))
+                    };
                     retained.insert(key.to_owned(), view);
                 }
                 _ => shell = shell.child(self.element(part, &host, w)),
@@ -235,7 +301,13 @@ impl View {
         if style.shadow {
             d = d.shadow_lg()
         }
-        if style.drag {
+        if style.drag && cfg!(windows) {
+            // A flex spacer in a vertically centered row otherwise has zero
+            // height. Leave the top edge free for resizing the window.
+            d = d
+                .h(px(style.height.unwrap_or(32.)))
+                .window_control_area(WindowControlArea::Drag);
+        } else if style.drag {
             d = d.on_mouse_down(MouseButton::Left, |e, w, cx| {
                 if e.click_count == 2 {
                     w.zoom_window()
@@ -446,6 +518,7 @@ impl Render for View {
             f32::from(viewport.width) as u32,
             f32::from(viewport.height) as u32,
         );
+        let caption_width = model.caption_width;
         self.search
             .update(cx, |input, cx| input.sync(&model.filter, cx));
         if self.editor.take_search_focus() {
@@ -548,6 +621,23 @@ impl Render for View {
         if let Some(cursor) = self.input.cursor {
             outer = outer.cursor(cursor);
         }
-        outer.children(layers).child(paint).children(menu)
+        let mut outer = outer.children(layers).child(paint).children(menu);
+        if caption_width > 0 && !w.is_fullscreen() {
+            if self.editor.immersive()
+                && let Some(r) = self.caption_drag
+            {
+                outer = outer.child(
+                    div()
+                        .absolute()
+                        .left(px(r.left()))
+                        .top(px(r.top() + 5.))
+                        .w(px(r.width()))
+                        .h(px((r.height() - 5.).max(0.)))
+                        .window_control_area(WindowControlArea::Drag),
+                );
+            }
+            outer = outer.child(caption_buttons(w.is_maximized(), caption_width));
+        }
+        outer
     }
 }

@@ -23,7 +23,7 @@ fn settings_apply_immediately_and_keep_the_existing_file_and_library() {
     h.click_label("减少动态效果");
     h.click_label("阅读与目录");
     h.click_label("适合页宽");
-    h.click_label("分栏");
+    h.click_label("查看");
     h.click_label("显示 PDF 侧栏");
     h.click_label("备份与隐私");
     h.click_label("记录最近使用的文件");
@@ -32,13 +32,22 @@ fn settings_apply_immediately_and_keep_the_existing_file_and_library() {
     h.app.home.record(Path::new("private.csv"));
     h.key(Key::Comma, Modifiers::COMMAND);
     assert!(h.app.prompt.is_none());
-    let bytes = serde_json::to_vec(&h.app.home.files).unwrap();
+    let saved = serde_json::to_value(&h.app.home.files).unwrap();
+    assert_eq!(saved["preferences"]["markdown"], "preview");
+    let mut live = saved.clone();
+    live["preferences"]["markdown"] = "live".into();
+    for old in ["source", "split"] {
+        let mut prior = saved.clone();
+        prior["preferences"]["markdown"] = old.into();
+        let migrated: home::Library = serde_json::from_value(prior).unwrap();
+        assert_eq!(serde_json::to_value(migrated).unwrap(), live);
+    }
     let mut h = Harness::new();
-    h.app.home.files = serde_json::from_slice(&bytes).unwrap();
+    h.app.home.files = serde_json::from_value(saved).unwrap();
     assert_eq!(h.app.home.files.recent, [PathBuf::from("one.doc")]);
     assert_eq!(h.app.home.files.page_swipes, PageSwipes::Horizontal);
     h.run(Command::Example(Kind::Markdown));
-    assert!(h.tab().view.md.mode == markdown::Mode::Split);
+    assert_eq!(h.tab().view.md.mode, markdown::Mode::Preview);
     assert_eq!(h.tab().view.zoom, 1.25);
     h.run(Command::Example(Kind::Slides));
     assert!(h.tab().view.reduce_motion);

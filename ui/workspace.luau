@@ -15,7 +15,8 @@ type Dialog = {
   name: string, version: string, media: boolean, page_swipes: ("both" | "horizontal" | "off")?,
 }
 type Model = {
-  version: string, update_badge: string, recoverable: number, mac: boolean, width: number, height: number, tabs: {Tab}, ext: string,
+  version: string, update_badge: string, recoverable: number, mac: boolean, caption_width: number,
+  width: number, height: number, tabs: {Tab}, ext: string,
   undo: boolean, redo: boolean, finding: boolean, mcp: string, section: number,
   filter: string, files: {FileInfo}, modal: boolean, status: Footer?, dialog: Dialog?, immersive: boolean,
 }
@@ -90,20 +91,58 @@ local tab_lead = ui.state(0)
 local body = ui.state(nil :: Model?)
 local tools = ui.state(nil :: Model?)
 local footer = ui.state(nil :: Model?)
-local function agent(state: string, compact: boolean): Node
+local function agent(state: string, compact: boolean, icon_only: boolean?): Node
   if state=="hidden" then return ui.Div{} end
   local active=state~="off"
   local labels: {[string]: string} = {trusted="完全控制",granted="已授权",on="MCP 已开启",off="MCP"}
   local label = labels[state]
   local c=state=="trusted" and "#b4581c" or (active and green or sub)
+  if icon_only then
+    return button("mcp","mcp",nil,{width=32,height=31,justify_content="center",
+      background=active and (state=="trusted" and "#fff1e2" or mint) or nil},
+      {icon("plug",16,c)},label.." · MCP 连接与权限")
+  end
   return button("mcp","mcp",nil,{height=31,padding_x=10,gap=6,
     background=active and (state=="trusted" and "#fff1e2" or mint) or (not compact and "#f3f6f6" or nil)},
     {icon("plug",15,c), text(label,12.5,c,500)},"MCP 连接与权限")
 end
 
-local function update_notice(m: Model): Node
+local function update_notice(m: Model, small: boolean?): Node
+  if small then
+    return button("updates","updates",nil,{width=32,height=29,justify_content="center",background=mint},
+      {icon("refresh",15,green)},m.update_badge.." · 查看更新和下载选项")
+  end
   return button("updates","updates",nil,{padding_x=9,height=29,gap=5,background=mint,hover_background="#d8f0e5"},
     {icon("refresh",14,green),text(m.update_badge,12.5,green,600,{width=111})},"查看更新和下载选项")
+end
+
+-- Draw the actual system buttons in GPUI, above menus and modal overlays.
+-- Leave a fixed slot so tab titles and toolbar actions never run underneath.
+local function caption_slot(m: Model): Node
+  return ui.Div{id="caption.reserve", style={width=m.caption_width,height=20},vertical()}
+end
+
+local function window_home(m: Model): Node
+  local small=m.width<820
+  local tiny=m.width<670
+  local strip: Node = {
+    row({gap=7,height=33,drag=true},{icon("logo",24,green),text("轻办",17,ink,700)}),
+    if m.update_badge=="" then button("updates","updates",nil,{height=28,padding_x=6,gap=6},
+      if small then {text("v"..m.version,12.5,sub,500)} else
+        {text("v"..m.version,12.5,sub,500),text("·",12,hint),text("检查更新",12.5,sub)},"检查更新和设置")
+      else text("v"..m.version,12.5,sub,500),
+    spacer(true),
+  }
+  if m.update_badge~="" then table.insert(strip,update_notice(m,small)) end
+  table.insert(strip,agent(m.mcp,true,small))
+  table.insert(strip,tool("help","help","keyboard","快捷键与触控板"))
+  table.insert(strip,tool("settings","settings","settings","设置  ⌘,"))
+  table.insert(strip,button("open","open",nil,{height=30,padding_x=tiny and 8 or 12,gap=7,
+    background=green,hover_background="#056452"},
+    if tiny then {icon("folder",17,white)} else {icon("folder",16,white),text("打开文件",13,white,600)},
+    shortcut("打开文件  ⌘O")))
+  table.insert(strip,caption_slot(m))
+  return row({height=43,padding_x=12,gap=7,background="#edf2f2"},strip)
 end
 
 local function tab_layout(m: Model)
@@ -111,23 +150,29 @@ local function tab_layout(m: Model)
   local selected=1
   for i,v in ipairs(m.tabs) do if v.selected then selected=i end end
   local notifying=m.ext~="" and m.update_badge~=""
-  local room=m.width-(m.mac and 386 or 310)-(notifying and 156 or 0)-(m.ext~="" and 122 or 0)
+  local compact=m.caption_width>0 and m.width<1000
+  local narrow=m.caption_width>0 and m.width<820
+  local room=m.width-m.caption_width-(m.mac and 386 or 310)
+    -(notifying and (compact and 36 or 156) or 0)-(m.ext~="" and (compact and 72 or 122) or 0)
+  if narrow then room+=(m.ext~="" and 95 or 37) end
   local slots=math.max(1,math.floor(room/143))
   local lead=tab_lead:get()
   if lead==0 then lead=selected-math.floor((slots-1)/2) end
   local first=math.clamp(lead,1,math.max(1,count-slots+1))
-  return first,slots,room,notifying
+  return first,slots,room,notifying,compact,narrow
 end
 
 local function header(m: Model)
-  if m.immersive or #m.tabs==0 then return ui.Div{} end
-  local strip: Node = {button("home","home",nil,{padding_x=12,gap=7,height=34,
-    background=m.ext=="" and white or nil},{icon("home",17,green),text("首页",13,green,600)},shortcut("首页  ⌘0"))}
+  if m.immersive then return ui.Div{} end
+  if #m.tabs==0 then return if m.caption_width>0 then window_home(m) else ui.Div{} end
+  local first,slots,room,notifying,compact,narrow=tab_layout(m)
+  local strip: Node = {button("home","home",nil,{padding_x=narrow and 9 or 12,gap=7,height=34,
+    background=m.ext=="" and white or nil},if narrow then {icon("home",17,green)} else
+      {icon("home",17,green),text("首页",13,green,600)},shortcut("首页  ⌘0"))}
   local count=#m.tabs
   if m.mac then table.insert(strip,1,ui.Div{style={width=76,height=33,drag=true}}) end
-  local first,slots,room,notifying=tab_layout(m)
   local last=math.min(count,first+slots-1)
-  local w=math.min(207,math.floor((room-(count>slots and 54 or 0))/(last-first+1))-3)
+  local w=math.clamp(math.floor((room-(count>slots and 54 or 0))/(last-first+1))-3,72,207)
   if first>1 then
     table.insert(strip,button("prev","switch",m.tabs[first-1].id,{width=22,height=28,justify_content="center"},
       {icon("left",15)},"上一个标签"))
@@ -149,17 +194,17 @@ local function header(m: Model)
       {icon("right",15)},"下一个标签"))
   end
   table.insert(strip,spacer(true))
-  if notifying then table.insert(strip,update_notice(m)) end
+  if notifying then table.insert(strip,update_notice(m,compact)) end
   if m.ext~="" then
-    table.insert(strip,button("palette","palette",nil,{width=83,height=30,gap=5,justify_content="center"},
-      {icon("search",15,sub),text("找功能",12.5,sub,500)},shortcut("搜索功能  ⇧⌘P")))
-  end
-  if m.ext~="" then
-    table.insert(strip,agent(m.mcp,true))
+    table.insert(strip,if compact then tool("palette","palette","search","搜索功能  ⇧⌘P")
+      else button("palette","palette",nil,{width=83,height=30,gap=5,justify_content="center"},
+        {icon("search",15,sub),text("找功能",12.5,sub,500)},shortcut("搜索功能  ⇧⌘P")))
+    table.insert(strip,agent(m.mcp,true,narrow))
     table.insert(strip,tool("settings","settings","settings","设置  ⌘,"))
   end
   table.insert(strip,tool("menu","menu","plus","新建文件  ⌘N"))
   table.insert(strip,tool("open.tab","open","folder","打开文件  ⌘O"))
+  if m.caption_width>0 then table.insert(strip,caption_slot(m)) end
   return row({height=43,background="#edf2f2",padding_x=8,gap=3},strip)
 end
 
@@ -282,19 +327,29 @@ end
 
 local function library(m: Model)
   if m.ext~="" or m.immersive then return ui.Div{} end
-  local w,h=m.width,m.height-(#m.tabs>0 and 43 or 0)
+  local integrated=m.caption_width>0 and #m.tabs==0
+  local w,h=m.width,m.height-((#m.tabs>0 or integrated) and 43 or 0)
   local dense=h<680
-  local margin=math.max(math.floor((w-1164)/2),w<940 and 25 or math.floor(w*0.047))
+  local short=h<420
+  local narrow=w<730
+  local margin=math.max(math.floor((w-1164)/2),narrow and 14 or w<940 and 25 or math.floor(w*0.047))
   local width=w-2*margin
   local gap=w<1000 and 9 or 13
   local tile=math.floor((width-5*gap)/6)
   local tiles: Node = {}
   for i,f in ipairs(formats) do
     local ext,name,c,bg,over=table.unpack(f)
-    local contents: Node = if tile>=163 then
-      {doc(ext,34),col({gap=3,width=78},{text(name,14,ink,600),text(ext:upper(),11.5,c,500)})}
-    else {doc(ext,26),text(name,13,ink,600)}
-    table.insert(tiles,button("new."..ext,"new",ext,{width=tile,height=dense and 68 or 85,gap=tile<141 and 6 or 12,
+    local contents: Node = {}
+    local direction: "column" | "row" = if tile<110 then "column" else "row"
+    if tile<110 then
+      contents[1],contents[2]=doc(ext,21),text(if tile<75 then ext:upper() else name,12,ink,600)
+    elseif tile>=163 and not short then
+      contents[1],contents[2]=doc(ext,34),col({gap=3,width=78},{text(name,14,ink,600),text(ext:upper(),11.5,c,500)})
+    else
+      contents[1],contents[2]=doc(ext,26),text(name,13,ink,600)
+    end
+    table.insert(tiles,button("new."..ext,"new",ext,{width=tile,height=short and 52 or dense and 68 or 85,
+        flex_direction=direction,gap=tile<110 and 3 or tile<141 and 6 or 12,
         background=bg,hover_background=over,justify_content="center",border_radius=10},contents,"新建"..name))
   end
   local filters: Node = {}
@@ -303,7 +358,8 @@ local function library(m: Model)
     table.insert(filters,button("section."..(i-1),"section",i-1,
        {height=32,padding_x=w<950 and 9 or 13,gap=6,background=active and mint or nil,
         hover_background=active and "#dcf2e9" or hover},
-       {icon(v[1],16,active and green or sub),text(v[2],13.5,active and green or sub,active and 600 or 400)}))
+       if narrow then {text(v[2],13,active and green or sub,active and 600 or 400)}
+       else {icon(v[1],16,active and green or sub),text(v[2],13.5,active and green or sub,active and 600 or 400)}))
   end
   table.insert(filters,spacer())
   if m.section==0 and m.filter=="" and #m.files>0 then
@@ -316,7 +372,7 @@ local function library(m: Model)
   local list: Node = {}
   local typew=math.floor(width*.17)
   local sizew=math.floor(width*.14)
-  local rowh=dense and 46 or math.max(52,math.min(63,math.floor((h-406)/6)))
+  local rowh=short and 39 or dense and 46 or math.max(52,math.min(63,math.floor((h-406)/6)))
   local function column(s: string, w: number, c: string?, sz: number?): Node return text(s,sz or 13,c or sub,400,{width=w}) end
   for _,v in ipairs(m.files) do
     local example=m.section==2
@@ -341,34 +397,34 @@ local function library(m: Model)
     local empty=m.filter~="" and "没有匹配的文件" or (m.section==1 and "在最近使用中点击星标即可收藏文件" or "打开或保存的文件会显示在这里")
     table.insert(list,row({height=120,gap=9,justify_content="center"},{icon(m.filter~="" and "search" or "folder",21,hint),text(empty,14,sub)}))
   end
-  local heading=row({height=dense and 58 or 77,gap=11},{
+  local heading=if integrated then ui.Div{} else row({height=short and 44 or dense and 58 or 77,gap=narrow and 5 or 11},{
     m.mac and #m.tabs==0 and ui.Div{style={width=math.max(0,81-margin),height=44,drag=true}} or ui.Div{},
     icon("logo",34,green),text("轻办",23,ink,700),
     if m.update_badge=="" then button("updates","updates",nil,{height=29,padding_x=6,gap=7},
       {text("v"..m.version,12.5,sub,500),text("·",12,hint),text("检查更新",12.5,sub)},"检查更新和设置")
       else text("v"..m.version,12.5,sub,500),
     spacer(true),
-    if m.update_badge~="" then update_notice(m) else ui.Div{},
-    agent(m.mcp,false),
+    if m.update_badge~="" then update_notice(m,narrow) else ui.Div{},
+    agent(m.mcp,false,narrow),
     tool("help","help","keyboard","快捷键与触控板"),
     tool("settings","settings","settings","设置  ⌘,"),
     button("open","open",nil,{height=36,padding_x=16,gap=8,border_radius=7,background=green,hover_background="#056452"},
         {icon("folder",17,white),text("打开文件",14,white,600)},shortcut("打开文件  ⌘O"))})
   return col({grow=true,padding_x=margin,background=white},{
     heading,rule(),
-    row({height=dense and 46 or 64,gap=8},{text("新建文件",16,ink,600),spacer(),
+    row({height=short and 37 or dense and 46 or 64,gap=8},{text("新建文件",16,ink,600),spacer(),
        button("recovery","recovery",nil,{height=29,gap=6,padding_x=7,background=if m.recoverable>0 then mint else nil},
          {icon("clock",15,if m.recoverable>0 then green else sub),
           text(if m.recoverable>0 then "待恢复  "..m.recoverable else "备份与恢复",12.5,if m.recoverable>0 then green else sub,500)}),
        button("images","images",nil,{height=29,gap=6,padding_x=7},{icon("image",15,sub),text("图片转 PDF",12.5,sub,500)})}),
     row({gap=gap},tiles),
-    ui.Div{style={height=dense and 16 or 35}},
+    ui.Div{style={height=short and 7 or dense and 16 or 35}},
     row({gap=5,height=37},filters),
-    ui.Div{style={height=dense and 9 or 15}},
-    row({height=33,background="#f5f8f8",border_radius=5,padding_x=13},
+    ui.Div{style={height=short and 5 or dense and 9 or 15}},
+    row({height=short and 26 or 33,background="#f5f8f8",border_radius=5,padding_x=13},
       {text("文件名",12,sub,500,{grow=true}),column("类型",typew,sub,12),column("大小",sizew,sub,12),ui.Div{style={width=88}}}),
     col({grow=true,scroll=true,scroll_id="library."..m.section},list),
-    row({height=dense and 32 or 43,justify_content="center",gap=6},
+    if short then ui.Div{} else row({height=dense and 32 or 43,justify_content="center",gap=6},
       {icon("drop",15,hint),text(shortcut("拖入文件，或按 ⌘ O 打开本地文件"),12,hint)})
   })
 end
@@ -536,7 +592,7 @@ local function shortcuts(m: Model, add: (Node) -> ())
       {"首页 / 切换标签","⌘ 0   /   ⌘ 1 – 9"},
       {"关闭标签 / 退出","⌘ W   /   ⌘ Q"},
       {"加粗 / 斜体 / 下划线","⌘ B   /   ⌘ I   /   ⌘ U"},
-      {"Markdown 切换预览","⇧ ⌘ V"},
+      {"Markdown 查看与即时编辑","⇧ ⌘ V"},
     },
     touch={
       {"平移表格或页面","双指上下、左右滑动"},

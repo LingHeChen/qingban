@@ -128,12 +128,14 @@ impl CanvasContext {
 pub struct DocumentFrame {
     pub shapes: Vec<Draw>,
     pub commands: Vec<HostCommand>,
+    pub caption_drag: Option<Rect>,
     pub cursor: Cursor,
     pub ime: Option<Rect>,
 }
 impl DocumentFrame {
     pub fn append(&mut self, mut next: Self) {
         self.shapes = next.shapes;
+        self.caption_drag = next.caption_drag;
         self.commands.append(&mut next.commands);
         self.cursor = next.cursor;
         self.ime = next.ime;

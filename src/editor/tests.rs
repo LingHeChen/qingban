@@ -5,6 +5,7 @@ mod desktop;
 mod graphics;
 mod grid_layout;
 mod grid_paste;
+mod markdown_live;
 mod office_workflow;
 mod pdf_content;
 mod presentation;
@@ -1394,7 +1395,7 @@ fn csv_formula_warning_requires_a_decision_before_writing() -> Result<()> {
 }
 
 #[test]
-fn markdown_preview_split_and_save() {
+fn markdown_view_live_and_save() {
     let mut h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("行前说明.md");
@@ -1406,12 +1407,15 @@ fn markdown_preview_split_and_save() {
     };
     std::fs::write(&file, sample).unwrap();
     h.run(Command::Path(file.clone()));
+    assert_eq!(h.tab().view.md.mode, markdown::Mode::Live);
+    h.click_label("查看");
     assert_eq!(h.tab().view.md.mode, markdown::Mode::Preview);
     assert!(h.painted("白灯塔", Rect::EVERYTHING).is_some());
     h.text("不能改动");
     assert!(!h.tab().dirty());
-    h.click_label("分栏");
-    assert_eq!(h.tab().view.md.mode, markdown::Mode::Split);
+    h.click_label("即时编辑");
+    assert_eq!(h.tab().view.md.mode, markdown::Mode::Live);
+    assert!(!h.tab().dirty());
     h.key(Key::A, Modifiers::COMMAND);
     h.text("# 新标题\n\n首段");
     assert_eq!(h.md().text, "# 新标题\n\n首段");
@@ -1419,7 +1423,8 @@ fn markdown_preview_split_and_save() {
     h.key(Key::Z, Modifiers::COMMAND);
     assert!(!h.tab().dirty());
     h.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
-    h.click_label("预览");
+    h.click_label("查看");
+    assert_eq!(h.tab().view.md.mode, markdown::Mode::Preview);
     assert!(h.tab().dirty());
     h.key(Key::S, Modifiers::COMMAND);
     assert_eq!(
@@ -1515,6 +1520,7 @@ fn markdown_jump_anchor_and_search_across_long_preview() {
     text.push_str("## 末尾\n\n核对记录结束\n");
     std::fs::write(&file, &text).unwrap();
     h.run(Command::Path(file));
+    h.click_label("查看");
     assert!(h.painted("核对记录结束", Rect::EVERYTHING).is_none());
     h.click_label("跳至末尾");
     assert!(h.painted("核对记录结束", Rect::EVERYTHING).is_some());
@@ -1527,7 +1533,12 @@ fn markdown_jump_anchor_and_search_across_long_preview() {
             .is_some()
     );
     h.key(Key::Escape, Modifiers::NONE);
-    h.click_label("分栏");
+    h.click_label("即时编辑");
+    assert_eq!(h.tab().view.md.mode, markdown::Mode::Live);
+    assert!(
+        h.painted("第 820 条记录 · 金额与摘要", Rect::EVERYTHING)
+            .is_some()
+    );
     assert!(!h.tab().dirty());
     assert_eq!(h.md().text, text);
 }
@@ -1593,21 +1604,42 @@ fn csv_multiline_expand_type_and_undo() {
 }
 
 #[test]
-fn markdown_source_search_includes_hidden_urls() {
+fn markdown_live_search_includes_hidden_urls() {
     let mut h = Harness::new();
     h.run(Command::New(Kind::Markdown));
     h.text("# 目录\n\n[文档](https://example.org/readme)\n");
+    let pos = h.painted("文档", Rect::EVERYTHING).unwrap();
+    h.frame(vec![Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        h.frame(vec![Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::COMMAND,
+        }]);
+    }
+    assert_eq!(h.opened_url.as_deref(), Some("https://example.org/readme"));
+    h.key(Key::ArrowDown, Modifiers::NONE);
     h.key(Key::F, Modifiers::COMMAND);
     h.text("example.org");
     assert!(h.painted("1 / 1", Rect::EVERYTHING).is_some());
+    assert!(
+        h.painted("[文档](https://example.org/readme)", Rect::EVERYTHING)
+            .is_some()
+    );
     h.click_label("替换");
     h.click_label("替换为");
     h.text("example.net");
     h.click_label("全部替换");
     assert!(h.md().text.contains("example.net/readme"));
     h.key(Key::Escape, Modifiers::NONE);
-    h.click_label("预览");
+    h.click_label("查看");
+    assert_eq!(h.tab().view.md.mode, markdown::Mode::Preview);
     assert!(h.painted("文档", Rect::EVERYTHING).is_some());
+    assert!(
+        h.painted("[文档](https://example.net/readme)", Rect::EVERYTHING)
+            .is_none()
+    );
 }
 
 #[test]
@@ -1803,9 +1835,10 @@ fn context_text_clipboard_and_undo() {
 }
 
 #[test]
-fn context_markdown_table_and_source_position() {
+fn context_markdown_edit_here_starts_at_the_selected_table_cell() {
     let mut h = Harness::new();
     h.run(Command::Example(Kind::Markdown));
+    h.click_label("查看");
     h.right("白灯塔");
     h.click_label("复制单元格");
     assert_eq!(h.copied.as_deref(), Some("白灯塔"));
@@ -1813,12 +1846,15 @@ fn context_markdown_table_and_source_position() {
     h.right("白灯塔");
     h.click_label("编辑此处");
     h.idle();
-    assert_eq!(h.tab().view.md.mode, markdown::Mode::Source);
+    assert_eq!(h.tab().view.md.mode, markdown::Mode::Live);
     assert!(!h.tab().dirty());
     let original = h.md().text.clone();
     h.text("标记");
-    let at = h.md().text.find("标记").unwrap();
-    assert!(at > original.find("松林岔口").unwrap() && at < original.find("白灯塔").unwrap());
+    assert_eq!(
+        h.md().text,
+        original.replacen("| 白灯塔 |", "| 标记白灯塔 |", 1)
+    );
+    assert!(h.painted("标记白灯塔", Rect::EVERYTHING).is_some());
     h.key(Key::Z, Modifiers::COMMAND);
     assert_eq!(h.md().text, original);
 }

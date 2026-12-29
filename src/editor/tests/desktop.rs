@@ -18,6 +18,66 @@ fn count_text(frame: &DocumentFrame, label: &str) -> usize {
 }
 
 #[test]
+fn windows_caption_keeps_a_drag_target_and_reserved_buttons_with_or_without_tabs() {
+    let mut h = Harness::new();
+    let mut shell = crate::shell::Shell::new().unwrap();
+    let windows = |h: &Harness, width, height| {
+        let mut model = h.app.model(width, height);
+        model.mac = false;
+        model.caption_width = workspace::CAPTION_WIDTH;
+        model.mcp = "on";
+        model.update_badge = "增量更新 v0.6.14".into();
+        model
+    };
+    let check = |root: &Node| {
+        let bar = part(root, "documents");
+        assert_eq!(bar.style.height, Some(workspace::TAB_HEIGHT));
+        assert!(bar.children.iter().any(|n| n.style.drag && n.style.grow));
+        let slot = bar.children.last().unwrap();
+        assert_eq!(slot.id, "caption.reserve");
+        assert_eq!(slot.style.width, Some(workspace::CAPTION_WIDTH as f32));
+        assert!(bar.find("updates").is_some() && bar.find("mcp").is_some());
+    };
+    for (w, hgt) in [(1180, 648), (830, 555), (651, 312)] {
+        let root = shell.present(windows(&h, w, hgt)).unwrap();
+        check(&root);
+        assert!(part(&root, "documents").find("open").is_some());
+        assert!(part(&root, "library").find("open").is_none());
+        assert_eq!(shell.click("open", "").unwrap().0, "open");
+    }
+    for _ in 0..7 {
+        h.run(Command::New(Kind::Word));
+    }
+    let active = format!("tab.{}", h.tab().id);
+    for width in [1180, 1000, 830, 740, 651] {
+        let mut model = windows(&h, width, 555);
+        let root = shell.present(model.clone()).unwrap();
+        check(&root);
+        let tab = root.find(&active).unwrap();
+        assert!(tab.style.width.unwrap() > 66.);
+        assert!(root.find("open.tab").is_some() && root.find("prev").is_some());
+        model.immersive = true;
+        assert!(
+            shell
+                .present(model)
+                .unwrap()
+                .find("caption.reserve")
+                .is_none()
+        );
+    }
+    let mut mac = windows(&h, 1180, 648);
+    mac.mac = true;
+    mac.caption_width = 0;
+    assert!(
+        shell
+            .present(mac)
+            .unwrap()
+            .find("caption.reserve")
+            .is_none()
+    );
+}
+
+#[test]
 fn trackpad_help_and_shortcuts_share_the_dialog_without_mutating_the_document() {
     let mut h = Harness::new();
     h.size = vec2(830., 555.);
@@ -652,6 +712,7 @@ fn native_drop_after_typing_keeps_text_in_the_original_tab() {
     input.events.push(Event::Text("第一个文件".into()));
     native_input(&mut h, &mut input, false, vec![second]);
     assert_eq!(h.md().text, "# 第二个文件");
+    assert_eq!(h.tab().view.md.mode, markdown::Mode::Live);
     assert!(!h.tab().dirty());
     h.activate("tab.1");
     assert_eq!(h.word().lines[0].text, "第一个文件");

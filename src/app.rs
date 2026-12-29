@@ -15,6 +15,7 @@ mod gestures;
 pub(crate) mod input;
 #[cfg(target_os = "macos")]
 pub(crate) mod menu;
+pub(crate) mod placement;
 #[cfg(windows)]
 mod precision;
 mod presenter;
@@ -33,6 +34,7 @@ pub struct View {
     dark: bool,
     surface: Rc<RefCell<Surface>>,
     input: input::Input,
+    caption_drag: Option<crate::controls::Rect>,
     search: Entity<TextInput>,
     focus: FocusHandle,
     paths: Vec<PathBuf>,
@@ -52,6 +54,8 @@ impl View {
     ) -> Self {
         #[cfg(windows)]
         precision::attach(w);
+        #[cfg(windows)]
+        placement::watch(w);
         cx.observe_window_appearance(w, |_, _, cx| cx.notify())
             .detach();
         cx.observe_window_activation(w, |view, w, cx| {
@@ -134,6 +138,7 @@ impl View {
             focus,
             paths: vec![],
             input: Default::default(),
+            caption_drag: None,
             surface: Default::default(),
             alarm: None,
             started: Instant::now(),

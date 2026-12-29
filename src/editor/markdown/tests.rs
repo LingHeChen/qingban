@@ -34,6 +34,7 @@ fn mermaid_toggle_and_copy_leave_original_bytes_intact() {
     let source = "```Mermaid\r\nflowchart LR\r\n A([开始]) --> B{核对结果}\r\n B -->|通过| C[完成]\r\n B -->|否| D[复核]\r\n```\r\n";
     let mut doc = Markdown::read(source.as_bytes().to_owned()).unwrap();
     let mut v = View::new(Kind::Markdown);
+    v.md.mode = Mode::Preview;
     let mut frame = render(&ctx, &mut doc, &mut v, vec![]);
     let start = label_position(&frame, "开始").unwrap();
     let end = label_position(&frame, "完成").unwrap();
@@ -45,7 +46,7 @@ fn mermaid_toggle_and_copy_leave_original_bytes_intact() {
             .iter()
             .any(|s| matches!(s.shape, Primitive::Path { .. }))
     );
-    for (action, expect_code) in [("源码", true), ("图表", false), ("复制", false)] {
+    for (action, expect_code) in [("代码", true), ("图表", false), ("复制", false)] {
         let pos = label_position(&frame, action).unwrap();
         render(&ctx, &mut doc, &mut v, vec![Event::PointerMoved(pos)]);
         for pressed in [true, false] {
@@ -74,20 +75,20 @@ fn mermaid_toggle_and_copy_leave_original_bytes_intact() {
 }
 
 #[test]
-fn mermaid_split_preview_recovers_after_correcting_invalid_source() {
+fn mermaid_live_preview_recovers_after_correcting_invalid_source() {
     let ctx = CanvasContext::default();
     let mut v = View::new(Kind::Markdown);
-    v.md.mode = Mode::Split;
+    v.md.mode = Mode::Live;
     let mut doc = Markdown::read(b"```mermaid\nunknownChart\n```".to_vec()).unwrap();
     let frame = render(&ctx, &mut doc, &mut v, vec![]);
-    assert!(label_position(&frame, "已显示源码").is_some());
+    assert!(label_position(&frame, "已显示代码").is_some());
     assert!(label_position(&frame, "unknownChart").is_some());
     doc.text = "```mermaid\nflowchart TD\n A[已更新] --> B[已保存]\n```".to_owned();
     v.md.invalidate();
     let frame = render(&ctx, &mut doc, &mut v, vec![]);
-    let pos = label_position(&frame, "源码").unwrap();
+    let pos = label_position(&frame, "代码").unwrap();
     assert!(pos.x > 550.);
-    assert!(label_position(&frame, "已显示源码").is_none());
+    assert!(label_position(&frame, "已显示代码").is_none());
 }
 
 #[test]

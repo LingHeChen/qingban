@@ -581,6 +581,10 @@ impl Preview {
         let p = ui.painter().clone();
         p.rect_filled(r, 0, PALE);
         line(&p, r.left_bottom(), r.right_bottom(), LINE);
+        let mut r = r;
+        if cfg!(windows) {
+            r.max.x -= workspace::CAPTION_WIDTH as f32;
+        }
         let inset = window_inset(ui);
         let x = r.left() + inset + 10.;
         let y = r.center().y;

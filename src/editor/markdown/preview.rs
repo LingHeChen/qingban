@@ -1,5 +1,7 @@
 use super::*;
 mod code;
+mod edges;
+pub(super) use code::highlight;
 
 #[derive(Default)]
 pub(super) struct Positions {
@@ -69,8 +71,10 @@ impl Table {
         }
     }
 }
-fn spacing(b: &Block) -> (f32, f32) {
+pub(super) fn spacing(b: &Block) -> (f32, f32) {
     match b.kind {
+        // Keep the insertion targets away from the preceding paragraph.
+        BlockKind::Row { header: true, .. } => (15., 0.),
         BlockKind::Row { .. } => (0., 0.),
         BlockKind::Heading(1) => (12., 18.),
         BlockKind::Heading(2) => (18., 12.),
@@ -81,7 +85,7 @@ fn spacing(b: &Block) -> (f32, f32) {
         _ => (3., 12.),
     }
 }
-fn point(b: &Block) -> f32 {
+pub(super) fn point(b: &Block) -> f32 {
     match b.kind {
         BlockKind::Heading(n) => [32., 24., 20., 17.5, 16., 15.][(n - 1) as usize],
         BlockKind::Code(_) => 14.,
@@ -90,6 +94,19 @@ fn point(b: &Block) -> f32 {
     }
 }
 impl Positions {
+    pub(super) fn invalidate(&mut self) {
+        // Retain measured positions while typing. In particular, replacing
+        // one letter must not roll a long document back to a block boundary.
+        self.lengths.clear();
+    }
+    pub(super) fn reveal_block(&self, i: usize, height: f32, jump: &mut Option<usize>) {
+        if self.y.get(i + 1).is_none_or(|y| *y < self.offset.y - 32.)
+            || self.y[i] > self.offset.y + height + 28.
+        {
+            *jump = Some(i);
+        }
+    }
+
     fn anchor(&self, screen: Delta) -> Option<Anchor> {
         let last = self.y.len().checked_sub(2)?;
         let y = self.offset.y + screen.y;
@@ -108,11 +125,21 @@ impl Positions {
     }
     fn prepare(&mut self, width: f32, z: f32, blocks: &[Block]) {
         let size = vec2(width, z);
-        if self.size == size && self.y.len() == blocks.len() + 1 {
+        if self.size == size
+            && self.y.len() == blocks.len() + 1
+            && self.lengths.len() == blocks.len()
+        {
             return;
         }
+        let keep = if self.size == size {
+            self.y
+                .partition_point(|&v| v <= self.offset.y)
+                .min(blocks.len().saturating_sub(1))
+        } else {
+            0
+        };
         self.size = size;
-        self.y.clear();
+        self.y.truncate(keep);
         self.overflow = 0.;
         if self.lengths.len() != blocks.len() {
             self.tables.clear();
@@ -134,7 +161,7 @@ impl Positions {
                 .collect();
         }
         let mut y = 22.;
-        for (block, &len) in blocks.iter().zip(&self.lengths) {
+        for (idx, (block, &len)) in blocks.iter().zip(&self.lengths).enumerate() {
             let pt = point(block) * z;
             let (top, bottom) = spacing(block);
             let h = match &block.kind {
@@ -152,8 +179,14 @@ impl Positions {
                 }
                 _ => (len as f32 * pt * 0.8 / width).ceil().max(1.) * pt * 1.74,
             };
-            self.y.push(y);
-            y += (top + bottom) * z + h;
+            if idx < keep {
+                y = self.y[idx];
+            } else {
+                self.y.push(y);
+            }
+            if block.start != block.end || idx + 1 == blocks.len() {
+                y += (top + bottom) * z + h;
+            }
         }
         self.y.push(y);
     }
@@ -163,68 +196,17 @@ fn paragraph(ui: &Pane, content: &Rich, b: &Block, w: f32, z: f32) -> Arc<Paragr
     let mut job = text::AttributedText::default();
     job.width = w.max(5.);
     let size = point(b) * z;
-    let heading = matches!(b.kind, BlockKind::Heading(_));
     if let BlockKind::Code(lang) = &b.kind {
         code::highlight(&mut job, content.text.trim_end_matches('\n'), lang, size);
         return ui.text_system(|f| f.layout_job(job));
     }
-    let weight = heading || matches!(b.kind, BlockKind::Row { header: true, .. });
-    let muted = b.task == Some(true);
     for (range, style) in &content.spans {
-        let fg = if style.link.is_some() {
-            GREEN
-        } else if style.code {
-            pair(0x934066, 0xffafcd)
-        } else if heading || weight || style.bold {
-            INK
-        } else if muted {
-            SUB
-        } else if b.quote > 0 {
-            pair(0x325b54, 0xc1e1d6)
-        } else {
-            pair(0x303a40, 0xd9e3e6)
-        };
-        let typeface = if style.code {
-            Typeface::monospace(size * 0.93)
-        } else if weight || style.bold {
-            heavy(size)
-        } else {
-            font(size)
-        };
-        let format = TextFormat {
-            font_id: typeface,
-            baseline_shift: 0.,
-            color: fg,
-            italics: style.italic,
-            line_height: Some(
-                size * if heading {
-                    1.34
-                } else if !b.cells.is_empty() {
-                    1.55
-                } else {
-                    1.74
-                },
-            ),
-            strikethrough: if style.strike || muted {
-                Stroke::new(1.0_f32, fg)
-            } else {
-                Stroke::NONE
-            },
-            underline: if style.link.is_some() {
-                Stroke::new(1.0_f32, pair(0x8abcaf, 0x4b9f8e))
-            } else {
-                Stroke::NONE
-            },
-            background: if style.code {
-                pair(0xf9eff4, 0x482d39)
-            } else {
-                CLEAR
-            },
-        };
+        let format = active_style::inline(b, style, size);
         job.append(&content.text[range.clone()], format)
     }
     ui.text_system(|f| f.layout_job(job))
 }
+
 fn paint_text(
     ui: &mut Pane,
     pos: Location,
@@ -232,7 +214,7 @@ fn paint_text(
     rich: &Rich,
     key: usize,
     copy: &str,
-    edit: &mut bool,
+    edit: &mut Option<usize>,
 ) -> Option<String> {
     let r = Rect::from_min_size(pos, g.size() + vec2(2., 1.));
     let mut u = sub(ui, r, ("label", key));
@@ -246,7 +228,7 @@ fn paint_text(
             u.ctx().copy_text(rich.text.clone());
         }
         if menus::item(u, "编辑此处", "", true) {
-            *edit = true;
+            *edit = rich.source_byte(0);
         }
     });
     if let Some(pt) = response
@@ -259,6 +241,10 @@ fn paint_text(
             .char_indices()
             .nth(index)
             .map_or(g.text().len(), |x| x.0);
+        if response.double_clicked() {
+            *edit = rich.source_byte(i);
+            return None;
+        }
         if let Some((_, s)) = rich.spans.iter().find(|(range, _)| range.contains(&i))
             && let Some(link) = &s.link
         {
@@ -322,10 +308,26 @@ struct Surface<'a> {
     path: Option<&'a Path>,
     clicked: Option<String>,
     edit: Option<usize>,
+    live: Option<live::Canvas<'a>>,
+    edges: edges::Edges,
 }
 impl Surface<'_> {
     fn draw(&mut self, ui: &mut Pane, r: Rect, b: &Block, v: &mut View, idx: usize) -> f32 {
         let z = self.zoom;
+        let cells = self
+            .live
+            .as_ref()
+            .filter(|_| !b.cells.is_empty())
+            .map(|live| live.cells(idx, b))
+            .unwrap_or_default();
+        if let Some(live) = self.live.as_mut()
+            && (live.active(idx) && !cells.iter().any(|c| c.active)
+                || matches!(b.kind, BlockKind::Text)
+                    && b.content.text.is_empty()
+                    && b.task.is_none())
+        {
+            return live.raw(ui, idx, b, r, z, v);
+        }
         let (top, bottom) = spacing(b);
         let left = (b.indent.min(8) as f32 * 26. * z).min(r.width() * 0.42);
         let origin = r.min + vec2(left, top * z);
@@ -333,7 +335,7 @@ impl Surface<'_> {
         let pt = point(b) * z;
         let p = ui.painter().clone();
         let mut link = None;
-        let mut edit = false;
+        let mut edit = None;
         let mut search = false;
         let height = match &b.kind {
             BlockKind::Rule => {
@@ -357,7 +359,14 @@ impl Surface<'_> {
                     .map(|(i, cell)| {
                         let weight = table.map_or(1. / n as f32, |t| t.weights[i]);
                         let cell_w = base + (width - base * n as f32) * weight;
-                        let g = paragraph(ui, cell, b, cell_w - pad * 2., z);
+                        let width = cell_w - pad * 2.;
+                        let g = if let (Some(live), Some(c)) =
+                            (&self.live, cells.get(i).filter(|c| c.active))
+                        {
+                            live.cell_layout(ui, c, b, width, z)
+                        } else {
+                            paragraph(ui, cell, b, width, z)
+                        };
                         height = height.max(g.size().y);
                         (cell_w, g)
                     })
@@ -375,6 +384,13 @@ impl Surface<'_> {
                     pos2(snap(origin.x), snap(origin.y)),
                     pos2(snap(origin.x + width), snap(origin.y + height)),
                 );
+                if let Some(table) = table
+                    && !cells.is_empty()
+                    && b.quote == 0
+                    && b.indent == 0
+                {
+                    self.edges.row(table.first, idx, row, &cells, &galleys);
+                }
                 let band = p.with_clip_rect(row);
                 let mut frame = row;
                 if !*header {
@@ -420,7 +436,28 @@ impl Surface<'_> {
                         );
                     }
                     let pos = cell.left_center() + vec2(offset, -g.size().y * 0.5);
-                    link = paint_text(ui, pos, g, &b.cells[i], i, "复制单元格", &mut edit).or(link);
+                    if let Some(live) = self.live.as_mut() {
+                        if let Some(c) = cells.get(i).filter(|c| c.active || c.bytes.is_empty()) {
+                            if c.active {
+                                band.rect_stroke(
+                                    cell.shrink(1.),
+                                    5,
+                                    Stroke::new(1.4, GREEN),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            live.edit_map(c.active)
+                                .map_paragraph(cell, pos, &g, |n| c.start + n);
+                        } else {
+                            live.rich(idx, b, &b.cells[i], &g, pos, cell);
+                        }
+                        live.edit_map(cells.get(i).is_some_and(|c| c.active))
+                            .mark_cell_column(i);
+                        p.paragraph(pos, g);
+                    } else {
+                        link = paint_text(ui, pos, g, &b.cells[i], i, "复制单元格", &mut edit)
+                            .or(link);
+                    }
                     x += cell_w;
                 }
                 if !*header {
@@ -494,15 +531,17 @@ impl Surface<'_> {
                     p.rect_filled(rr, 3, MATCH);
                     search = true;
                 }
-                link = paint_text(
-                    ui,
-                    origin + vec2(xpad, pad),
-                    g,
-                    &b.content,
-                    0,
-                    "复制段落",
-                    &mut edit,
-                );
+                let pos = origin + vec2(xpad, pad);
+                if let Some(live) = self.live.as_mut() {
+                    if b.task.is_some() {
+                        let center = pos2(rr.left() - 15. * z, rr.top() + pt * 0.87);
+                        live.checkbox(ui, b, Rect::from_center_size(center, Delta::splat(21. * z)));
+                    }
+                    live.rich(idx, b, &b.content, &g, pos, rr);
+                    p.paragraph(pos, g);
+                } else {
+                    link = paint_text(ui, pos, g, &b.content, 0, "复制段落", &mut edit);
+                }
                 if matches!(b.kind, BlockKind::Heading(1)) && !quote {
                     line(
                         &p,
@@ -526,9 +565,18 @@ impl Surface<'_> {
                 pair(0xd09528, 0xeeb357),
             );
         }
-        if edit {
-            self.edit = Some(idx);
+        if matches!(b.kind, BlockKind::Image(_) | BlockKind::Rule) {
+            let rect = Rect::from_min_size(origin, vec2(width, height));
+            if let Some(live) = self.live.as_mut() {
+                live.object(idx, b, rect);
+            } else if ui
+                .interact(rect, ui.id().with("object-edit"), Interaction::click())
+                .double_clicked()
+            {
+                edit = Some(b.start);
+            }
         }
+        self.edit = edit.or(self.edit);
         self.clicked = link.or(self.clicked.take());
         (top + bottom) * z + height
     }
@@ -567,7 +615,14 @@ fn follow(m: &mut State, v: &mut View, ui: &Pane, url: &str, cmd: &mut Command) 
     }
 }
 
-pub(super) fn show(ui: &mut Pane, m: &mut State, v: &mut View, cmd: &mut Command) {
+pub(super) fn show(
+    ui: &mut Pane,
+    d: &mut Markdown,
+    m: &mut State,
+    v: &mut View,
+    cmd: &mut Command,
+) {
+    let input = (m.mode == Mode::Live).then(|| live::begin(ui, d, m, v));
     let area = ui.max_rect();
     if m.blocks.is_empty() {
         label(
@@ -585,15 +640,18 @@ pub(super) fn show(ui: &mut Pane, m: &mut State, v: &mut View, cmd: &mut Command
             "开始编辑",
             false,
         ) {
-            m.set_mode(Mode::Source, ui.ctx());
+            m.set_mode(Mode::Live, ui.ctx());
         }
         return;
     }
     let z = v.zoom.clamp(0.6, 3.);
-    let pad = (area.width() * 0.055).clamp(12., if m.mode == Mode::Split { 24. } else { 40. });
+    let pad = (area.width() * 0.055).clamp(12., 40.);
     let width = (area.width() - pad * 2.).min(786. * z).max(80.);
     let gutter = (area.width() - width) * 0.5;
-    let anchor = if m.layout.size != vec2(width, z) && m.jump.is_none() && !m.layout.y.is_empty() {
+    let anchor = if m.layout.size != vec2(width, z)
+        && m.jump.is_none()
+        && m.layout.y.len() == m.blocks.len() + 1
+    {
         let pointer = ui
             .input(|i| i.pointer.interact_pos())
             .filter(|p| area.contains(*p) && z != m.layout.size.y)
@@ -616,6 +674,8 @@ pub(super) fn show(ui: &mut Pane, m: &mut State, v: &mut View, cmd: &mut Command
         path: m.base.as_deref(),
         clicked: None,
         edit: None,
+        live: input.map(|entry| live::Canvas::new(entry, &d.text, &m.live)),
+        edges: edges::Edges::default(),
     };
     let mut scroll = Scroller::new([m.layout.overflow > 0., true])
         .id_salt("md-read")
@@ -633,6 +693,7 @@ pub(super) fn show(ui: &mut Pane, m: &mut State, v: &mut View, cmd: &mut Command
     }
     let mut changed = false;
     let mut offset = None;
+    let mut insert = None;
     let result = scroll.show_viewport(ui, |u, viewport| {
         let origin = u.max_rect().min + vec2(gutter, 0.);
         if m.layout.overflow > 0. {
@@ -663,14 +724,15 @@ pub(super) fn show(ui: &mut Pane, m: &mut State, v: &mut View, cmd: &mut Command
             .partition_point(|&v| v <= viewport.top() + 22.)
             .saturating_sub(1)
             .min(m.blocks.len() - 1);
+        let extra = if surface.live.is_some() { 80. } else { 0. };
         let start = y
-            .partition_point(|&v| v <= viewport.top())
+            .partition_point(|&v| v <= viewport.top() - extra)
             .saturating_sub(1)
             .min(m.blocks.len() - 1);
         let mut delta = 0.;
         let mut end = start;
         for i in start..m.blocks.len() {
-            if y[i] > viewport.bottom() + 35. {
+            if y[i] > viewport.bottom() + 35. + extra {
                 break;
             }
             let row_width = table_width(&m.blocks[i], width, z);
@@ -691,6 +753,12 @@ pub(super) fn show(ui: &mut Pane, m: &mut State, v: &mut View, cmd: &mut Command
             changed = true;
         }
         u.set_min_height(y[m.blocks.len()] + 56.);
+        if let Some(live) = &surface.live {
+            live.paint(u);
+            if live.input.preedit.is_none() {
+                insert = surface.edges.show(u);
+            }
+        }
         if let Some(y) = offset {
             u.scroll_to_rect(
                 Rect::from_min_size(
@@ -715,14 +783,36 @@ pub(super) fn show(ui: &mut Pane, m: &mut State, v: &mut View, cmd: &mut Command
     if changed {
         ui.ctx().request_repaint();
     }
-    if let Some(i) = surface.edit {
-        if m.mode == Mode::Preview {
-            m.set_mode(Mode::Source, ui.ctx());
+    if let Some(live) = surface.live {
+        let task = live.toggle;
+        let link = live.clicked_link(ui, &m.blocks);
+        if live.input.preedit.is_none() {
+            m.live.previous = Some(Arc::new(live.map));
         }
-        m.caret = None;
-        m.focus = true;
-        m.go(i);
-        ui.ctx().request_repaint();
+        if let Some((at, action)) = insert {
+            if live::insert_at(ui, d, m, v, at..at, action) {
+                // This frame's geometry predates the new row or column.
+                // Reveal the new caret after the next layout pass.
+                m.live.previous = None;
+                m.focus = true;
+                m.caret = m
+                    .selection(ui.ctx())
+                    .map(|r| (r.secondary.index, r.primary.index));
+            }
+        } else if let Some(at) = task
+            && live::toggle(d, at)
+        {
+            m.invalidate();
+            v.edit();
+            ui.ctx().request_repaint();
+        } else if let Some(url) = link {
+            follow(m, v, ui, &url, cmd);
+        }
+        return;
+    }
+    if let Some(byte) = surface.edit {
+        m.edit_at(ui.ctx(), &d.text, byte);
+        v.find.stale = true;
     } else if let Some(url) = surface.clicked {
         follow(m, v, ui, &url, cmd);
     }

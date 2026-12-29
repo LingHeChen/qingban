@@ -4,6 +4,8 @@ use super::*;
 use serde::Serialize;
 
 pub const TAB_HEIGHT: f32 = 43.;
+// Reserved on the right of the first row for the three native window actions.
+pub const CAPTION_WIDTH: u32 = 3 * 46;
 pub const TOOLBAR_LEFT: f32 = 202.;
 pub const TOOLBAR_RIGHT: f32 = 88.;
 
@@ -146,6 +148,7 @@ impl Status {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Model {
     pub mac: bool,
+    pub caption_width: u32,
     pub width: u32,
     pub height: u32,
     pub tabs: Vec<TabInfo>,
@@ -412,6 +415,7 @@ impl App {
         let mcp = "hidden";
         Model {
             mac: cfg!(target_os = "macos"),
+            caption_width: if cfg!(windows) { CAPTION_WIDTH } else { 0 },
             width,
             height,
             tabs: self

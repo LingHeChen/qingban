@@ -14,6 +14,7 @@ use windows_sys::Win32::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
             GetMessageTime, WHEEL_DELTA, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_NCDESTROY,
+            WM_NCLBUTTONDOWN, WM_NCMBUTTONDBLCLK,
         },
     },
 };
@@ -23,7 +24,14 @@ struct Message {
     zoom: bool,
     sent: u32,
 }
-thread_local! {static WHEEL:Cell<Option<Message>>=const{Cell::new(None)};}
+thread_local! {
+    static WHEEL: Cell<Option<Message>> = const { Cell::new(None) };
+    static NON_CLIENT_BUTTON: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn non_client_button() -> bool {
+    NON_CLIENT_BUTTON.get()
+}
 
 pub(super) fn lines() -> MouseWheelUnit {
     WHEEL
@@ -84,8 +92,13 @@ unsafe extern "system" fn forward(
     // The GPUI input callback runs synchronously inside the window procedure.
     // A nested message must not inherit the current event's Ctrl flag.
     let previous = WHEEL.replace(wheel);
+    // GPUI also emits pointer events for the native caption and resize
+    // border. Windows can consume the release during a move/resize loop.
+    let previous_nc =
+        NON_CLIENT_BUTTON.replace((WM_NCLBUTTONDOWN..=WM_NCMBUTTONDBLCLK).contains(&msg));
     // SAFETY: forwarding the same message on its original dispatch thread.
     let result = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+    NON_CLIENT_BUTTON.set(previous_nc);
     WHEEL.set(previous);
     result
 }

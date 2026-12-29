@@ -332,6 +332,8 @@ impl Shell {
         if self.previous.as_ref() != Some(&model) {
             let header = self.previous.as_ref().is_none_or(|p| {
                 p.width != model.width
+                    || p.caption_width != model.caption_width
+                    || p.mac != model.mac
                     || p.tabs != model.tabs
                     || p.ext != model.ext
                     || p.mcp != model.mcp

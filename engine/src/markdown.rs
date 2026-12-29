@@ -1,6 +1,7 @@
 //! Markdown stays source-first on disk. Preview and print consume the same
 //! inert CommonMark events; neither HTML nor embedded script is executed.
 pub mod diagram;
+mod offsets;
 
 use crate::{
     Align, Picture,
@@ -74,14 +75,16 @@ pub struct Inline {
 pub struct Rich {
     pub text: String,
     pub spans: Vec<(Range<usize>, Inline)>,
+    offsets: offsets::Offsets,
 }
 impl Rich {
-    fn append(&mut self, text: &str, style: &Inline) {
+    fn append(&mut self, text: &str, style: &Inline, source: Range<usize>) {
         if text.is_empty() {
             return;
         }
         let start = self.text.len();
         self.text.push_str(text);
+        self.offsets.push(start..self.text.len(), source);
         if let Some((range, prev)) = self.spans.last_mut()
             && prev == style
         {
@@ -113,8 +116,12 @@ pub struct Block {
     pub indent: usize,
     pub marker: String,
     pub task: Option<bool>,
-    /// Byte offset in the original, LF-normalized source.
+    /// Absolute byte index of the opening '[' of a CommonMark task marker.
+    pub task_start: Option<usize>,
+    /// Source extent, including block syntax but not surrounding blank lines.
+    /// Both are absolute UTF-8 byte offsets in the LF-normalized document.
     pub start: usize,
+    pub end: usize,
 }
 impl Block {
     pub fn plain(&self) -> String {
@@ -131,7 +138,8 @@ impl Block {
 }
 
 #[derive(Default)]
-struct Builder {
+struct Builder<'a> {
+    source: &'a str,
     blocks: Vec<Block>,
     block: Block,
     style: Inline,
@@ -140,9 +148,9 @@ struct Builder {
     columns: Arc<[Align]>,
     stack: Vec<Inline>,
 }
-impl Builder {
+impl Builder<'_> {
     fn flush(&mut self, start: usize) {
-        let old = std::mem::replace(
+        let mut old = std::mem::replace(
             &mut self.block,
             Block {
                 start,
@@ -155,15 +163,17 @@ impl Builder {
             || !matches!(old.kind, BlockKind::Text)
             || old.task.is_some()
         {
+            let previous = self.blocks.last().map_or(0, |b| b.end);
+            old.set_extent(self.source, previous, start);
             self.blocks.push(old);
         }
     }
-    fn text(&mut self, s: &str) {
+    fn text(&mut self, s: &str, source: Range<usize>) {
         self.block
             .cells
             .last_mut()
             .unwrap_or(&mut self.block.content)
-            .append(s, &self.style)
+            .append(s, &self.style, source)
     }
     fn event(&mut self, event: Event<'_>, range: Range<usize>) {
         use Event::*;
@@ -196,6 +206,13 @@ impl Builder {
                     let marker = std::mem::take(&mut self.block.marker);
                     self.flush(range.start);
                     self.block.marker = marker;
+                    if let CodeBlockKind::Fenced(_) = k {
+                        let opening = &self.source[range.clone()];
+                        let at = opening
+                            .find('\n')
+                            .map_or(range.end, |i| range.start + i + 1);
+                        self.block.content.offsets = offsets::Offsets::Direct(at);
+                    }
                     self.block.kind = BlockKind::Code(match k {
                         CodeBlockKind::Fenced(s) => {
                             s.split_whitespace().next().unwrap_or("").to_owned()
@@ -216,12 +233,22 @@ impl Builder {
                 }
                 Tag::TableHead | Tag::TableRow => {
                     self.flush(range.start);
+                    self.block.end = range.end;
                     self.block.kind = BlockKind::Row {
                         header: matches!(tag, Tag::TableHead),
                         columns: self.columns.clone(),
                     };
                 }
-                Tag::TableCell => self.block.cells.push(Rich::default()),
+                Tag::TableCell => {
+                    // A short row is padded with empty cells anchored at the
+                    // start of the *next* line by the parser.
+                    let end = self.block.end;
+                    let eol = end - usize::from(self.source[..end].ends_with('\n'));
+                    self.block.cells.push(Rich {
+                        offsets: offsets::Offsets::Direct(range.start.min(eol)),
+                        ..Rich::default()
+                    });
+                }
                 Tag::Strong | Tag::Emphasis | Tag::Strikethrough | Tag::Link { .. } => {
                     self.stack.push(self.style.clone());
                     match tag {
@@ -240,9 +267,15 @@ impl Builder {
                 }
                 Tag::FootnoteDefinition(note) => {
                     self.flush(range.start);
-                    self.text(&format!("[{note}] "));
+                    self.footnote(&note, range, true);
                 }
-                Tag::Paragraph if self.block.marker.is_empty() => self.block.start = range.start,
+                Tag::Paragraph | Tag::HtmlBlock
+                    if self.block.marker.is_empty()
+                        && self.block.task.is_none()
+                        && self.block.content.text.is_empty() =>
+                {
+                    self.block.start = range.start;
+                }
                 _ => {}
             },
             End(tag) => match tag {
@@ -268,14 +301,15 @@ impl Builder {
                 | TagEnd::FootnoteDefinition => self.flush(range.end),
                 _ => {}
             },
-            Text(s) | Html(s) | InlineHtml(s) => self.text(&s),
+            Text(s) | Html(s) | InlineHtml(s) => self.text(&s, range),
             Code(s) => {
                 self.style.code = true;
-                self.text(&s);
+                self.inline_code(&s, range);
                 self.style.code = false;
             }
             TaskListMarker(done) => {
                 self.block.task = Some(done);
+                self.block.task_start = Some(range.start);
                 self.block.marker.clear();
             }
             Rule => {
@@ -283,16 +317,19 @@ impl Builder {
                 self.block.kind = BlockKind::Rule;
                 self.flush(range.end);
             }
-            SoftBreak => self.text(" "),
-            HardBreak => self.text("\n"),
-            FootnoteReference(note) => self.text(&format!("[{note}]")),
+            SoftBreak => self.text(" ", range),
+            HardBreak => self.text("\n", range),
+            FootnoteReference(note) => self.footnote(&note, range, false),
             _ => {}
         }
     }
 }
 
 pub fn parse(s: &str) -> Vec<Block> {
-    let mut buf = Builder::default();
+    let mut buf = Builder {
+        source: s,
+        ..Builder::default()
+    };
     let opts = Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS

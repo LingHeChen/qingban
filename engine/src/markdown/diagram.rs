@@ -19,8 +19,8 @@ mod style;
 
 pub type Drawing = Result<Arc<mc::Scene>, &'static str>;
 pub const MAX_BYTES: usize = 48 * 1024;
-pub const TOO_LARGE: &str = "图表较复杂，已显示源码";
-const NOT_SUPPORTED: &str = "语法有误或暂不支持，已显示源码";
+pub const TOO_LARGE: &str = "图表较复杂，已显示代码";
+const NOT_SUPPORTED: &str = "语法有误或暂不支持，已显示代码";
 
 struct Metrics<'a> {
     ppp: f32,

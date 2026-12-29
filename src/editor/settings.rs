@@ -38,9 +38,9 @@ enum PdfScale {
 #[serde(rename_all = "snake_case")]
 enum MarkdownView {
     #[default]
+    #[serde(alias = "source", alias = "split")]
+    Live,
     Preview,
-    Split,
-    Source,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +66,7 @@ impl Default for Preferences {
             zoom: 100,
             pdf_scale: PdfScale::Page,
             continuous_pdf: false,
-            markdown: MarkdownView::Preview,
+            markdown: MarkdownView::default(),
             pdf_outline: true,
             md_outline: true,
             pdf_width: None,
@@ -119,11 +119,10 @@ impl Preferences {
                 if kind == Kind::Markdown {
                     v.sidebar = self.md_outline;
                     v.rail.preferred = self.md_width.map(f32::from);
-                    v.md.mode = match self.markdown {
-                        MarkdownView::Preview => markdown::Mode::Preview,
-                        MarkdownView::Split => markdown::Mode::Split,
-                        MarkdownView::Source => markdown::Mode::Source,
-                    };
+                    match self.markdown {
+                        MarkdownView::Preview => v.md.mode = markdown::Mode::Preview,
+                        MarkdownView::Live => v.md.start_editing(),
+                    }
                 }
             }
         }

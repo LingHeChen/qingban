@@ -119,21 +119,15 @@ fn mode(t: &mut Tab, ctx: &CanvasContext, value: markdown::Mode) -> Command {
 }
 const MARKDOWN: &[Entry] = &[
     entry(
-        "分栏预览",
-        "左右对照 分屏 实时预览",
-        "工具栏 › 分栏",
-        |t, c| mode(t, c, markdown::Mode::Split),
+        "即时编辑",
+        "边写边看 实时预览 所见即所得",
+        "工具栏 › 即时编辑",
+        |t, c| mode(t, c, markdown::Mode::Live),
     ),
     entry(
-        "编辑源文",
-        "源码 编辑模式",
-        "工具栏 › 编辑",
-        |t, c| mode(t, c, markdown::Mode::Source),
-    ),
-    entry(
-        "预览文档",
-        "阅读模式 预览模式",
-        "工具栏 › 预览",
+        "查看",
+        "阅读模式 预览模式 查看文档",
+        "工具栏 › 查看",
         |t, c| mode(t, c, markdown::Mode::Preview),
     ),
 ];
@@ -157,7 +151,7 @@ impl Palette {
             Kind::Pdf => "例如  转长图、换图、拆分",
             Kind::Sheet | Kind::Csv => "例如  对账、透视表、填充空白",
             Kind::Slides => "例如  幻灯片浏览、备注、放映",
-            Kind::Markdown => "例如  分栏、预览、导出 PDF",
+            Kind::Markdown => "例如  即时编辑、查看、导出 PDF",
         };
         let id = u.id().with("tools-query");
         if self.focus {

@@ -35,10 +35,12 @@ impl Session {
         p.rect_filled(area, 0, WHITE);
         // In a non-fullscreen macOS window AppKit can take the mouse-up
         // over the transparent title bar. Keep all actions below that band.
-        let mac_title = window_inset(ui) > 0.;
+        let windows = cfg!(windows);
+        let standalone_title = window_inset(ui) > 0. || (windows && area.width() < 840.);
         let mut start = area.min;
-        if mac_title {
-            let title = Rect::from_min_size(start, vec2(area.width(), 34.));
+        if standalone_title {
+            let height = if windows { workspace::TAB_HEIGHT } else { 34. };
+            let title = Rect::from_min_size(start, vec2(area.width(), height));
             p.rect_filled(title, 0, PALE);
             label(
                 &p,
@@ -48,7 +50,11 @@ impl Session {
                 heavy(14.),
                 INK,
             );
-            drag_region(ui, title);
+            let mut drag = title;
+            if windows {
+                drag.max.x -= workspace::CAPTION_WIDTH as f32;
+            }
+            drag_region(ui, drag);
             start = title.left_bottom();
         }
         let top = Rect::from_min_size(start, vec2(area.width(), 43.));
@@ -69,7 +75,12 @@ impl Session {
                 return Action::Back;
             }
         }
-        self.header(ui, top, &mut action);
+        let mut header = top;
+        if windows && !standalone_title {
+            p.rect_filled(top, 0, PALE);
+            header.max.x -= workspace::CAPTION_WIDTH as f32;
+        }
+        self.header(ui, header, standalone_title, &mut action);
         let sources = self.tabs(tabs);
         let mut body = sub(ui, Rect::from_min_max(files.min, rest.max), "compare-body");
         if self.importing.is_some() {
@@ -138,7 +149,7 @@ impl Session {
         action
     }
 
-    fn header(&mut self, ui: &mut Pane, r: Rect, action: &mut Action) {
+    fn header(&mut self, ui: &mut Pane, r: Rect, standalone_title: bool, action: &mut Action) {
         let p = ui.painter().clone();
         p.rect_filled(r, 0, PALE);
         let start = r.left() + 9.;
@@ -168,7 +179,7 @@ impl Session {
         );
         let show_modes = self.choosing.is_none() && self.pair.iter().all(Option::is_some);
         let wide = r.width() >= 942.;
-        let show_title = window_inset(ui) == 0. && (wide || !show_modes);
+        let show_title = !standalone_title && (wide || !show_modes);
         if show_title {
             label(
                 &p,
