@@ -66,15 +66,8 @@ impl Harness {
             events,
             ..Default::default()
         };
-        self.draw_frame(raw);
-    }
-    fn draw_frame(&mut self, mut raw: FrameInput) -> Vec<Draw> {
-        // Match the host: a fullscreen request takes effect on the next frame.
-        raw.fullscreen = self.fullscreen;
-        let output = self.ctx.run(raw, |ctx| self.app.draw(ctx));
-        for cmd in output.commands {
+        for cmd in self.draw_frame(raw).commands {
             match cmd {
-                HostCommand::Fullscreen(on) => self.fullscreen = on,
                 HostCommand::CopyPng(png) => {
                     self.copied_png = Some(png);
                     self.copied = None;
@@ -96,7 +89,18 @@ impl Harness {
                 _ => (),
             }
         }
-        output.shapes
+    }
+    fn draw_frame(&mut self, mut input: FrameInput) -> DocumentFrame {
+        // Input, timed playback and paint-only queries share one host window.
+        // A fullscreen request takes effect on the following frame.
+        input.fullscreen = self.fullscreen;
+        let output = self.ctx.run(input, |ctx| self.app.draw(ctx));
+        for cmd in &output.commands {
+            if let HostCommand::Fullscreen(on) = cmd {
+                self.fullscreen = *on;
+            }
+        }
+        output
     }
     fn shell(&self) -> (crate::shell::Shell, std::rc::Rc<crate::shell::Node>) {
         let mut shell = crate::shell::Shell::new().unwrap();
@@ -996,7 +1000,7 @@ impl Harness {
             screen_rect: Some(Rect::from_min_size(Location::ZERO, self.size)),
             ..Default::default()
         };
-        self.ctx.run(input, |ctx| self.app.draw(ctx))
+        self.draw_frame(input)
     }
     fn painted(&mut self, text: &str, area: Rect) -> Option<Location> {
         // Prefer the visible menu item over a namesake in the underlying toolbar.

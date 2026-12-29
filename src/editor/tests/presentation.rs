@@ -77,6 +77,7 @@ fn frame(h: &mut Harness, time: f64, key: Option<Key>) -> Vec<Draw> {
         screen_rect: Some(Rect::from_min_size(Location::ZERO, h.size)),
         ..Default::default()
     })
+    .shapes
 }
 fn paint(h: &mut Harness, time: f64) -> Vec<Draw> {
     frame(h, time, None)
@@ -1917,16 +1918,13 @@ fn drag(h: &mut Harness, start: Location, d: Delta, mods: Modifiers) {
         modifiers: mods,
     }]);
     for i in 1..=5 {
-        let out = h.ctx.run(
-            FrameInput {
-                time: Some(h.ctx.frame_id() as f64 / 60.),
-                screen_rect: Some(Rect::from_min_size(Location::ZERO, h.size)),
-                modifiers: mods,
-                events: vec![Event::PointerMoved(start + d * (i as f32 / 5.))],
-                ..Default::default()
-            },
-            |ctx| h.app.draw(ctx),
-        );
+        let out = h.draw_frame(FrameInput {
+            time: Some(h.ctx.frame_id() as f64 / 60.),
+            screen_rect: Some(Rect::from_min_size(Location::ZERO, h.size)),
+            modifiers: mods,
+            events: vec![Event::PointerMoved(start + d * (i as f32 / 5.))],
+            ..Default::default()
+        });
         assert!(!out.shapes.is_empty());
     }
     h.frame(vec![Event::PointerButton {
