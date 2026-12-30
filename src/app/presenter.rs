@@ -182,7 +182,7 @@ enum Action {
 impl Speaker {
     fn new(owner: WeakEntity<View>, w: &mut Window, cx: &mut Context<Self>) -> Self {
         #[cfg(windows)]
-        placement::watch(w);
+        placement::watch(w, placement::Frame::Native);
         let focus = cx.focus_handle();
         focus.focus(w);
         w.set_window_title("演讲者视图  —  轻办");

@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn short_settings_scrolls_the_page_below_fixed_navigation_and_close() {
+    for height in [360., 420., 500.] {
+        let mut h = Harness::new();
+        h.size = vec2(830., 555.);
+        h.activate("settings");
+        h.size.y = height;
+        h.idle();
+        let screen = Rect::from_min_size(Location::ZERO, h.size);
+        assert!(h.painted("仅手动翻页", screen).is_none());
+        h.frame(vec![
+            Event::PointerMoved(pos2(420., height * 0.5)),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0., -500.),
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        h.click_label("仅手动翻页");
+        let saved = serde_json::to_value(&h.app.home.files).unwrap();
+        assert_eq!(saved["preferences"]["manual_slides"], true);
+        h.click_label("关于与更新");
+        assert!(h.painted("检查更新", screen).is_some());
+        h.click(777., 67.);
+        assert!(h.app.prompt.is_none());
+    }
+}
+
+#[test]
 fn settings_apply_immediately_and_keep_the_existing_file_and_library() {
     let mut h = Harness::new();
     h.size = vec2(830., 555.);

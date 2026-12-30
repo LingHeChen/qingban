@@ -1,4 +1,5 @@
-use gpui::{DisplayId, Size, Window, size};
+use super::Frame;
+use gpui::{Bounds, DisplayId, ResizeEdge, Size, Window, point, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ptr::null_mut;
 use windows_sys::Win32::{
@@ -8,11 +9,15 @@ use windows_sys::Win32::{
         MonitorFromWindow,
     },
     UI::{
+        HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GWL_STYLE, GetWindowLongW, GetWindowRect, IsIconic, IsZoomed, MINMAXINFO,
-            SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_DISPLAYCHANGE,
-            WM_DPICHANGED, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SETTINGCHANGE, WS_THICKFRAME,
+            DefWindowProcW, GUITHREADINFO, GWL_STYLE, GetGUIThreadInfo, GetWindowLongW,
+            GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT,
+            HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsZoomed, MINMAXINFO, SM_CXPADDEDBORDER,
+            SM_CXSIZEFRAME, SM_CYSIZEFRAME, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER,
+            SetWindowPos, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETMINMAXINFO, WM_NCDESTROY,
+            WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_SETTINGCHANGE, WS_THICKFRAME,
         },
     },
 };
@@ -60,15 +65,58 @@ pub(super) fn work_size(id: DisplayId) -> Option<(Size<i32>, Size<i32>)> {
     Some((extent(info.rcMonitor), extent(info.rcWork)))
 }
 
-pub(crate) fn watch(window: &Window) {
+pub(crate) fn watch(window: &Window, frame: Frame) {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
         return;
     };
+    let custom_frame = usize::from(matches!(frame, Frame::Workspace));
     // SAFETY: attached on the owner thread. No Rust object is retained.
-    unsafe { SetWindowSubclass(handle.hwnd.get() as HWND, Some(on_message), 2, 0) };
+    unsafe { SetWindowSubclass(handle.hwnd.get() as HWND, Some(on_message), 2, custom_frame) };
+}
+
+fn resizable(hwnd: HWND) -> bool {
+    // Fullscreen slides remove WS_THICKFRAME. Maximized windows keep their
+    // whole top-right corner available for the close button.
+    unsafe {
+        GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME != 0
+            && IsZoomed(hwnd) == 0
+            && IsIconic(hwnd) == 0
+    }
+}
+
+fn border_hit(hwnd: HWND, position: LPARAM) -> Option<LRESULT> {
+    use ResizeEdge::*;
+    let mut rect = RECT::default();
+    // SAFETY: all queries use the subclass's live HWND and stack-owned RECT.
+    let (dpi, frame, padding) = unsafe {
+        if !resizable(hwnd) || GetWindowRect(hwnd, &mut rect) == 0 {
+            return None;
+        }
+        let dpi = GetDpiForWindow(hwnd);
+        let frame = size(
+            GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi),
+            GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi),
+        );
+        (dpi, frame, GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi))
+    };
+    let bounds = Bounds::new(
+        point(rect.left, rect.top),
+        size(rect.right - rect.left, rect.bottom - rect.top),
+    );
+    let code = match super::resize_edge(position, bounds, frame, padding, dpi)? {
+        Left => HTLEFT,
+        Right => HTRIGHT,
+        Top => HTTOP,
+        Bottom => HTBOTTOM,
+        TopLeft => HTTOPLEFT,
+        TopRight => HTTOPRIGHT,
+        BottomLeft => HTBOTTOMLEFT,
+        BottomRight => HTBOTTOMRIGHT,
+    };
+    Some(code as LRESULT)
 }
 
 unsafe extern "system" fn on_message(
@@ -77,11 +125,29 @@ unsafe extern "system" fn on_message(
     wp: WPARAM,
     lp: LPARAM,
     id: usize,
-    _: usize,
+    custom_frame: usize,
 ) -> LRESULT {
     if msg == WM_NCDESTROY {
         // SAFETY: detach only this registration while the HWND is still valid.
         unsafe { RemoveWindowSubclass(hwnd, Some(on_message), id) };
+    }
+    if custom_frame != 0 {
+        // GPUI 0.2 checks the previous hover target (including Close and
+        // Drag) before it checks the native frame. Use this event's point.
+        if msg == WM_NCHITTEST
+            && let Some(hit) = border_hit(hwnd, lp)
+        {
+            return hit;
+        }
+        // GPUI also turns non-client presses into client mouse events. A
+        // focusable tab can consume them before Windows starts its sizing
+        // loop. Leave caption buttons, in particular Snap Layouts, to GPUI.
+        if matches!(msg, WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK)
+            && matches!(wp as u32, HTCAPTION | HTLEFT..=HTBOTTOMRIGHT)
+        {
+            // SAFETY: forward the original non-client message on its HWND thread.
+            return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+        }
     }
     // Let GPUI apply the system's new DPI and suggested rectangle first.
     let result = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
@@ -93,6 +159,18 @@ unsafe extern "system" fn on_message(
     // SAFETY: the HWND is supplied by the subclass procedure. All coordinates
     // here are physical screen coordinates, unlike initial WINDOWPLACEMENT.
     unsafe {
+        // During a cross-monitor drag, the suggested DPI rectangle has
+        // already been applied by GPUI. Clamping it a second time to either
+        // monitor would move the frame away from the pointer.
+        if msg == WM_DPICHANGED {
+            let mut thread = GUITHREADINFO {
+                cbSize: size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            if GetGUIThreadInfo(0, &mut thread) != 0 && thread.hwndMoveSize == hwnd {
+                return result;
+            }
+        }
         let Some(info) = monitor_info(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) else {
             return result;
         };
@@ -106,12 +184,13 @@ unsafe extern "system" fn on_message(
             // larger than the monitor the user just moved the window to.
             if let Some(limits) = (lp as *mut MINMAXINFO).as_mut() {
                 limits.ptMinTrackSize.x = limits.ptMinTrackSize.x.min(width);
-                limits.ptMinTrackSize.y = limits.ptMinTrackSize.y.min(height);
+                limits.ptMinTrackSize.y = if custom_frame != 0 {
+                    super::track_height(limits.ptMinTrackSize.y, height, GetDpiForWindow(hwnd))
+                } else {
+                    limits.ptMinTrackSize.y.min(height)
+                };
             }
-        } else if IsIconic(hwnd) == 0
-            && IsZoomed(hwnd) == 0
-            && GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME != 0
-        {
+        } else if resizable(hwnd) {
             let mut r = RECT::default();
             if GetWindowRect(hwnd, &mut r) != 0 {
                 let w = (r.right - r.left).min(width);

@@ -55,7 +55,7 @@ impl View {
         #[cfg(windows)]
         precision::attach(w);
         #[cfg(windows)]
-        placement::watch(w);
+        placement::watch(w, placement::Frame::Workspace);
         cx.observe_window_appearance(w, |_, _, cx| cx.notify())
             .detach();
         cx.observe_window_activation(w, |view, w, cx| {

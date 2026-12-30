@@ -317,7 +317,7 @@ impl App {
             )
             .show(ctx, |ui| {
                 ui.set_width((screen.width() - 40.).clamp(765., 846.));
-                ui.set_height((screen.height() - 68.).clamp(487., 578.));
+                ui.set_height((screen.height() - 68.).clamp(240., 578.));
                 let panel = ui.max_rect();
                 let p = ui.painter();
                 let nav =
@@ -338,8 +338,9 @@ impl App {
                     INK,
                 );
                 let mut heading = "";
+                let step = ((nav.height() - 108.) / SECTIONS.len() as f32).min(46.);
                 for (i, (section, icon_id, name)) in SECTIONS.into_iter().enumerate() {
-                    let area = band(nav, 66. + i as f32 * 46., 41.).shrink2(vec2(12., 0.));
+                    let area = band(nav, 66. + i as f32 * step, step - 5.).shrink2(vec2(12., 0.));
                     let h = target(ui, area, ("settings-section", i));
                     if h.clicked() && section != self.settings.section {
                         self.settings.section = section;
@@ -396,7 +397,20 @@ impl App {
                 }
                 on_center(p, Icon::Close, button.center(), 18., TEXT);
                 close |= h.clicked();
-                self.category(ui, content);
+                // Keep the title, close button and navigation fixed on short screens.
+                const MIN_BODY: f32 = 487. - 67. - 22.;
+                if content.height() < MIN_BODY {
+                    let mut viewport = content;
+                    viewport.max.x += 14.; // Scrollbar in the right margin, clear of switches.
+                    let mut pane = sub(ui, viewport, ("settings-body", heading));
+                    Scroller::vertical().show(&mut pane, |ui| {
+                        ui.set_width(content.width());
+                        ui.set_height(MIN_BODY);
+                        self.category(ui, ui.max_rect());
+                    });
+                } else {
+                    self.category(ui, content);
+                }
             });
         if self.prompt != Some(Prompt::Settings) {
             self.settings.previous = None;

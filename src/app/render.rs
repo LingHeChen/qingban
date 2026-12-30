@@ -263,6 +263,9 @@ impl View {
         if let Some(height) = style.height {
             d = d.h(px(height))
         }
+        if let Some(max_height) = style.max_height {
+            d = d.max_h(px(max_height))
+        }
         if style.grow {
             d = d.flex_1().min_h_0();
         }

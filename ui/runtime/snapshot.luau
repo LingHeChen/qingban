@@ -1,7 +1,7 @@
 --!strict
 -- This describes the native controls exposed to a typed workspace.
 export type Style = {
-    width: number?, height: number?, grow: boolean?, padding: number?, padding_x: number?, gap: number?,
+    width: number?, height: number?, max_height: number?, grow: boolean?, padding: number?, padding_x: number?, gap: number?,
     background: string?, hover_background: string?, border_radius: number?, border_width: number?,
     border_color: string?, font_size: number?, font_weight: number?, color: string?,
     align_items: ("center" | "stretch")?, justify_content: ("center" | "end" | "space-between")?,

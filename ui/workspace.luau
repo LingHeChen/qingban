@@ -717,6 +717,16 @@ local function dialog()
         {text(if info.save_as then "另存为…" else "保存",13,white,600)})
     }))
   end
+  -- Keep the title and close control outside the scrolling body when
+  -- a Windows user shortens the window while a dialog is open.
+  if m.caption_width>0 and m.height<555 and info.kind~="close" then
+    local body_items: Node = {}
+    for i=3,#contents do table.insert(body_items,contents[i]) end
+    local limit=math.max(80,m.height-2*23-32-13-24)
+    local compact: Node = {contents[1],contents[2],
+      col({max_height=limit,scroll=true,scroll_id="dialog."..info.kind},body_items)}
+    contents=compact
+  end
   local card=button("dialog.card","",nil,{flex_direction="column",width=width,padding=23,
      border_radius=13,shadow=true,background=white,hover_background=white},contents)
   assert(card.style).align_items="stretch"

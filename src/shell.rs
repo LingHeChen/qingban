@@ -13,6 +13,7 @@ use std::{
 pub struct Style {
     pub width: Option<f32>,
     pub height: Option<f32>,
+    pub max_height: Option<f32>,
     pub grow: bool,
     pub padding: f32,
     pub padding_x: Option<f32>,
